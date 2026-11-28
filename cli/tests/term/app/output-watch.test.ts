@@ -12,7 +12,12 @@ test('output subscription receives writes and replacement without a polling time
   let resolveChange: (() => void) | undefined
   let rejectChange: ((error: Error) => void) | undefined
   let latest = ''
-  const close = watchOutputFile(path, () => { latest = readOutputTail(path); resolveChange?.() }, error => rejectChange?.(error))
+  let notifications = 0
+  const close = watchOutputFile(path, () => {
+    notifications++
+    latest = readOutputTail(path)
+    resolveChange?.()
+  }, error => rejectChange?.(error))
   const change = async (expected: string, write: () => void) => {
     let timeout: ReturnType<typeof setTimeout> | undefined
     try {
@@ -37,5 +42,21 @@ test('output subscription receives writes and replacement without a polling time
     expect(latest).toBe('replacement')
     await change('truncated', () => writeFileSync(path, 'truncated'))
     expect(latest).toBe('truncated')
+    // Each write starts as soon as the previous content was observed, including
+    // on the replacement inode. Do not sleep between writes to dodge fs.watch coalescing.
+    let expected = latest
+    for (let i = 0; i < 8; i++) {
+      expected += '.'
+      await change(expected, () => appendFileSync(path, '.'))
+    }
+    // Allow the last event batch to drain; an idle subscription must not poll.
+    await Bun.sleep(80)
+    const idle = notifications
+    await Bun.sleep(80)
+    expect(notifications).toBe(idle)
+    appendFileSync(path, 'closed')
+    close()
+    await Bun.sleep(40)
+    expect(notifications).toBe(idle)
   } finally { close(); rmSync(root, { recursive: true, force: true }) }
 })
