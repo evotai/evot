@@ -21,6 +21,7 @@ env:
   RUST_LOG: ERROR
   SCCACHE_GHA_ENABLED: "true"
   RUSTC_WRAPPER: "sccache"
+  BUN_VERSION: "1.4.5"
 
 jobs:
   check:
@@ -51,9 +52,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
-      - run: cd cli && bun install
-      - run: cd cli && npx napi build --manifest-path addon/Cargo.toml --release --platform --output-dir .
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: cd cli && bun install --frozen-lockfile
+      - run: cd cli && bun run build:napi
       - uses: actions/upload-artifact@v4
         with:
           name: evot-napi-linux-x64-gnu
@@ -68,8 +69,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
-      - run: cd cli && bun install
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: cd cli && bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
           name: evot-napi-linux-x64-gnu
@@ -85,14 +86,14 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
-      - run: cd cli && bun install
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: cd cli && bun install --frozen-lockfile
       - run: cd cli && bunx tsc --noEmit
       - uses: ./.github/actions/setup-rust
       - run: cd cli && bun run build:napi
       - run: cd cli && bun test tests/ --path-ignore-patterns 'tests/tui/**'
       - run: cd cli && bun run build:cli
-      - run: cd cli && EVOT_TEST_NATIVE_CONTRACT=1 bun test tests/native/native-config-contract.test.ts tests/native/fork-queue-native.test.ts tests/native/cloud-context-window.test.ts
+      - run: cd cli && EVOT_TEST_NATIVE_CONTRACT=1 bun test tests/native/native-config-contract.test.ts tests/native/fork-queue-native.test.ts tests/native/cloud-context-window.test.ts tests/native/native-binding-loader.test.ts
       # PTY smoke tests race real terminal timing on shared macOS runners; a
       # real regression fails every attempt, a scheduling hiccup does not.
       - run: cd cli && bun run test:tui --retry=2

@@ -9,13 +9,16 @@ export PATH := $(BUN_DIR):$(PATH)
 ifeq ($(shell uname -s),Darwin)
 ifneq ($(wildcard /Library/Developer/CommandLineTools/usr/bin/clang),)
 export DEVELOPER_DIR ?= /Library/Developer/CommandLineTools
+unexport SDKROOT
 endif
 endif
 NEXTEST := $(CARGO) nextest run --no-tests=pass
+LOOPBACK_NO_PROXY := NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+NATIVE_CONTRACT_TESTS := tests/native/native-config-contract.test.ts tests/native/fork-queue-native.test.ts tests/native/cloud-context-window.test.ts tests/native/native-binding-loader.test.ts
 COVERAGE_TARGETS := --workspace --exclude evot-napi
 COVERAGE_CMD := $(CARGO) llvm-cov nextest $(COVERAGE_TARGETS)
 
-.PHONY: setup check build run test test-engine test-cli test-tui test-rust coverage coverage-report snapshot-review dev-env ci build-napi build-cli install
+.PHONY: setup check check-cli build run test test-engine test-cli test-native test-tui test-rust coverage coverage-report snapshot-review dev-env ci build-napi build-cli install
 
 setup:
 	@set -e; \
@@ -61,14 +64,18 @@ setup:
 	@mkdir -p .git/hooks
 	@printf '#!/bin/sh\nexport PATH="$$HOME/.cargo/bin:$$PATH"\ncargo fmt --all\ngit diff --name-only --diff-filter=M | xargs git add\n' > .git/hooks/pre-commit
 	@chmod +x .git/hooks/pre-commit
-	@printf '#!/bin/sh\nexport PATH="$$HOME/.cargo/bin:$$PATH"\nmake check\n' > .git/hooks/pre-push
-	@chmod +x .git/hooks/pre-push
+	@printf '#!/bin/sh\nexec ./.github/scripts/pre-push.sh "$$@"\n' > .git/hooks/pre-push
+	@chmod +x .git/hooks/pre-push .github/scripts/pre-push.sh
 	@echo "==> setup complete"
 
 check:
 	cargo fmt --all -- --check
 	cargo clippy --all-targets -- -D warnings
 	$(NEXTEST) --workspace --exclude evot-napi --no-fail-fast
+
+check-cli:
+	cd cli && bunx tsc --noEmit
+	cd cli && $(LOOPBACK_NO_PROXY) bun test tests/ --path-ignore-patterns 'tests/tui/**'
 
 build: build-napi build-cli
 
@@ -80,10 +87,13 @@ test-rust:
 	$(NEXTEST) --workspace --exclude evot-napi --no-fail-fast
 
 test-cli:
-	cd cli && bun test tests/ --path-ignore-patterns 'tests/tui/**'
+	cd cli && $(LOOPBACK_NO_PROXY) bun test tests/ --path-ignore-patterns 'tests/tui/**'
+
+test-native: build-cli
+	cd cli && $(LOOPBACK_NO_PROXY) EVOT_TEST_NATIVE_CONTRACT=1 bun test $(NATIVE_CONTRACT_TESTS)
 
 test-tui: build-cli
-	cd cli && bun test tests/tui/
+	cd cli && $(LOOPBACK_NO_PROXY) bun test tests/tui/
 
 coverage: coverage-core-check
 
@@ -113,7 +123,7 @@ dev-env:
 run: dev-env build
 	./cli/bin/evot
 
-ci: check test
+ci: check check-cli test-native test-tui
 
 # -- TS CLI -------------------------------------------------------------------
 
@@ -187,6 +197,3 @@ build-napi-dev:
 
 dev: build-napi-dev
 	cd cli && bun install && bun run src/index.ts
-
-check-cli:
-	cd cli && bun run src/index.ts --version >/dev/null

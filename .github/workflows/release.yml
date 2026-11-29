@@ -20,6 +20,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   BINARY_NAME: evot
+  BUN_VERSION: "1.4.5"
 
 jobs:
   create_release:
@@ -243,7 +244,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Set version in Cargo.toml
         shell: bash

@@ -63,4 +63,5 @@ Files under `~/.evotai`, remote API DTOs, addon JSON, and stored sessions are pu
 # Pre-commit
 
 - Before committing, run the relevant targeted tests for the files changed
-- Run `make check` before committing only when Rust code, shared build config, or cross-workspace behavior changed
+- Run `make check` before committing when Rust code, shared build config, or cross-workspace behavior changed
+- Before pushing non-doc changes to `main`, run `make ci` (Rust check + CLI typecheck/tests + native contract tests + PTY TUI smoke tests); `.git/hooks/pre-push` enforces the matching checks automatically

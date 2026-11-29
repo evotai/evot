@@ -20,6 +20,16 @@ import generalityCases from '../fixtures/suggestion-generality.json'
 import { getTheme } from '../../src/ui/theme/index.js'
 import { ScreenHarness } from '../helpers/screen.js'
 
+// Bun applies proxy environment settings even to loopback requests. Exempt
+// loopback so local TUI smoke runs do not fail behind a developer HTTP proxy.
+for (const name of ['NO_PROXY', 'no_proxy'] as const) {
+  const entries = (process.env[name] ?? '').split(',').filter(Boolean)
+  for (const host of ['127.0.0.1', 'localhost', '::1']) {
+    if (!entries.includes(host)) entries.push(host)
+  }
+  process.env[name] = entries.join(',')
+}
+
 const EVOT_BIN = process.env.EVOT_TEST_BIN || join(import.meta.dirname, '..', '..', 'dist', 'evot')
 const canRun = process.platform !== 'win32' && existsSync(EVOT_BIN) && !!spawnSync('python3', ['--version']).stdout
 
@@ -2068,14 +2078,16 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       expect(rows.filter(row => row.status?.hosting)).toHaveLength(1)
       expect(rows.find(row => row.status?.hosting)?.terminal).not.toBe(original!.terminal)
       expect((await fetch(address)).status).toBe(200)
-      const snapshot = await (await fetch(`http://127.0.0.1:${port}/api/channels/feishu`)).json()
+      expect((await fetch(`http://127.0.0.1:${port}/api/channels/feishu`)).status).toBe(401)
+      const auth = `Basic ${Buffer.from(`evot:${readFileSync(join(home, `console-${port}.token`), 'utf8')}`).toString('base64')}`
+      const snapshot = await (await fetch(`http://127.0.0.1:${port}/api/channels/feishu`, { headers: { Authorization: auth } })).json()
       expect(snapshot.env_file_path).toBe(config)
       finish.resolve(); await a.waitFor('Original turn survived.')
 
       // An incomplete request body pins a real native handler. Handoff must
       // refuse rather than abort that request or give away just Remote.
       const request = httpRequest(`http://127.0.0.1:${port}/api/models`, {
-        method:'POST', headers:{'Content-Type':'application/json'},
+        method:'POST', headers:{'Content-Type':'application/json', Authorization: auth},
       })
       request.on('error', () => {}) // We deliberately discard this invalid request below.
       request.write('{')

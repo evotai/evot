@@ -49,10 +49,15 @@ test('output subscription receives writes and replacement without a polling time
       expected += '.'
       await change(expected, () => appendFileSync(path, '.'))
     }
-    // Allow the last event batch to drain; an idle subscription must not poll.
-    await Bun.sleep(80)
-    const idle = notifications
-    await Bun.sleep(80)
+    // Wait for any trailing event batch from the last write to drain; an idle
+    // subscription must not poll.
+    let idle = notifications
+    for (let waited = 0; waited < 500; waited += 50) {
+      await Bun.sleep(50)
+      if (notifications === idle) break
+      idle = notifications
+    }
+    await Bun.sleep(120)
     expect(notifications).toBe(idle)
     appendFileSync(path, 'closed')
     close()
