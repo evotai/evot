@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -54,6 +54,19 @@ function writeSkill(dir: string, name: string, frontmatter = ''): void {
     `---\nname: ${name}\ndescription: ${name} skill\n${frontmatter}---\n\n# ${name}\n`,
   )
 }
+
+test('skill import refuses links outside the unit before publishing', async () => {
+  const root = workspace(), checkout = workspace()
+  try {
+    const fetch = async () => {
+      const repo = fakeRepo(checkout, 'fixture')
+      symlinkSync(root, join(checkout, 'skills', 'databend-cloud', 'scripts', 'linked'))
+      return repo
+    }
+    await expect(skillInstall('databend-cloud', { root, fetch, env: {} })).rejects.toThrow('regular files')
+    expect(existsSync(join(root, 'databend-cloud'))).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(checkout, { recursive: true, force: true }) }
+})
 
 function fakeRepo(root: string, commit: string): Checkout {
   writeSkill(join(root, 'skills', 'databend-cloud'), 'databend-cloud')

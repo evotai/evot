@@ -118,7 +118,13 @@ describe('install.sh', () => {
     writeFileSync(join(dir, 'uname'), `#!/bin/sh
 if [ "\${1:-}" = "-s" ]; then printf 'Linux\\n'; else printf 'x86_64\\n'; fi
 `)
-    writeFileSync(join(dir, 'curl'), curlBody)
+    writeFileSync(join(dir, 'curl'), curlBody.replace('#!/bin/sh', `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in *.sha256)
+    [ -z "$NO_CHECKSUM" ] || exit 22
+    if command -v sha256sum >/dev/null; then exec sha256sum "$TEST_ARCHIVE"; else exec shasum -a 256 "$TEST_ARCHIVE"; fi ;;
+  esac
+done`))
     chmodSync(join(dir, 'uname'), 0o755)
     chmodSync(join(dir, 'curl'), 0o755)
     return dir
@@ -188,6 +194,15 @@ exit 22
     ])
     return { stdout, stderr, exitCode }
   }
+
+  test('missing publisher checksum stops before candidate execution', async () => {
+    const marker = join(root, 'candidate-started')
+    const result = await runInstallSh({ FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE), NO_CHECKSUM: '1',
+      TEST_ARCHIVE: packArchive('2026.7.19', { binaryScript: `#!/bin/sh\ntouch '${marker}'\n` }),
+      EVOT_INSTALL_DIR: join(root, 'installed', 'bin'), EVOT_INSTALL_VERSION: 'v2026.7.19' })
+    expect(result.exitCode).not.toBe(0)
+    expect(existsSync(marker)).toBe(false)
+  })
 
   test('stage-only validates the archive without changing the live install', async () => {
     const installDir = join(root, 'installed', 'bin')

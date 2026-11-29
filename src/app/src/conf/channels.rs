@@ -17,6 +17,18 @@ pub struct FeishuChannelConfig {
     pub default_chat_id: String,
 }
 
+impl FeishuChannelConfig {
+    /// A delivery destination is not an authorization grant. Empty means no
+    /// inbound agent runs; only an explicit wildcard trusts all senders.
+    pub fn allows_sender(&self, sender_id: &str) -> bool {
+        !sender_id.is_empty()
+            && self
+                .allow_from
+                .iter()
+                .any(|id| id == "*" || id == sender_id)
+    }
+}
+
 fn default_true() -> bool {
     true
 }

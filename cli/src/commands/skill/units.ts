@@ -1,5 +1,5 @@
-import { join } from 'path'
-import { existsSync } from 'fs'
+import { isAbsolute, join, relative, sep } from 'path'
+import { existsSync, realpathSync } from 'fs'
 
 import { OFFICIAL_PREFIX, type Source } from './source.js'
 import { isValidSkillName, scanSkillDir, subdirs, type SkillEntry } from './scan.js'
@@ -12,7 +12,11 @@ export interface Unit {
 }
 
 function unitAt(root: string, path: string, fallbackName?: string): Unit | null {
+  if (isAbsolute(path) || path.split(/[\\/]/).includes('..')) throw Error('Invalid skill subdirectory')
   const dir = join(root, path)
+  if (!existsSync(dir)) return null
+  const rel = relative(realpathSync(root), realpathSync(dir))
+  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw Error('Skill directory is outside checkout')
   const name = path.split('/').filter(Boolean).pop() ?? fallbackName ?? ''
   if (!name || !isValidSkillName(name)) return null
 

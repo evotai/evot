@@ -345,20 +345,27 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
-# SHA256 verification (best-effort: skip if .sha256 file not published, which
-# is the case for releases cut before checksums were added).
+# A version string is not an integrity check: verify before unpacking or execution.
 verify_checksum() {
   _file="$1"; _sha_url="$2"
-  _expected="$(fetch "$_sha_url" 2>/dev/null || true)"
-  [ -n "$_expected" ] || return 0
-  _expected="$(echo "$_expected" | awk '{print $1}')"
+  (fetch "$_sha_url") > "$TMP/expected.sha256" || return 1
+  verify_checksum_from_file "$_file" "$TMP/expected.sha256"
+}
+
+verify_checksum_from_file() {
+  _file="$1"; _sha_path="$2"
+  [ -s "$_sha_path" ] || return 1
+  _expected="$(awk 'NR==1 {print $1}' "$_sha_path")" || return 1
+  [ "${#_expected}" -eq 64 ] || return 1
+  case "$_expected" in *[!0-9a-f]*) return 1 ;; esac
 
   if command -v sha256sum > /dev/null 2>&1; then
     _actual="$(sha256sum "$_file" | awk '{print $1}')"
   elif command -v shasum > /dev/null 2>&1; then
     _actual="$(shasum -a 256 "$_file" | awk '{print $1}')"
   else
-    return 0
+    warn 'SHA256 verification tool required'
+    return 1
   fi
 
   if [ "$_actual" != "$_expected" ]; then
@@ -368,29 +375,6 @@ verify_checksum() {
   log "checksum verified"
 }
 
-# Checksum verification against a local sidecar instead of a fetched one.
-# A missing sidecar is still tolerated (older releases published none), but a
-# present sidecar that disagrees is fatal.
-verify_checksum_from_file() {
-  _file="$1"; _sha_path="$2"
-  [ -s "$_sha_path" ] || return 0
-  _expected="$(awk '{print $1}' "$_sha_path")"
-  [ -n "$_expected" ] || return 0
-
-  if command -v sha256sum > /dev/null 2>&1; then
-    _actual="$(sha256sum "$_file" | awk '{print $1}')"
-  elif command -v shasum > /dev/null 2>&1; then
-    _actual="$(shasum -a 256 "$_file" | awk '{print $1}')"
-  else
-    return 0
-  fi
-
-  if [ "$_actual" != "$_expected" ]; then
-    warn "checksum mismatch for staged archive (expected $_expected, got $_actual)"
-    return 1
-  fi
-  log "checksum verified"
-}
 
 # Install from a staged archive when one was provided, otherwise download.
 #
@@ -450,11 +434,7 @@ if [ -n "${EVOT_STAGE_DIR:-}" ]; then
   mkdir -p "$EVOT_STAGE_DIR"
   cp "$TMP/$ASSET" "$EVOT_STAGE_DIR/.$ASSET.new.$$"
   mv -f "$EVOT_STAGE_DIR/.$ASSET.new.$$" "$EVOT_STAGE_DIR/$ASSET"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$EVOT_STAGE_DIR/$ASSET" > "$EVOT_STAGE_DIR/$ASSET.sha256"
-  else
-    shasum -a 256 "$EVOT_STAGE_DIR/$ASSET" > "$EVOT_STAGE_DIR/$ASSET.sha256"
-  fi
+  printf '%s\n' "$_expected" > "$EVOT_STAGE_DIR/$ASSET.sha256"
   log "staged v$VERSION"
   exit 0
 fi

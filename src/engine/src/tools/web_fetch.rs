@@ -11,6 +11,7 @@ use async_trait::async_trait;
 
 use crate::types::*;
 
+const MAX_BODY_BYTES: usize = 512 * 1024;
 const TIMEOUT_SECS: u64 = 30;
 const BROWSER_RENDER_WAIT_SECS: u64 = 5;
 const BROWSER_POLL_INTERVAL_MS: u64 = 300;
@@ -97,7 +98,24 @@ impl AgentTool for WebFetchTool {
             .and_then(|h| h.as_object())
             .is_some_and(|h| !h.is_empty());
 
+        let redirects = if has_custom_headers {
+            reqwest::redirect::Policy::custom(|attempt| {
+                let previous = attempt.previous();
+                if previous.len() < 10
+                    && previous
+                        .first()
+                        .is_some_and(|first| first.origin() == attempt.url().origin())
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            })
+        } else {
+            reqwest::redirect::Policy::limited(10)
+        };
         let client = reqwest::Client::builder()
+            .redirect(redirects)
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .build()
             .map_err(|e| ToolError::Failed(format!("Failed to create HTTP client: {e}")))?;
@@ -131,11 +149,16 @@ impl AgentTool for WebFetchTool {
             .unwrap_or("")
             .to_string();
 
+        if has_custom_headers && (300..400).contains(&status) {
+            return Err(ToolError::Failed(
+                "Unsafe or excessive redirect for a request with custom headers".into(),
+            ));
+        }
+        let body = tokio::select! {
+            _ = cancel.cancelled() => return Err(ToolError::Cancelled),
+            body = bounded_text(response) => body?,
+        };
         if status >= 400 {
-            let body = response
-                .text()
-                .await
-                .map_err(|e| ToolError::Failed(format!("Failed to read response body: {e}")))?;
             return Ok(ToolResult {
                 content: vec![Content::Text {
                     text: format!("HTTP {status} error fetching {url}"),
@@ -144,11 +167,6 @@ impl AgentTool for WebFetchTool {
                 retention: Retention::Normal,
             });
         }
-
-        let body = response
-            .text()
-            .await
-            .map_err(|e| ToolError::Failed(format!("Failed to read response body: {e}")))?;
 
         if !content_type.contains("text/html") {
             return Ok(ToolResult {
@@ -194,6 +212,28 @@ impl AgentTool for WebFetchTool {
             retention: Retention::Normal,
         })
     }
+}
+
+async fn bounded_text(mut response: reqwest::Response) -> Result<String, ToolError> {
+    let oversized = || ToolError::Failed("Response exceeds 512 KiB limit".into());
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_BODY_BYTES as u64)
+    {
+        return Err(oversized());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| ToolError::Failed(format!("Failed to read response body: {e}")))?
+    {
+        if chunk.len() > MAX_BODY_BYTES - bytes.len() {
+            return Err(oversized());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Determine whether to attempt browser fallback for an HTML page.
@@ -242,8 +282,20 @@ fn browser_fetch_html(url: &str) -> Result<String, String> {
         last_len = len;
     }
 
-    tab.get_content()
-        .map_err(|e| format!("Failed to get content: {e}"))
+    let value = tab
+        .evaluate(
+            &format!(
+                "document.documentElement.outerHTML.slice(0, {})",
+                MAX_BODY_BYTES + 1
+            ),
+            false,
+        )
+        .map_err(|e| format!("Failed to get content: {e}"))?
+        .value;
+    match value {
+        Some(serde_json::Value::String(html)) if html.len() <= MAX_BODY_BYTES => Ok(html),
+        _ => Err("Rendered document exceeds 512 KiB limit".into()),
+    }
 }
 
 /// Convert HTML to plain text.

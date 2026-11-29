@@ -87,9 +87,30 @@ pub(super) fn apply_env(config: &mut Config, vars: &[(String, String)]) -> Resul
             app_id: app_id.clone(),
             app_secret,
             mention_only,
-            allow_from: Vec::new(),
+            allow_from: config
+                .channels
+                .feishu
+                .as_ref()
+                .filter(|f| f.app_id == *app_id)
+                .map(|f| f.allow_from.clone())
+                .unwrap_or_default(),
             default_chat_id,
         });
+    }
+
+    if let Some(channel) = config.channels.feishu.as_mut() {
+        if let Some((_, policy)) = vars
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "EVOT_CHANNEL_FEISHU_ALLOW_FROM")
+        {
+            channel.allow_from = policy
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
     }
 
     // Sandbox

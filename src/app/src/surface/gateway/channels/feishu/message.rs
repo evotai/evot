@@ -161,18 +161,6 @@ impl MessageDedup {
     }
 }
 
-// ── Sender allow-list ──
-
-fn is_sender_allowed(allow_from: &[String], sender_id: &str) -> bool {
-    if allow_from.is_empty() {
-        return true;
-    }
-    if allow_from.iter().any(|s| s == "*") {
-        return true;
-    }
-    allow_from.iter().any(|s| s == sender_id)
-}
-
 // ── Unified event parser ──
 
 pub fn parse_event(
@@ -222,11 +210,6 @@ pub fn parse_event(
         .get("chat_type")
         .and_then(|v| v.as_str())
         .unwrap_or("p2p");
-
-    if !is_sender_allowed(&config.allow_from, sender_id) {
-        tracing::debug!(channel = "feishu", sender_id, "sender denied by allow_from");
-        return None;
-    }
 
     if !dedup.check_and_insert(msg_id) {
         return None;

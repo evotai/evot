@@ -15,6 +15,7 @@ use crate::types::ToolError;
 pub struct PathGuard {
     /// `None` = open mode, `Some` = restricted to these canonical dirs.
     allowed_dirs: Option<Vec<PathBuf>>,
+    roots: Vec<(PathBuf, std::sync::Arc<cap_std::fs::Dir>)>,
 }
 
 impl Default for PathGuard {
@@ -26,14 +27,26 @@ impl Default for PathGuard {
 impl PathGuard {
     /// Create an open guard — all paths allowed.
     pub fn open() -> Self {
-        Self { allowed_dirs: None }
+        Self {
+            allowed_dirs: None,
+            roots: Vec::new(),
+        }
     }
 
     /// Create a restricted guard.
     ///
     /// `dirs` must already be canonicalized by the caller (app layer).
     pub fn restricted(dirs: Vec<PathBuf>) -> Self {
+        let roots = dirs
+            .iter()
+            .filter_map(|dir| {
+                cap_std::fs::Dir::open_ambient_dir(dir, cap_std::ambient_authority())
+                    .ok()
+                    .map(|handle| (dir.clone(), std::sync::Arc::new(handle)))
+            })
+            .collect();
         Self {
+            roots,
             allowed_dirs: Some(dirs),
         }
     }
@@ -77,10 +90,91 @@ impl PathGuard {
         let canonical = canonicalize_or_ancestor(&target)?;
 
         if dirs.iter().any(|d| canonical.starts_with(d)) {
-            Ok(target)
+            Ok(canonical)
         } else {
             Err(denied_error(input))
         }
+    }
+
+    /// Open via the retained directory capability, not the ambient path. The
+    /// kernel lookup must remain confined even after a successful precheck.
+    pub async fn open_file(
+        &self,
+        path: &Path,
+        write: bool,
+        create: bool,
+    ) -> Result<tokio::fs::File, ToolError> {
+        let fail =
+            |e: std::io::Error| ToolError::Failed(format!("Cannot open {}: {e}", path.display()));
+        if !self.is_restricted() {
+            return tokio::fs::OpenOptions::new()
+                .read(!write)
+                .write(write)
+                .create(create)
+                .open(path)
+                .await
+                .map_err(fail);
+        }
+        let Some((dir, relative)) = self
+            .roots
+            .iter()
+            .filter_map(|(root, dir)| {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(|p| (dir.clone(), p.to_owned()))
+            })
+            .min_by_key(|(_, p)| p.components().count())
+        else {
+            return Err(denied_error(&path.to_string_lossy()));
+        };
+        let file = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            if create {
+                if let Some(parent) = relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    dir.create_dir_all(parent)?;
+                }
+            }
+            let mut opts = cap_std::fs::OpenOptions::new();
+            opts.read(!write).write(write).create(create);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+            }
+            let file = dir.open_with(relative, &opts)?.into_std();
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("expected regular file"));
+            }
+            Ok(file)
+        })
+        .await
+        .map_err(|e| ToolError::Failed(e.to_string()))?
+        .map_err(fail)?;
+        Ok(tokio::fs::File::from_std(file))
+    }
+
+    pub async fn read_text(&self, path: &Path) -> Result<String, ToolError> {
+        use tokio::io::AsyncReadExt;
+        let mut file = self.open_file(path, false, false).await?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .await
+            .map_err(|e| ToolError::Failed(format!("Cannot read {}: {e}", path.display())))?;
+        Ok(text)
+    }
+
+    pub async fn write_text(&self, path: &Path, text: &str, create: bool) -> Result<(), ToolError> {
+        use tokio::io::AsyncWriteExt;
+        let fail =
+            |e: std::io::Error| ToolError::Failed(format!("Cannot write {}: {e}", path.display()));
+        if create && !self.is_restricted() {
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent).await.map_err(fail)?;
+            }
+        }
+        let mut file = self.open_file(path, true, create).await?;
+        file.set_len(0).await.map_err(fail)?;
+        file.write_all(text.as_bytes()).await.map_err(fail)?;
+        file.flush().await.map_err(fail)
     }
 
     /// Like [`resolve_path`] but treats `None` / empty input as `base_dir`.
@@ -103,15 +197,27 @@ fn canonicalize_or_ancestor(path: &Path) -> Result<PathBuf, ToolError> {
         return Ok(c);
     }
 
-    // Walk up until we find an existing ancestor.
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(denied_error(&path.to_string_lossy()));
+    }
+    // Preserve the unchecked suffix; never authorize a dangling link.
     let mut current = path.to_path_buf();
     while let Some(parent) = current.parent() {
         if parent == current {
             // Reached filesystem root without success.
             break;
         }
+        if current.symlink_metadata().is_ok() {
+            return Err(denied_error(&path.to_string_lossy()));
+        }
         if let Ok(c) = parent.canonicalize() {
-            return Ok(c);
+            let suffix = path
+                .strip_prefix(parent)
+                .map_err(|_| denied_error(&path.to_string_lossy()))?;
+            return Ok(c.join(suffix));
         }
         current = parent.to_path_buf();
     }

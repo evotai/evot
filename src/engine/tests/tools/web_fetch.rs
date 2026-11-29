@@ -81,6 +81,23 @@ async fn test_web_fetch_with_headers() {
 }
 
 #[tokio::test]
+async fn web_fetch_limits_error_responses_too() {
+    use wiremock::matchers::method;
+    use wiremock::Mock;
+    use wiremock::MockServer;
+    use wiremock::ResponseTemplate;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("a".repeat(512 * 1024 + 1)))
+        .mount(&server)
+        .await;
+    let result = evotengine::tools::web_fetch::WebFetchTool::new()
+        .execute(serde_json::json!({"url": server.uri()}), ctx("WebFetch"))
+        .await;
+    assert!(matches!(result, Err(ToolError::Failed(message)) if message.contains("512 KiB")));
+}
+
+#[tokio::test]
 async fn test_web_fetch_http_error() {
     use wiremock::matchers::method;
     use wiremock::matchers::path;

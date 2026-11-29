@@ -8,9 +8,10 @@ export const $ = (id) => document.getElementById(id);
 
 /** Escape for interpolation into HTML. Always used on server-supplied text. */
 export function esc(value) {
-  const div = document.createElement("div");
-  div.textContent = value == null ? "" : String(value);
-  return div.innerHTML;
+  // Callers use both text and quoted attribute contexts.
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]);
 }
 
 let toastTimer = 0;

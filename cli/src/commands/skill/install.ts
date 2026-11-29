@@ -1,6 +1,6 @@
 import { join } from 'path'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'fs'
-import { cp, mkdir, rename, rm, writeFile } from 'fs/promises'
+import { cp, lstat, mkdir, rename, rm, writeFile } from 'fs/promises'
 
 import { skillsRoot } from './paths.js'
 import { isValidSkillName } from './scan.js'
@@ -35,7 +35,11 @@ export async function installUnit(unit: Unit, record: SourceRecord, root = skill
   try {
     for (const entry of readdirSync(unit.dir)) {
       if (entry === '.git' || entry === SOURCE_FILE) continue
-      await cp(join(unit.dir, entry), join(stageDir, entry), { recursive: true })
+      await cp(join(unit.dir, entry), join(stageDir, entry), { recursive: true, filter: async path => {
+        const stat = await lstat(path)
+        if (!stat.isDirectory() && !stat.isFile()) throw Error('Skills may only contain regular files and directories')
+        return true
+      } })
     }
     await writeFile(join(stageDir, SOURCE_FILE), `${JSON.stringify(record, null, 2)}\n`)
 

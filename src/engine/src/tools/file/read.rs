@@ -26,10 +26,10 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_IMAGE_SIZE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// The first bytes of a file, enough to tell an image format from its header.
-async fn read_header(path: &std::path::Path) -> Result<Vec<u8>, ToolError> {
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| ToolError::Failed(format!("Cannot read {}: {}", path.display(), e)))?;
+async fn read_header(
+    file: &mut tokio::fs::File,
+    path: &std::path::Path,
+) -> Result<Vec<u8>, ToolError> {
     let mut header = vec![0u8; IMAGE_SNIFF_BYTES];
     let mut filled = 0;
     while filled < header.len() {
@@ -224,7 +224,16 @@ impl AgentTool for ReadFileTool {
         // a `.png` that holds a JPEG must be sent as image/jpeg or the
         // provider rejects the request, and a `.txt` that holds a PNG is a
         // picture. Mirrors pi's read tool.
-        let header = read_header(&path).await?;
+        use tokio::io::AsyncSeekExt;
+        let mut file = ctx.path_guard.open_file(&path, false, false).await?;
+        let metadata = file
+            .metadata()
+            .await
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
+        let header = read_header(&mut file, &path).await?;
+        file.rewind()
+            .await
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
         if let Some(mime_type) = detect_image_mime_type(&header) {
             if metadata.len() > MAX_IMAGE_SIZE_BYTES {
                 return Err(ToolError::Failed(format!(
@@ -235,8 +244,23 @@ impl AgentTool for ReadFileTool {
             let meta = metadata;
             let mut content = vec![Content::Image {
                 mime_type: mime_type.to_string(),
-                source: ImageSource::Path {
-                    path: path.to_string_lossy().to_string(),
+                source: if ctx.path_guard.is_restricted() {
+                    use base64::Engine as _;
+                    let mut bytes = Vec::new();
+                    file.take(MAX_IMAGE_SIZE_BYTES + 1)
+                        .read_to_end(&mut bytes)
+                        .await
+                        .map_err(|e| ToolError::Failed(e.to_string()))?;
+                    if bytes.len() as u64 > MAX_IMAGE_SIZE_BYTES {
+                        return Err(ToolError::Failed("Image too large".into()));
+                    }
+                    ImageSource::Base64 {
+                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    }
+                } else {
+                    ImageSource::Path {
+                        path: path.to_string_lossy().to_string(),
+                    }
                 },
             }];
             // Text-only models never receive the image bytes (the request
@@ -274,7 +298,7 @@ impl AgentTool for ReadFileTool {
             };
             let read_start = std::time::Instant::now();
             let result = self
-                .read_lines_streaming(&path, path_str, offset.unwrap_or(1), lim)
+                .read_lines_streaming(file, path_str, offset.unwrap_or(1), lim)
                 .await;
             if let Ok(ref res) = result {
                 if ctx
@@ -305,7 +329,8 @@ impl AgentTool for ReadFileTool {
             return result;
         }
 
-        let content = tokio::fs::read_to_string(&path)
+        let mut content = String::new();
+        file.read_to_string(&mut content)
             .await
             .map_err(|e| ToolError::Failed(format!("Cannot read {}: {}", path.display(), e)))?;
 
@@ -385,7 +410,7 @@ impl ReadFileTool {
     /// Stream-read a large file by lines, only collecting the requested range.
     async fn read_lines_streaming(
         &self,
-        path: &std::path::Path,
+        file: tokio::fs::File,
         path_str: &str,
         offset: usize,
         limit: usize,
@@ -393,9 +418,6 @@ impl ReadFileTool {
         use tokio::io::AsyncBufReadExt;
         use tokio::io::BufReader;
 
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(|e| ToolError::Failed(format!("Cannot read {}: {}", path.display(), e)))?;
         let reader = BufReader::new(file);
         let mut lines = reader.lines();
 

@@ -143,6 +143,9 @@ pub fn config_to_env_groups(config: &Config) -> Vec<EnvGroup> {
             "EVOT_CHANNEL_FEISHU_MENTION_ONLY",
             if f.mention_only { "true" } else { "false" },
         );
+        // Persist explicit denial too: a lower-precedence TOML list must not
+        // reappear after a dashboard save and restart.
+        g.push("EVOT_CHANNEL_FEISHU_ALLOW_FROM", f.allow_from.join(","));
         if !f.default_chat_id.is_empty() {
             g.push(
                 "EVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID",
@@ -173,6 +176,16 @@ pub fn persist_default_thinking_level(
         }
         Ok(())
     })
+}
+
+fn same_endpoint_origin(old: &str, new: &str) -> bool {
+    if old == new {
+        return true;
+    }
+    match (reqwest::Url::parse(old), reqwest::Url::parse(new)) {
+        (Ok(a), Ok(b)) => matches!(a.scheme(), "http" | "https") && a.origin() == b.origin(),
+        _ => false,
+    }
 }
 
 /// Validate and apply a settings update to a live `Config` in place.
@@ -207,6 +220,14 @@ pub fn apply_model_settings(config: &mut Config, update: &ModelSettings) -> Resu
         let existing = config.providers.get(&name);
         let api_key = match p.api_key.as_deref().filter(|s| !s.is_empty()) {
             Some(key) => key.to_string(),
+            None if existing.is_some_and(|e| {
+                !e.api_key.is_empty() && !same_endpoint_origin(&e.base_url, p.base_url.trim())
+            }) =>
+            {
+                return Err(EvotError::Conf(
+                    "Changing provider origin requires a new API key".into(),
+                ));
+            }
             None => existing.map(|e| e.api_key.clone()).unwrap_or_default(),
         };
         let compat_caps = existing.map(|e| e.compat_caps).unwrap_or(CompatCaps::NONE);

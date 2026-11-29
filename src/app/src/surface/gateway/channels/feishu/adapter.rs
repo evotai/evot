@@ -102,6 +102,11 @@ impl FeishuChannel {
             }
         }
 
+        // Observing a notification destination never grants agent access.
+        if !self.config.allows_sender(&msg.sender_id) {
+            return;
+        }
+
         // Resolve thread_id for topic messages.
         // The websocket event may not include thread_id on the first reply,
         // but the GET message API always has it. Fetch it if missing.
@@ -159,7 +164,11 @@ impl FeishuChannel {
             // Determine if this message is in a topic (thread)
             let parent_id = msg.parent_id.as_deref();
 
-            if thread_id.is_some() || msg.root_id.is_some() || parent_id.is_some() {
+            // Ambient chat history can include senders who cannot run tools.
+            let include_history = this.config.allow_from.iter().any(|id| id == "*");
+            if include_history
+                && (thread_id.is_some() || msg.root_id.is_some() || parent_id.is_some())
+            {
                 // ── Topic context: root message + thread replies ──
 
                 // Fetch root message content if we have parent_id
@@ -342,7 +351,7 @@ impl FeishuChannel {
                         );
                     }
                 }
-            } else if msg.chat_type == "group" {
+            } else if include_history && msg.chat_type == "group" {
                 // ── Chat history context: recent messages before current ──
                 match super::delivery::fetch_chat_history(
                     &this.client,

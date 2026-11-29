@@ -21,7 +21,7 @@ const defaultName = () => state.active_provider || "";
 
 function options(values, current) {
   return values.map((value) =>
-    '<option value="' + esc(value) + '"' + (value === current ? " selected" : "") + ">" +
+    '<option' + (value === current ? " selected" : "") + ">" +
     esc(value) + "</option>",
   ).join("");
 }
@@ -48,8 +48,7 @@ function cloudHtml() {
     '<div class="provider-name"><span class="dot on"></span><span>' + esc(tierLabel(group.tier)) + "</span></div>" +
     '<div class="model-chips">' + group.models.map((model) =>
       '<button type="button" class="model-chip select' + (model.active ? " active" : "") +
-      '" data-cloud-provider="' + esc(model.provider) +
-      '" data-cloud-model="' + esc(model.id) + '">' + esc(model.id) + "</button>").join("") +
+      '" data-cloud-provider data-cloud-model>' + esc(model.id) + "</button>").join("") +
     "</div></div>").join("") + "</div>";
 }
 
@@ -57,8 +56,7 @@ function customListHtml() {
   const providers = customProviders();
   if (!providers.length) return '<div class="section-empty">No custom providers.</div>';
   return providers.map((provider) =>
-    '<button type="button" class="custom-item" data-custom="' + esc(provider.name) +
-    '" aria-selected="' + (provider.name === selectedCustom ? "true" : "false") + '">' +
+    '<button type="button" class="custom-item" data-custom aria-selected="' + (provider.name === selectedCustom ? "true" : "false") + '">' +
     '<span class="dot ' + (provider.api_key_set ? "on" : "off") + '"></span>' +
     '<span class="name">' + esc(provider.name) + "</span>" +
     (provider.name === defaultName()
@@ -73,10 +71,6 @@ function customEditorHtml() {
   if (!provider || isCloud(provider)) {
     return '<div class="section-empty">Add or select a custom provider to edit it.</div>';
   }
-  const pendingKey = newKeys.get(provider.name) || "";
-  const keyPlaceholder = provider.api_key_set
-    ? "Stored " + provider.api_key_hint + " — leave blank to keep"
-    : "API key";
   const active = provider.name === defaultName();
 
   return '<div class="editor-head"><h3>' + esc(provider.name) + "</h3>" +
@@ -86,17 +80,16 @@ function customEditorHtml() {
     "</div></div>" +
     '<div class="form">' +
     '<div class="field"><label for="providerName">Name</label>' +
-    '<input id="providerName" value="' + esc(provider.name) + '" spellcheck="false" /></div>' +
+    '<input id="providerName" spellcheck="false" /></div>' +
     '<div class="field"><label for="providerProtocol">Protocol</label>' +
     '<select id="providerProtocol">' + options(state.protocols, provider.protocol) + "</select></div>" +
     '<div class="field full"><label for="providerBase">Base URL</label>' +
-    '<input id="providerBase" value="' + esc(provider.base_url) + '" spellcheck="false" placeholder="https://api.example.com/v1" /></div>' +
+    '<input id="providerBase" spellcheck="false" placeholder="https://api.example.com/v1" /></div>' +
     '<div class="field full"><label for="providerKey">API key</label>' +
-    '<input id="providerKey" type="password" autocomplete="off" value="' + esc(pendingKey) +
-    '" placeholder="' + esc(keyPlaceholder) + '" />' +
+    '<input id="providerKey" type="password" autocomplete="off" />' +
     '<div class="help">Never shown after save. Leave blank to keep the stored key.</div></div>' +
     '<div class="field full"><label for="providerModels">Models</label>' +
-    '<input id="providerModels" value="' + esc(provider.models.join(", ")) + '" spellcheck="false" placeholder="model-a, model-b" />' +
+    '<input id="providerModels" spellcheck="false" placeholder="model-a, model-b" />' +
     '<div class="help">Comma separated. The first model is this provider’s default.</div></div>' +
     '<div class="field"><label for="providerThinking">Thinking override</label>' +
     '<select id="providerThinking"><option value="">Use global default</option>' +
@@ -124,6 +117,22 @@ function render() {
     '<div class="custom-editor">' + customEditorHtml() + "</div></div>" +
     "</section>" +
     '<p class="envpath">Saved to <code>' + esc(state.env_file_path) + "</code></p>";
+  const cloudModels = cloudTiers().flatMap(group => group.models);
+  document.querySelectorAll('[data-cloud-model]').forEach((button, i) => {
+    button.dataset.cloudProvider = cloudModels[i].provider;
+    button.dataset.cloudModel = cloudModels[i].id;
+  });
+  const custom = customProviders();
+  document.querySelectorAll('[data-custom]').forEach((button, i) => { button.dataset.custom = custom[i].name; });
+  const provider = providerByName(selectedCustom);
+  if (provider && !isCloud(provider)) {
+    document.getElementById('providerName').value = provider.name;
+    document.getElementById('providerBase').value = provider.base_url;
+    document.getElementById('providerModels').value = provider.models.join(', ');
+    const key = document.getElementById('providerKey');
+    key.value = newKeys.get(provider.name) || '';
+    key.placeholder = provider.api_key_set ? 'Stored ' + provider.api_key_hint + ' — leave blank to keep' : 'API key';
+  }
   wire();
 }
 

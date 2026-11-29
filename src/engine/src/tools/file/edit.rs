@@ -138,7 +138,18 @@ impl AgentTool for EditFileTool {
         }
 
         // Read file bytes and validate UTF-8
-        let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::new();
+        let mut file = ctx
+            .path_guard
+            .open_file(&path, false, false)
+            .await
+            .map_err(|e| {
+                ToolError::Failed(format!(
+                    "Cannot read {path_str}: {e}. Use Write to create new files."
+                ))
+            })?;
+        file.read_to_end(&mut bytes).await.map_err(|e| {
             ToolError::Failed(format!(
                 "Cannot read {path_str}: {e}. Use Write to create new files."
             ))
@@ -253,9 +264,9 @@ impl AgentTool for EditFileTool {
             bom,
             restore_line_endings(&new_content_lf, line_ending)
         );
-        tokio::fs::write(&path, &final_content)
-            .await
-            .map_err(|e| ToolError::Failed(format!("Cannot write {path_str}: {e}")))?;
+        ctx.path_guard
+            .write_text(&path, &final_content, false)
+            .await?;
 
         Ok(ToolResult {
             content: vec![Content::Text {

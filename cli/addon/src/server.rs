@@ -146,7 +146,11 @@ pub async fn start_server_background(
     }
     *slot = None;
     let config = load_config(port, model, None, env_file)?;
-    let host = config.server.host.clone();
+    let host = if config.server.host == "localhost" {
+        "127.0.0.1"
+    } else {
+        &config.server.host
+    };
     let addr = format!("{host}:{}", config.server.port);
 
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -173,15 +177,22 @@ pub async fn start_server_background(
         .map_err(|e| Error::from_reason(format!("agent init: {e}")))?;
 
     let cancel = tokio_util::sync::CancellationToken::new();
+    let router = evot::api::Server::new(agent.clone(), config.clone())
+        .listener_router(
+            listener
+                .local_addr()
+                .map_err(|e| Error::from_reason(e.to_string()))?,
+        )
+        .await
+        .map_err(|e| Error::from_reason(e.to_string()))?;
     let handles = evot::api::spawn_runtime_tasks(&config, agent.clone(), cancel.clone());
     let runtime = evot::api::ChannelTasks::new(cancel.clone(), handles);
     let channels = evot::api::configured_names(&config.channels);
 
-    let server = evot::api::Server::new(agent, config.clone());
     let shutdown = cancel.clone();
     let requests = std::sync::Arc::new(tokio::sync::RwLock::new(()));
     let admission = requests.clone();
-    let router = server.router().layer(axum::middleware::from_fn(
+    let router = router.layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let permit = admission.clone().try_read_owned();
             async move {

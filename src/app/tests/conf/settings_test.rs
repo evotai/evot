@@ -69,6 +69,57 @@ fn sample_feishu() -> FeishuSettings {
 }
 
 #[test]
+fn inbound_feishu_policy_is_explicit_and_persisted() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let env = dir.path().join("evot.env");
+    let base = "EVOT_CHANNEL_FEISHU_APP_ID=cli_test\nEVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID=oc_test\n";
+    for (line, allowed) in [
+        ("", false),
+        ("ou_other", false),
+        ("ou_other,ou_test", true),
+        ("*", true),
+    ] {
+        std::fs::write(
+            &env,
+            format!("{base}EVOT_CHANNEL_FEISHU_ALLOW_FROM={line}\n"),
+        )?;
+        let config = Config::load_with_env_file(env.to_str())?;
+        let channel = config.channels.feishu.as_ref().ok_or("missing channel")?;
+        assert_eq!(channel.allows_sender("ou_test"), allowed);
+        assert_eq!(
+            flat(&config_to_env_groups(&config))["EVOT_CHANNEL_FEISHU_ALLOW_FROM"],
+            line
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unsafe_setting_never_replaces_the_live_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("evot.env");
+    std::fs::write(&path, "# original\n")?;
+    let mut group = EnvGroup::new("Provider");
+    group.push("MODEL", "first\nSECOND=value");
+    assert!(write_grouped(&path, &[group]).is_err());
+    assert_eq!(std::fs::read_to_string(path)?, "# original\n");
+    Ok(())
+}
+
+#[test]
+fn stored_key_stays_with_original_origin() -> TestResult {
+    let mut config = Config::new(std::env::temp_dir());
+    let mut models = sample_models();
+    apply_model_settings(&mut config, &models)?;
+    models.providers[0].api_key = None;
+    models.providers[0].base_url.push_str("/v1");
+    apply_model_settings(&mut config, &models)?;
+    models.providers[0].base_url = "https://new.example/v1".into();
+    assert!(apply_model_settings(&mut config, &models).is_err());
+    Ok(())
+}
+
+#[test]
 fn settings_serialize_to_expected_env_keys() {
     let map = flat(&sample_groups());
     assert_eq!(

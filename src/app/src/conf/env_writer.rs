@@ -157,7 +157,7 @@ pub(crate) fn write_grouped_locked(
     };
 
     let preamble = strip_managed_region(&existing);
-    let block = render_block(groups);
+    let block = render_block(groups)?;
 
     let mut content = String::new();
     let trimmed_preamble = preamble.trim_end();
@@ -202,13 +202,25 @@ fn strip_managed_region(content: &str) -> String {
 
 /// Render the managed block: begin marker, each group under its header,
 /// blank-line separated, then the end marker.
-fn render_block(groups: &[EnvGroup]) -> String {
+fn render_block(groups: &[EnvGroup]) -> Result<String> {
     let mut s = String::new();
     s.push_str(BEGIN_MARKER);
     s.push('\n');
     for group in groups {
         if group.pairs.is_empty() {
             continue;
+        }
+        if group.title.contains(['\n', '\r', '\0'])
+            || group.pairs.iter().any(|(key, value)| {
+                key.is_empty()
+                    || key.contains(char::is_whitespace)
+                    || key.contains(['=', '\0'])
+                    || value.contains(['\n', '\r', '\0'])
+            })
+        {
+            return Err(EvotError::Conf(
+                "Configuration fields must be single-line env assignments".into(),
+            ));
         }
         s.push_str("\n# ");
         s.push_str(&group.title);
@@ -222,7 +234,7 @@ fn render_block(groups: &[EnvGroup]) -> String {
     }
     s.push_str(END_MARKER);
     s.push('\n');
-    s
+    Ok(s)
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<()> {

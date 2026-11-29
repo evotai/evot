@@ -78,7 +78,7 @@ fn restricted_denies_dot_dot_escape() {
 }
 
 #[test]
-fn restricted_relative_path_resolved_against_base_dir() {
+fn restricted_relative_path_resolved_against_base_dir() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new().unwrap();
     std::fs::write(tmp.path().join("hello.txt"), "hi").unwrap();
 
@@ -86,7 +86,8 @@ fn restricted_relative_path_resolved_against_base_dir() {
     let result = guard.resolve_path(tmp.path(), "hello.txt");
     assert!(result.is_ok());
     // Should resolve to base_dir/hello.txt
-    assert_eq!(result.unwrap(), tmp.path().join("hello.txt"));
+    assert_eq!(result?, tmp.path().canonicalize()?.join("hello.txt"));
+    Ok(())
 }
 
 #[test]
@@ -122,23 +123,26 @@ fn resolve_optional_path_empty_uses_base_dir() {
 }
 
 #[test]
-fn restricted_new_file_allowed_when_parent_in_allowlist() {
+fn restricted_new_file_allowed_when_parent_in_allowlist() -> Result<(), Box<dyn std::error::Error>>
+{
     let tmp = TempDir::new().unwrap();
     let guard = make_restricted(&[tmp.path()]);
     let new_file = tmp.path().join("new_file.txt");
     let result = guard.resolve_path(tmp.path(), &new_file.to_string_lossy());
     assert!(result.is_ok());
-    assert_eq!(result.unwrap(), new_file);
+    assert_eq!(result?, tmp.path().canonicalize()?.join("new_file.txt"));
+    Ok(())
 }
 
 #[test]
-fn restricted_new_file_multilevel_parent() {
+fn restricted_new_file_multilevel_parent() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new().unwrap();
     let guard = make_restricted(&[tmp.path()]);
     let deep = tmp.path().join("a").join("b").join("c.txt");
     let result = guard.resolve_path(tmp.path(), &deep.to_string_lossy());
     assert!(result.is_ok());
-    assert_eq!(result.unwrap(), deep);
+    assert_eq!(result?, tmp.path().canonicalize()?.join("a/b/c.txt"));
+    Ok(())
 }
 
 #[test]
@@ -150,6 +154,20 @@ fn restricted_new_file_denied_when_parent_outside() {
     assert!(guard
         .resolve_path(allowed.path(), &new_file.to_string_lossy())
         .is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restricted_open_remains_anchored_to_workspace() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = TempDir::new()?;
+    let other = TempDir::new()?;
+    let root = workspace.path().canonicalize()?;
+    let guard = PathGuard::restricted(vec![root.clone()]);
+    let path = guard.resolve_path(&root, "notes/new.txt")?;
+    std::os::unix::fs::symlink(other.path(), root.join("notes"))?;
+    assert!(guard.write_text(&path, "test", true).await.is_err());
+    assert!(!other.path().join("new.txt").exists());
+    Ok(())
 }
 
 #[cfg(unix)]

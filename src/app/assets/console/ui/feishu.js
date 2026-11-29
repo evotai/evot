@@ -38,23 +38,24 @@ function render() {
     "</span></div></div>" +
     '<div class="panel-body"><div class="form">' +
     '<div class="field"><label for="f-appid">App ID</label>' +
-    '<input id="f-appid" value="' + esc(linked ? f.app_id : "") +
-    '" spellcheck="false" placeholder="cli_..." />' +
+    '<input id="f-appid" spellcheck="false" placeholder="cli_..." />' +
     '</div>' +
     '<div class="field"><label for="f-secret">App secret</label>' +
-    '<input id="f-secret" type="password" autocomplete="off" placeholder="' +
-    esc(secretPlaceholder) + '" />' +
+    '<input id="f-secret" type="password" autocomplete="off" />' +
     '</div></div>' +
+    '<p class="help">Notifications do not grant agent access. To accept inbound requests, list trusted sender open IDs in <code>EVOT_CHANNEL_FEISHU_ALLOW_FROM</code> in your env file. Without a list, the bot only delivers notifications.</p>' +
     '<details class="advanced"><summary>Advanced options</summary><div class="form">' +
     '<div class="field full"><label for="f-default-chat">Default notification chat ID</label>' +
-    '<input id="f-default-chat" value="' + esc(linked ? f.default_chat_id || "" : "") +
-    '" spellcheck="false" placeholder="oc_..." />' +
+    '<input id="f-default-chat" spellcheck="false" placeholder="oc_..." />' +
     '</div>' +
     '<div class="field full"><label class="check">' +
     '<input type="checkbox" id="f-mention"' +
     (!linked || f.mention_only ? " checked" : "") + " />" +
     "<span>Only reply when mentioned</span></label>" +
     '</div></div></details></div></div>';
+  document.getElementById("f-appid").value = f?.app_id || "";
+  document.getElementById("f-secret").placeholder = secretPlaceholder;
+  document.getElementById("f-default-chat").value = f?.default_chat_id || "";
 }
 
 function buildPayload() {

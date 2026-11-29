@@ -100,14 +100,17 @@ fn router_with_env(tag: &str) -> TestResult2<(axum::Router, std::path::PathBuf)>
     let path = std::env::temp_dir().join(format!("console_routes_{tag}_{nanos}.env"));
     let config = test_config_at(path.clone());
     let agent = Agent::new(&config, "/work")?;
-    Ok((Server::new(agent, config).router(), path))
+    Ok((
+        Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test"),
+        path,
+    ))
 }
 
 fn router() -> TestResult2<axum::Router> {
     let config = test_config();
     // `Agent::new` already hands back an Arc.
     let agent = Agent::new(&config, "/work")?;
-    Ok(Server::new(agent, config).router())
+    Ok(Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test"))
 }
 
 type TestResult2<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -134,8 +137,14 @@ async fn post(
 
 async fn read(
     app: axum::Router,
-    request: Request<Body>,
+    mut request: Request<Body>,
 ) -> TestResult2<(StatusCode, String, String)> {
+    request
+        .headers_mut()
+        .insert("host", "127.0.0.1:8082".parse()?);
+    request
+        .headers_mut()
+        .insert("authorization", "Basic ZXZvdDp0ZXN0".parse()?);
     let response = app.oneshot(request).await?;
     let status = response.status();
     let content_type = response
@@ -146,6 +155,47 @@ async fn read(
         .to_string();
     let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await?;
     Ok((status, content_type, String::from_utf8_lossy(&bytes).into()))
+}
+
+#[tokio::test]
+async fn console_checks_client_and_origin_before_routing() -> TestResult {
+    for (host, origin, credential, status) in [
+        (
+            "localhost:8082",
+            "http://localhost:8082",
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "localhost:8082",
+            "https://other.invalid",
+            "Basic ZXZvdDp0ZXN0",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "other.invalid",
+            "http://other.invalid",
+            "Basic ZXZvdDp0ZXN0",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let response = router()?
+            .oneshot(
+                Request::builder()
+                    .uri("/api/models")
+                    .method("POST")
+                    .header("host", host)
+                    .header("origin", origin)
+                    .header("authorization", credential)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), status);
+        assert!(!response
+            .headers()
+            .contains_key("access-control-allow-origin"));
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -236,7 +286,13 @@ async fn page_modules_only_import_served_paths() -> TestResult {
 #[tokio::test]
 async fn settings_url_redirects_to_models() -> TestResult {
     let response = router()?
-        .oneshot(Request::builder().uri("/settings").body(Body::empty())?)
+        .oneshot(
+            Request::builder()
+                .uri("/settings")
+                .header("host", "127.0.0.1:8082")
+                .header("authorization", "Basic ZXZvdDp0ZXN0")
+                .body(Body::empty())?,
+        )
         .await?;
     assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(
@@ -518,7 +574,13 @@ async fn root_redirects_to_models_and_the_chat_is_gone() -> TestResult {
     // The console is settings only: conversations live in the TUI and /remote.
     // Its chat page, session list and their APIs are gone; the trace viewer stays.
     let response = router()?
-        .oneshot(Request::builder().uri("/").body(Body::empty())?)
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header("host", "127.0.0.1:8082")
+                .header("authorization", "Basic ZXZvdDp0ZXN0")
+                .body(Body::empty())?,
+        )
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
@@ -647,7 +709,7 @@ async fn models_api_groups_cloud_by_tier_and_chip_pins_a_model() -> TestResult {
     let config = Config::load()?;
 
     let agent = Agent::new(&config, "/work")?;
-    let app = Server::new(agent, config).router();
+    let app = Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test");
 
     let (status, _, body) = read(
         app.clone(),

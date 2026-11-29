@@ -104,16 +104,7 @@ impl AgentTool for WriteFileTool {
         }
 
         // Read old content before writing (for diff display)
-        let old_content = tokio::fs::read_to_string(&path).await.ok();
-
-        // Create parent directories
-        if let Some(parent) = path.parent() {
-            if !parent.exists() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| ToolError::Failed(format!("Cannot create directory: {}", e)))?;
-            }
-        }
+        let old_content = ctx.path_guard.read_text(&path).await.ok();
 
         let bytes = content.len();
         let existed = old_content.is_some();
@@ -134,9 +125,7 @@ impl AgentTool for WriteFileTool {
             });
         }
 
-        tokio::fs::write(&path, content)
-            .await
-            .map_err(|e| ToolError::Failed(format!("Cannot write {}: {}", path.display(), e)))?;
+        ctx.path_guard.write_text(&path, content, true).await?;
 
         Ok(ToolResult {
             content: vec![Content::Text {

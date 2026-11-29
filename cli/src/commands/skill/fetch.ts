@@ -45,26 +45,27 @@ export function commitFromRoot(listing: string): string {
   return /^[0-9a-f]{7,40}$/.test(commit) ? commit : 'unknown'
 }
 
-async function githubHeaders(accept: string): Promise<string[]> {
+async function githubResponse(source: Source, kind: 'commits' | 'tarball', accept: string): Promise<Response> {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(source.repo) || source.repo.split('/').some(s => s === '.' || s === '..') || !source.ref || source.ref.split('/').some(s => s === '.' || s === '..')) throw Error('Invalid GitHub source')
   const token = await githubToken()
-  return token
-    ? ['-H', `Authorization: token ${token}`, '-H', `Accept: ${accept}`]
-    : ['-H', `Accept: ${accept}`]
+  const url = `https://api.github.com/repos/${source.repo}/${kind}/${encodeURIComponent(source.ref)}`
+  let response = await fetch(url, { headers: { Accept: accept, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, redirect: 'manual', signal: AbortSignal.timeout(60_000) })
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get('location')
+    await response.body?.cancel()
+    const next = location && new URL(location, url)
+    if (!next || next.origin !== 'https://codeload.github.com' || next.username || next.password) throw Error('Unexpected GitHub redirect')
+    response = await fetch(next, { redirect: 'error', signal: AbortSignal.timeout(60_000) })
+  }
+  if (!response.ok) throw Error(`GitHub ${kind}: HTTP ${response.status}`)
+  return response
 }
 
 /** One small request: the sha `ref` resolves to right now. A periodic check
  *  compares it with what is installed and downloads the tarball only when
  *  they differ, so staying current costs a few hundred bytes, not the repo. */
 export async function fetchHeadCommit(source: Source): Promise<string> {
-  const sha = await run(
-    [
-      'curl',
-      '-fsSL',
-      ...(await githubHeaders('application/vnd.github.sha')),
-      `https://api.github.com/repos/${source.repo}/commits/${source.ref}`,
-    ],
-    'resolve repo head',
-  )
+  const sha = await (await githubResponse(source, 'commits', 'application/vnd.github.sha')).text()
   const trimmed = sha.trim()
   if (!/^[0-9a-f]{7,40}$/.test(trimmed)) throw new Error('resolve repo head failed: unexpected response')
   return trimmed
@@ -75,17 +76,7 @@ export async function fetchRepo(source: Source, progress?: ProgressFn): Promise<
   try {
     const tarball = join(dir, 'repo.tar.gz')
     progress?.(`downloading ${source.repo}@${source.ref}...`, 'info')
-    await run(
-      [
-        'curl',
-        '-fsSL',
-        ...(await githubHeaders('application/vnd.github+json')),
-        '-o',
-        tarball,
-        `https://api.github.com/repos/${source.repo}/tarball/${source.ref}`,
-      ],
-      'download repo',
-    )
+    await Bun.write(tarball, await githubResponse(source, 'tarball', 'application/vnd.github+json'))
 
     progress?.('extracting archive...', 'info')
     const listing = await run(['tar', 'tzf', tarball], 'read tarball')
