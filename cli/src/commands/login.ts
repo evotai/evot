@@ -33,7 +33,6 @@ function report(outcome: LoginOutcome): void {
     case 'success':
       console.log(`  ✓ logged in as ${outcome.user.name} <${outcome.user.email}>`)
       if (outcome.syncError) console.warn(`  ⚠ model sync failed: ${outcome.syncError}`)
-      else console.log('  ✓ free models synced')
       break
     case 'denied':
       console.error(`  ✗ ${loginDeniedMessage(outcome)}`)

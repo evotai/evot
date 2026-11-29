@@ -70,7 +70,6 @@ describe('banner cache', () => {
   test('auth, server, release notes, drift and theme invalidate only the painted frame', () => {
     const f = fixture()
     f.cache.render(f.opts)
-    // Banner only consumes hasApiKey, not the rest of ConfigInfo.
     const configInfo = { hasApiKey: false } as NonNullable<BannerOptions['configInfo']>
     const opts = { ...f.opts, configInfo }
     expect(stripAnsi(f.cache.render(opts))).toContain('Not logged in')
@@ -91,6 +90,21 @@ describe('banner cache', () => {
     resetThemeCache()
     f.cache.render(changed)
     expect(f.counts()).toEqual({ loads: 1, paints: before + 1 })
+  })
+
+  test('signed-in empty state follows the real dashboard and clears for a custom model', () => {
+    const { opts, cache } = fixture()
+    const configInfo = { hasApiKey: false, availableModels: [] } as NonNullable<BannerOptions['configInfo']>
+    const signedIn = { ...opts, signedIn: true, configInfo, columns: 120 }
+    expect(stripAnsi(cache.render({ ...signedIn, signedIn: false }))).toContain('Not logged in')
+    const waiting = stripAnsi(cache.render(signedIn))
+    expect(waiting).toContain('Add your own provider on the Models page')
+    expect(waiting).not.toContain('/login')
+    expect(waiting).not.toContain('http://')
+    const running = { ...signedIn, serverState: { address: 'http://localhost:9137/', port: 9137, channels: [] } }
+    expect(stripAnsi(cache.render(running))).toContain('No models available. Add your own provider at http://localhost:9137/models')
+    configInfo.availableModels.push({ provider: 'custom', model: 'local', spec: 'custom:local' })
+    expect(stripAnsi(cache.render(running))).not.toContain('No models available')
   })
 
   test('switching discovery roots replaces the snapshot', () => {

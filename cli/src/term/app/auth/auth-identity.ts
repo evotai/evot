@@ -33,6 +33,8 @@ export class AuthIdentityTracker {
     this.#identity = readAuthIdentity(root)
   }
 
+  get signedIn(): boolean { return typeof this.#identity === 'string' }
+
   refresh(): void {
     const next = readAuthIdentity(this.root)
     if (next === undefined || next === this.#identity) return

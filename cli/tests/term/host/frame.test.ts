@@ -17,6 +17,7 @@ test('dashboard discovery cannot move a reader by removing and restoring the his
   st.serverState = server
   const empty = () => undefined
   const frames = createFrameController(st, {
+    taskIdentity: { signedIn: false },
     renderer, compactLines, compactHistoryCache: new HistoryRenderCache(),
     bannerCache: new BannerCache('/tmp', [], () => ({ skills: { units: [], total: 0 }, contextFiles: [] })),
     agent: { cwd: '/tmp', model: 'test' }, appVersion: 'test', activity: { current: empty },

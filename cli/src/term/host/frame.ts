@@ -32,6 +32,7 @@ import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 export interface FrameDeps {
   readonly adSlotWakeup: RenderWakeup
   readonly agent: Agent
+  readonly taskIdentity: { readonly signedIn: boolean }
   readonly appVersion: string
   readonly activity: ActivityController
   readonly backgroundTerminals: BackgroundTerminals
@@ -121,6 +122,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       model: deps.agent.model,
       cwd: deps.agent.cwd,
       configInfo: st.configInfo,
+      signedIn: deps.taskIdentity.signedIn,
       columns: deps.renderer.termCols,
       rows: deps.renderer.termRows,
       serverState: st.serverState,

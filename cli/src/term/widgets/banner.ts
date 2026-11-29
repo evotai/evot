@@ -3,6 +3,7 @@ import { join } from 'path'
 import chalk from 'chalk'
 import { renderSkillStartupLines, skillListView } from '../../commands/skill/index.js'
 import type { SkillListView } from '../../commands/skill/render.js'
+import { hasNoModels, noModelsNotice } from '../../features/models/options.js'
 import type { ConfigInfo } from '../../native/index.js'
 import { getTheme } from '../../ui/theme/index.js'
 import { inlineItemLines, sectionHeaderLines, SECTION_MUTED } from '../../ui/section.js'
@@ -92,6 +93,7 @@ export interface BannerOptions {
   model: string
   cwd: string
   configInfo: ConfigInfo | undefined
+  signedIn?: boolean
   columns: number
   rows?: number
   serverState?: { port: number; address: string; channels: string[] } | null
@@ -148,7 +150,9 @@ export function renderBanner(opts: BannerOptions, data?: BannerData): string {
     }
   }
 
-  if (configInfo && !configInfo.hasApiKey) {
+  if (opts.signedIn && hasNoModels(configInfo)) {
+    detailLines.push('', chalk.hex('#ffff00')(`  ${noModelsNotice(serverState?.address)}`))
+  } else if (!opts.signedIn && configInfo && !configInfo.hasApiKey) {
     detailLines.push('')
     detailLines.push(chalk.hex('#ffff00')('  ⚠ Not logged in — /login for cloud models, or add a key on the Models page'))
     const base = serverState?.address?.replace(/\/+$/, '')

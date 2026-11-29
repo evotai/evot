@@ -40,7 +40,7 @@ import { RunOwnership } from './app/run/run-ownership.js'
 import { PromptSuggestion, SuggestionTicker, TaskWaitSuggestion, createSuggestionInput } from './app/suggestion/index.js'
 import { allowedSuggestionCommand } from './app/composer/composer-guidance.js'
 import { PrivacyFeed } from './app/privacy-feed.js'
-import { currentModelSpec, formatModelOptionLabel, hasPremiumModel, isCloudModel } from '../features/models/options.js'
+import { currentModelSpec, formatModelOptionLabel, hasNoModels, hasPremiumModel, isCloudModel, noModelsNotice } from '../features/models/options.js'
 import chalk from 'chalk'
 import {
   parsePasteRefs,
@@ -890,8 +890,13 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     notice: text => scrollback.commitLocalNotice('sys-host', `  ${text}`),
     publish: state => {
       const changed = st.serverState?.address !== state?.address || st.serverState?.owned !== state?.owned
+      const newAddress = state && state.address !== st.serverState?.address
       st.serverState = state
       if (changed && !st.destroyed) {
+        // A banner already in scrollback cannot repaint with the discovered URL.
+        if (newAddress && renderer.frameStartsInScrollback && taskIdentity.signedIn && hasNoModels(st.configInfo)) {
+          scrollback.commitLocalNotice('sys-login-model', `  ${noModelsNotice(state.address)}`)
+        }
         frames.refreshBannerData()
         terminalTitle.refresh()
         renderer.requestRender()

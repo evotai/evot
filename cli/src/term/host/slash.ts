@@ -1,7 +1,7 @@
 import chalk from 'chalk'
 import { resolveCommand } from '../../commands/index.js'
 import { currentSessionShareMode } from '../../commands/share.js'
-import { nextModelOption } from '../../features/models/options.js'
+import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/models/options.js'
 import type { ComputeSession } from '../../features/compute/session.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -326,22 +326,24 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         const existing = st.cloudLoginRequired ? null : await authWhoami()
         const gate = decideLoginGate(existing, st.cloudLoginRequired)
         if (gate.kind === 'already-logged-in') {
-          deps.scrollback.commitSystem('sys-login', `  already logged in as ${gate.user.name} <${gate.user.email}>`)
+          const hint = hasNoModels(st.configInfo)
+            ? `\n  ${noModelsNotice(st.serverState?.address)}` : ''
+          deps.scrollback.commitSystem('sys-login', `  already logged in as ${gate.user.name} <${gate.user.email}>${hint}`)
         } else {
           st.loginInFlight = true
           try {
             const loggedIn = await handleLoginCommand(deps.replCommands)
             if (loggedIn) {
               try {
-                st.cloudLoginRequired = !deps.cloudCtl.reloadAfterAuthChange()
+                st.cloudLoginRequired = false
+                const hasModel = deps.cloudCtl.reloadAfterAuthChange()
                 st.authWatcher?.sync()
-                if (st.cloudLoginRequired) {
-                  deps.scrollback.commitSystem('sys-login-model-err', renderErrorNotice('Login succeeded, but no cloud model was loaded. Try /login again.'))
+                if (!hasModel) {
+                  deps.scrollback.commitSystem('sys-login-model', `  ${noModelsNotice(st.serverState?.address)}`)
                 } else {
                   void deps.cloudCtl.syncCloudNow(true)
                 }
               } catch (err) {
-                st.cloudLoginRequired = true
                 deps.scrollback.commitSystem('sys-login-model-err', renderErrorNotice(`Failed to load the signed-in cloud model: ${errorText(err)}`))
               }
             }

@@ -253,7 +253,6 @@ export async function handleLoginCommand(
       case 'success': {
         const lines = [`  ✓ logged in as ${outcome.user.name} <${outcome.user.email}>`]
         if (outcome.syncError) lines.push(`  ⚠ model sync failed: ${outcome.syncError}`)
-        else lines.push('  ✓ free models synced')
         ctx.commitSystem('sys-login-ok', lines.join('\n'))
         return true
       }

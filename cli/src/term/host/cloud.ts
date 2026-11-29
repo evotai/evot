@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { getSkillEntries, type OfficialSyncResult } from '../../commands/skill/index.js'
-import { currentModelSpec, formatModelLabel, formatModelOptionLabel, hasPremiumModel, isCloudModel, modelAvailabilityKey, selectModelOption } from '../../features/models/options.js'
+import { currentModelSpec, formatModelLabel, formatModelOptionLabel, hasPremiumModel, isCloudModel, modelAvailabilityKey, noModelsNotice, selectModelOption } from '../../features/models/options.js'
 import type { ModelOption } from '../../native/contracts/config-info.js'
 import { type Agent, authNotices } from '../../native/index.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
@@ -170,9 +170,10 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
         const { planAfterRevocation } = await import('../../commands/login-flow.js')
         const plan = planAfterRevocation(await authRefreshSession())
         if (plan.kind === 'recovered') {
-          st.cloudLoginRequired = !reloadAfterAuthChange()
+          const hasModel = reloadAfterAuthChange()
+          st.cloudLoginRequired = false
           st.authWatcher?.sync()
-          commitCloudSession('  ✓ Cloud session restored · send your message again', 'ok')
+          commitCloudSession(hasModel ? '  ✓ Cloud session restored · send your message again' : `  ${noModelsNotice(st.serverState?.address)}`, hasModel ? 'ok' : 'warn')
         } else if (plan.kind === 'unavailable') {
           // An outage says nothing about the credential; keep it.
           st.cloudLoginRequired = false
@@ -235,7 +236,7 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     if (st.revocationCleanup) return
     try {
       const reloaded = reloadAfterAuthChange()
-      st.cloudLoginRequired = !reloaded && !st.configInfo?.hasApiKey
+      st.cloudLoginRequired = !reloaded && !deps.taskIdentity.signedIn && !st.configInfo?.hasApiKey
       if (st.cloudLoginRequired) {
         commitCloudSession('  ⚠ Cloud session signed out · run /login to reconnect', 'warn')
       } else {

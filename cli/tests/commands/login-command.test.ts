@@ -106,7 +106,7 @@ describe('handleLoginCommand', () => {
     expect(opened).toEqual(['http://x/login?code=CODE1'])
     expect(lines.map(line => line.id)).toEqual(['sys-login', 'sys-login-url', 'sys-login-ok'])
     expect(lines.at(-1)?.text).toContain('logged in as bo <b@x.dev>')
-    expect(lines.at(-1)?.text).toContain('free models synced')
+    expect(lines.at(-1)?.text).not.toContain('free models synced')
   })
 
   test('reports denial and timeout without claiming success', async () => {

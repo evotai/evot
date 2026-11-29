@@ -1,6 +1,16 @@
 import type { ConfigInfo, ModelOption } from '../../native/contracts/config-info.js'
 import type { SelectorEffort, SelectorItem } from '../../ui/selector.js'
 
+/** An empty cloud catalog alone says nothing about locally configured models. */
+export function hasNoModels(config: ConfigInfo | undefined): boolean {
+  return config?.availableModels?.length === 0 && !config.hasApiKey
+}
+
+export function noModelsNotice(dashboardAddress?: string): string {
+  const destination = dashboardAddress ? `at ${new URL('/models', dashboardAddress).href}` : 'on the Models page of the dashboard.'
+  return `No models available. Add your own provider ${destination}`
+}
+
 /** Return configured provider/model pairs, preserving duplicate model ids. */
 export function modelOptions(configInfo: ConfigInfo | undefined, fallbackModel: string): ModelOption[] {
   const configured = configInfo?.availableModels ?? []

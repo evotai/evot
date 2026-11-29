@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { hasNoModels } from '../../features/models/options.js'
 import { getTheme } from '../../ui/theme/index.js'
 import { loadBannerData, renderBanner, type BannerData, type BannerOptions } from './banner.js'
 
@@ -39,7 +40,7 @@ export class BannerCache {
     // replace that object with equivalent data, or update it in place.
     const key = JSON.stringify([
       opts.version, opts.columns, opts.rows, opts.quiet,
-      opts.configInfo !== undefined, opts.configInfo?.hasApiKey,
+      opts.configInfo !== undefined, opts.configInfo?.hasApiKey, opts.signedIn, hasNoModels(opts.configInfo),
       opts.serverState?.address, opts.releaseNotes, opts.installDrift, chalk.level,
     ])
     const theme = getTheme()

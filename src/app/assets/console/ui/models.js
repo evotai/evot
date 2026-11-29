@@ -41,7 +41,7 @@ function modelChips(models) {
 function cloudHtml() {
   const tiers = cloudTiers();
   if (!tiers.length) {
-    return '<div class="section-empty">No Cloud models. Run <code>evot login</code> to connect your account.</div>';
+    return '<div class="section-empty">No cloud models available. You can add your own provider under Custom.</div>';
   }
   return '<div class="cloud-list">' + tiers.map((group) =>
     '<div class="cloud-row">' +
