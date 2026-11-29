@@ -39,6 +39,11 @@ pub enum MockResponse {
         stop_reason: StopReason,
         model: String,
     },
+    /// Reasoning with no visible answer. A signature alone is replay state.
+    ThinkingOnly {
+        thinking: String,
+        signature: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -125,12 +130,42 @@ impl StreamProvider for MockProvider {
             MockResponse::ToolCallsWithUsage { calls, usage } => {
                 build_tool_call_response(calls, StopReason::ToolUse, usage, &tx)
             }
+            MockResponse::ThinkingOnly {
+                thinking,
+                signature,
+            } => build_thinking_only_response(thinking, signature, &tx),
         };
 
         let _ = tx.send(StreamEvent::Done {
             message: message.clone(),
         });
         Ok(StreamOutcome::complete(message))
+    }
+}
+
+fn build_thinking_only_response(
+    thinking: String,
+    signature: Option<String>,
+    tx: &mpsc::UnboundedSender<StreamEvent>,
+) -> Message {
+    if !thinking.is_empty() {
+        let _ = tx.send(StreamEvent::ThinkingDelta {
+            content_index: 0,
+            delta: thinking.clone(),
+        });
+    }
+    Message::Assistant {
+        content: vec![Content::Thinking {
+            thinking,
+            metadata: signature.map(|signature| ThinkingMetadata::Anthropic { signature }),
+        }],
+        usage: Usage::default(),
+        stop_reason: StopReason::Stop,
+        model: "mock".into(),
+        provider: "mock".into(),
+        timestamp: 0,
+        error_message: None,
+        response_id: None,
     }
 }
 

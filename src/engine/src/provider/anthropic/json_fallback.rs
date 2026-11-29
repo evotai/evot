@@ -46,10 +46,19 @@ fn json_has_effective_content(value: &serde_json::Value) -> bool {
                         .get("text")
                         .and_then(|text| text.as_str())
                         .is_some_and(|text| !text.trim().is_empty()),
-                    Some("thinking") => block
-                        .get("thinking")
-                        .and_then(|thinking| thinking.as_str())
-                        .is_some_and(|thinking| !thinking.trim().is_empty()),
+                    // Same rule as the SSE decoder: visible thought or a
+                    // signature (replay state) keeps the block.
+                    Some("thinking") => {
+                        let text = block
+                            .get("thinking")
+                            .and_then(|thinking| thinking.as_str())
+                            .is_some_and(|thinking| !thinking.trim().is_empty());
+                        let signature = block
+                            .get("signature")
+                            .and_then(|signature| signature.as_str())
+                            .is_some_and(|signature| !signature.is_empty());
+                        text || signature
+                    }
                     Some("tool_use") => true,
                     _ => false,
                 },
@@ -123,11 +132,16 @@ fn parse_success_response(
                     let signature = block
                         .get("signature")
                         .and_then(|s| s.as_str())
-                        .map(|s| s.to_string());
-                    emitter.emit_thinking(
-                        thinking,
-                        signature.map(|signature| ThinkingMetadata::Anthropic { signature }),
-                    );
+                        .filter(|signature| !signature.is_empty())
+                        .map(|signature| ThinkingMetadata::Anthropic {
+                            signature: signature.to_string(),
+                        });
+                    match (thinking.trim().is_empty(), signature.clone()) {
+                        // Nothing visible to stream, but the provider needs the
+                        // signature back on the next turn.
+                        (true, Some(metadata)) => emitter.emit_replay_only_thinking(metadata),
+                        _ => emitter.emit_thinking(thinking, signature),
+                    }
                 }
                 "tool_use" => {
                     let id = block

@@ -738,6 +738,23 @@ async fn run_loop(
             pending = vec![nudge];
             continue;
         }
+        // The nudges are spent and the model still returned only reasoning: a
+        // signature is replay state, not an answer. Ending here would report a
+        // successful run with nothing the user can see or act on.
+        if thinking_only_guard.exhausted() && super::thinking_only_guard::is_thinking_only(&message)
+        {
+            tx.send(AgentEvent::Error {
+                error: AgentErrorInfo {
+                    kind: AgentErrorKind::Runtime,
+                    message: "The model produced only internal reasoning and no visible \
+                              answer after retries. Retry the turn, or switch models."
+                        .into(),
+                },
+            })
+            .await
+            .ok();
+            break;
+        }
 
         // Follow-ups are part of the same run and must drain before the
         // final assistant response is considered for compaction.

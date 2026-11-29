@@ -23,6 +23,12 @@ impl ThinkingOnlyGuard {
         Self { retries: 0 }
     }
 
+    /// Whether the nudge budget is spent: another thinking-only answer means
+    /// the run has nothing to show the user.
+    pub fn exhausted(&self) -> bool {
+        self.retries >= MAX_RETRIES
+    }
+
     /// Check if the response is thinking-only (has thinking but no text/tool_use).
     /// Returns a steering message to inject if a retry is warranted.
     pub fn check(&mut self, message: &Message, has_tool_calls: bool) -> Option<AgentMessage> {
@@ -45,7 +51,7 @@ impl ThinkingOnlyGuard {
     }
 }
 
-fn is_thinking_only(message: &Message) -> bool {
+pub(crate) fn is_thinking_only(message: &Message) -> bool {
     match message {
         Message::Assistant { content, .. } => {
             let has_thinking = content

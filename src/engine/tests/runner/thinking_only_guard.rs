@@ -143,3 +143,35 @@ fn nudge_contains_system_reminder() {
         panic!("expected user message");
     }
 }
+
+fn signature_only_block() -> Content {
+    Content::Thinking {
+        thinking: String::new(),
+        metadata: Some(ThinkingMetadata::Anthropic {
+            signature: "opaque-signature".into(),
+        }),
+    }
+}
+
+#[test]
+fn signature_only_response_spends_the_nudge_budget_then_reports_exhaustion() {
+    let mut guard = ThinkingOnlyGuard::new();
+    let msg = assistant(vec![signature_only_block()]);
+    assert!(!guard.exhausted());
+    assert!(guard.check(&msg, false).is_some(), "first nudge");
+    assert!(guard.check(&msg, false).is_some(), "second nudge");
+    assert!(
+        guard.exhausted() && guard.check(&msg, false).is_none(),
+        "a third signature-only answer must not be nudged again: the run has nothing to show the user"
+    );
+}
+
+#[test]
+fn a_visible_answer_resets_the_nudge_budget() {
+    let mut guard = ThinkingOnlyGuard::new();
+    let signature_only = assistant(vec![signature_only_block()]);
+    let answer = assistant(vec![signature_only_block(), text_block("Here it is.")]);
+    assert!(guard.check(&signature_only, false).is_some());
+    assert!(guard.check(&answer, false).is_none());
+    assert!(!guard.exhausted(), "a visible answer clears the budget");
+}

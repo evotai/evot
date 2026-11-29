@@ -401,6 +401,14 @@ pub(super) async fn stream_assistant_response(
                             Content::Text { text } => !text.trim().is_empty(),
                             Content::Thinking { thinking, .. } => !thinking.trim().is_empty(),
                             Content::Image { .. } | Content::ToolCall { .. } => true,
+                        }) && !content.iter().any(|block| {
+                            matches!(
+                                block,
+                                Content::Thinking {
+                                    metadata: Some(ThinkingMetadata::Anthropic { signature }),
+                                    ..
+                                } if !signature.is_empty()
+                            )
                         }) && stop_reason != &StopReason::Error
                     }
                     _ => false,

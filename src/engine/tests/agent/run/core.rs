@@ -332,3 +332,57 @@ async fn test_message_update_events_emitted_during_streaming() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Signature-only reasoning: replay state is not an answer
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_signature_only_nudges_then_a_visible_answer_succeeds() {
+    let output = TestHarness::new()
+        .responses(vec![
+            MockResponse::ThinkingOnly {
+                thinking: String::new(),
+                signature: Some("opaque-signature".into()),
+            },
+            MockResponse::Text("Here is the answer.".into()),
+        ])
+        .run("hi")
+        .await;
+    assert!(
+        !output
+            .events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Error { .. })),
+        "a visible follow-up must complete the run: {:?}",
+        output.event_types()
+    );
+    assert!(output.messages.iter().any(|message| matches!(
+        message,
+        AgentMessage::Llm(Message::Assistant { content, .. })
+            if content.iter().any(|block| matches!(
+                block,
+                Content::Text { text } if text.contains("Here is the answer.")
+            ))
+    )));
+}
+
+#[tokio::test]
+async fn test_three_signature_only_responses_report_an_error() {
+    let signature_only = || MockResponse::ThinkingOnly {
+        thinking: String::new(),
+        signature: Some("opaque-signature".into()),
+    };
+    let output = TestHarness::new()
+        .responses(vec![signature_only(), signature_only(), signature_only()])
+        .run("hi")
+        .await;
+    assert!(
+        output.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error { error } if error.message.contains("only internal reasoning")
+        )),
+        "a run with no visible output must fail loudly: {:?}",
+        output.event_types()
+    );
+}

@@ -120,6 +120,11 @@ pub(crate) async fn decode_sse_stream(
 fn has_effective_content(content: &[Content]) -> bool {
     content.iter().any(|block| match block {
         Content::Text { text } => !text.trim().is_empty(),
+        // A thought can contain text, opaque replay state, or both.
+        Content::Thinking {
+            thinking,
+            metadata: Some(ThinkingMetadata::Anthropic { signature }),
+        } => !thinking.trim().is_empty() || !signature.is_empty(),
         Content::Thinking { thinking, .. } => !thinking.trim().is_empty(),
         Content::Image { .. } | Content::ToolCall { .. } => true,
     })

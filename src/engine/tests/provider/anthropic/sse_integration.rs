@@ -1102,3 +1102,119 @@ async fn anthropic_json_fallback_success() {
     assert!(events.iter().any(|e| matches!(e, StreamEvent::Start)));
     assert!(events.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
 }
+
+// ---------------------------------------------------------------------------
+// Signature-only thinking: the three P1 review findings
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn anthropic_sse_visible_thinking_with_empty_signature_is_content(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sse = anthropic_sse::body(vec![
+        anthropic_sse::message_start(10, 0),
+        anthropic_sse::thinking_block_start(0),
+        format!(
+            "event: content_block_delta\ndata: {}",
+            serde_json::json!({"type": "content_block_delta", "index": 0,
+                               "delta": {"type": "thinking_delta", "thinking": "weighing options"}})
+        ),
+        format!(
+            "event: content_block_delta\ndata: {}",
+            serde_json::json!({"type": "content_block_delta", "index": 0,
+                               "delta": {"type": "signature_delta", "signature": ""}})
+        ),
+        anthropic_sse::block_stop(0),
+        anthropic_sse::message_delta("end_turn", 5),
+        anthropic_sse::message_stop(),
+    ]);
+    let config = StreamConfigBuilder::anthropic().cache_disabled().build();
+    let (message, _) = run_provider_sse(&AnthropicProvider, config, &sse, 200).await?;
+    let Message::Assistant { content, .. } = message else {
+        panic!("expected assistant message");
+    };
+    assert!(matches!(
+        content.as_slice(),
+        [Content::Thinking { thinking, .. }] if thinking == "weighing options"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_sse_thinking_without_text_or_signature_is_still_empty() {
+    let sse = anthropic_sse::body(vec![
+        anthropic_sse::message_start(10, 0),
+        anthropic_sse::thinking_block_start(0),
+        anthropic_sse::block_stop(0),
+        anthropic_sse::message_delta("end_turn", 0),
+        anthropic_sse::message_stop(),
+    ]);
+    let config = StreamConfigBuilder::anthropic().cache_disabled().build();
+    let result = run_provider_sse(&AnthropicProvider, config, &sse, 200).await;
+    assert!(
+        matches!(result, Err(ref err) if err.to_string().contains("no content")),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn anthropic_json_signature_only_thinking_keeps_the_replay_payload(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evotengine::context::transform_messages_for_model;
+    use evotengine::provider::anthropic::request::build_request_body;
+    use evotengine::provider::ApiProtocol;
+
+    let body = serde_json::json!({
+        "id": "msg_json",
+        "type": "message",
+        "role": "assistant",
+        "model": "test-model",
+        "stop_reason": "tool_use",
+        "content": [
+            // No visible thought: only the opaque replay payload.
+            {"type": "thinking", "thinking": "", "signature": "opaque-signature"},
+            {"type": "tool_use", "id": "call_1", "name": "read_file", "input": {"Path": "/tmp/a"}},
+        ],
+        "usage": {"input_tokens": 5, "output_tokens": 2},
+    });
+    let config = StreamConfigBuilder::anthropic()
+        .model("test-model")
+        .cache_disabled()
+        .build();
+    let (message, _) =
+        run_provider_json(&AnthropicProvider, config, &body.to_string(), 200).await?;
+    let saved = serde_json::to_vec(&message)?;
+    let restored: Message = serde_json::from_slice(&saved)?;
+    let Message::Assistant {
+        model, provider, ..
+    } = &restored
+    else {
+        panic!("expected assistant tool turn");
+    };
+    let (model, provider) = (model.clone(), provider.clone());
+    let history = vec![Message::user("read it"), restored, Message::ToolResult {
+        tool_call_id: "call_1".into(),
+        tool_name: "read_file".into(),
+        content: vec![Content::Text {
+            text: "done".into(),
+        }],
+        is_error: false,
+        timestamp: 0,
+        retention: Retention::Normal,
+    }];
+    let messages =
+        transform_messages_for_model(history, &provider, &model, ApiProtocol::AnthropicMessages);
+    let body = build_request_body(
+        &StreamConfigBuilder::anthropic()
+            .model(&model)
+            .messages(messages)
+            .cache_disabled()
+            .build(),
+        false,
+    );
+    let replayed = serde_json::to_string(&body)?;
+    assert!(
+        replayed.contains("opaque-signature"),
+        "the signature must reach the next request: {replayed}"
+    );
+    Ok(())
+}
