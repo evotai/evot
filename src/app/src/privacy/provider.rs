@@ -56,7 +56,7 @@ impl MaskingProvider {
     async fn run(
         &self,
         config: StreamConfig,
-        out: Out,
+        out: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let masker = match &self.masker {
@@ -64,10 +64,7 @@ impl MaskingProvider {
             None => service::current_masker().await.map_err(unavailable)?,
         };
         if !masker.enabled() {
-            return match out {
-                Out::Bounded(tx) => self.inner.stream_bounded(config, tx, cancel).await,
-                Out::Unbounded(tx) => self.inner.stream(config, tx, cancel).await,
-            };
+            return self.inner.stream(config, out, cancel).await;
         }
         let worker = masker.clone();
         let (config, report) = blocking_io("privacy mask", move |_| {
@@ -111,19 +108,19 @@ impl MaskingProvider {
         }
 
         let (inner_tx, mut inner_rx) = mpsc::channel(64);
-        let produce = self.inner.stream_bounded(config, inner_tx, cancel);
+        let produce = self.inner.stream(config, inner_tx, cancel);
         let restoring = masker.clone();
         let forward = async move {
             let mut restorer = restoring.restorer();
             while let Some(event) = inner_rx.recv().await {
                 for event in restorer.push(event) {
-                    if !out.send(event).await {
+                    if out.send(event).await.is_err() {
                         return;
                     }
                 }
             }
             for event in restorer.flush() {
-                if !out.send(event).await {
+                if out.send(event).await.is_err() {
                     return;
                 }
             }
@@ -141,37 +138,14 @@ fn unavailable(error: EvotError) -> ProviderError {
     ProviderError::InvalidRequest(unavailable_message(error))
 }
 
-enum Out {
-    Bounded(mpsc::Sender<StreamEvent>),
-    Unbounded(mpsc::UnboundedSender<StreamEvent>),
-}
-
-impl Out {
-    async fn send(&self, event: StreamEvent) -> bool {
-        match self {
-            Self::Bounded(tx) => tx.send(event).await.is_ok(),
-            Self::Unbounded(tx) => tx.send(event).is_ok(),
-        }
-    }
-}
-
 #[async_trait::async_trait]
 impl StreamProvider for MaskingProvider {
-    async fn stream_bounded(
+    async fn stream(
         &self,
         config: StreamConfig,
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
-        self.run(config, Out::Bounded(tx), cancel).await
-    }
-
-    async fn stream(
-        &self,
-        config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
-        cancel: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        self.run(config, Out::Unbounded(tx), cancel).await
+        self.run(config, tx, cancel).await
     }
 }

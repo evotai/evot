@@ -732,7 +732,7 @@ impl StreamProvider for DelayedSuccess {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         tokio::time::sleep(self.0).await;
@@ -793,7 +793,7 @@ impl StreamProvider for NeverCompletes {
     async fn stream(
         &self,
         _: StreamConfig,
-        _: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1125,7 +1125,7 @@ impl StreamProvider for FailedSuggestion {
     async fn stream(
         &self,
         _: StreamConfig,
-        _: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _: tokio::sync::mpsc::Sender<StreamEvent>,
         _: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         Err(ProviderError::Network("sensitive upstream detail".into()))
@@ -1138,7 +1138,7 @@ impl StreamProvider for RejectedCredentials {
     async fn stream(
         &self,
         _: StreamConfig,
-        _: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _: tokio::sync::mpsc::Sender<StreamEvent>,
         _: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         Err(ProviderError::Auth("401 invalid api key".into()))

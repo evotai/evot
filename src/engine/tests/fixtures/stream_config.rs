@@ -166,13 +166,6 @@ pub fn resolved_model_config(
     })
 }
 
-/// Collect all `StreamEvent`s from an unbounded receiver.
-pub fn collect_stream_events(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
-) -> Vec<StreamEvent> {
-    std::iter::from_fn(|| rx.try_recv().ok()).collect()
-}
-
 /// Shorthand: create a tool definition.
 pub fn tool_def(name: &str, desc: &str) -> ToolDefinition {
     ToolDefinition {

@@ -71,7 +71,7 @@ impl StreamProvider for FailThenSucceedProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let attempt = self

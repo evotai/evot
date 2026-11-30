@@ -367,7 +367,7 @@ pub(super) async fn stream_assistant_response(
         // error/JSON bodies and custom providers may not observe the token.
         let stream = config
             .provider
-            .stream_bounded(stream_config, stream_tx, provider_cancel);
+            .stream(stream_config, stream_tx, provider_cancel);
         tokio::pin!(stream);
         let result = tokio::select! {
             biased;

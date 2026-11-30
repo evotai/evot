@@ -45,7 +45,7 @@ impl StreamProvider for FailingProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> std::result::Result<StreamOutcome, ProviderError> {
         Err(ProviderError::Api("summary unavailable".into()))
@@ -61,7 +61,7 @@ impl StreamProvider for BlockingProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> std::result::Result<StreamOutcome, ProviderError> {
         self.started.notify_waiters();
@@ -94,7 +94,7 @@ impl StreamProvider for CapturingProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> std::result::Result<StreamOutcome, ProviderError> {
         self.captured.lock().push(config);
@@ -104,11 +104,13 @@ impl StreamProvider for CapturingProvider {
             .pop_front()
             .unwrap_or_else(|| "FALLBACK SUMMARY".into());
 
-        let _ = tx.send(StreamEvent::Start);
-        let _ = tx.send(StreamEvent::TextDelta {
-            content_index: 0,
-            delta: text.clone(),
-        });
+        let _ = tx.send(StreamEvent::Start).await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                content_index: 0,
+                delta: text.clone(),
+            })
+            .await;
         let message = Message::Assistant {
             content: vec![Content::Text { text }],
             stop_reason: StopReason::Stop,
@@ -119,9 +121,11 @@ impl StreamProvider for CapturingProvider {
             error_message: None,
             response_id: None,
         };
-        let _ = tx.send(StreamEvent::Done {
-            message: message.clone(),
-        });
+        let _ = tx
+            .send(StreamEvent::Done {
+                message: message.clone(),
+            })
+            .await;
         Ok(StreamOutcome::complete(message))
     }
 }

@@ -82,7 +82,7 @@ impl StreamProvider for RecordingProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.captured.lock().push(config);
@@ -93,7 +93,7 @@ impl StreamProvider for RecordingProvider {
             .pop_front()
             .unwrap_or_else(|| Reply::Text("(no more scripted replies)".into()));
 
-        let _ = tx.send(StreamEvent::Start);
+        let _ = tx.send(StreamEvent::Start).await;
 
         let message = match reply {
             Reply::Text(text) => assistant_text(text, StopReason::Stop, None),
@@ -108,9 +108,11 @@ impl StreamProvider for RecordingProvider {
             Reply::Invalid(message) => return Err(ProviderError::InvalidRequest(message)),
         };
 
-        let _ = tx.send(StreamEvent::Done {
-            message: message.clone(),
-        });
+        let _ = tx
+            .send(StreamEvent::Done {
+                message: message.clone(),
+            })
+            .await;
         Ok(StreamOutcome::complete(message))
     }
 }

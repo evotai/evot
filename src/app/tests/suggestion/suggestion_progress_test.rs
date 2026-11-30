@@ -32,7 +32,7 @@ impl StreamProvider for TimedStream {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         _: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         for delta in &self.chunks {
@@ -41,6 +41,7 @@ impl StreamProvider for TimedStream {
                 content_index: 0,
                 delta: delta.clone(),
             })
+            .await
             .map_err(|_| ProviderError::Other("receiver closed".into()))?;
         }
         tokio::time::sleep(Duration::from_millis(400)).await;

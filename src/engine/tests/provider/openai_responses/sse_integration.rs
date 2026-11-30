@@ -79,7 +79,7 @@ async fn native_openai_posts_responses_payload_to_responses_endpoint(
         .tools(vec![tool_def("bash", "Run a command")])
         .thinking(ThinkingLevel::Medium)
         .build();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
     let outcome = OpenAiResponsesProvider
         .stream(config, tx, CancellationToken::new())
         .await?;

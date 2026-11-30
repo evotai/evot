@@ -23,7 +23,7 @@ impl StreamProvider for ParkedProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: mpsc::UnboundedSender<StreamEvent>,
+        _tx: mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.0.notify_one();

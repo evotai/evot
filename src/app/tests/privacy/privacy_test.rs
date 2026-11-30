@@ -509,7 +509,7 @@ impl StreamProvider for Echo {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let tag = config
@@ -522,10 +522,12 @@ impl StreamProvider for Echo {
         let text = format!("key is {tag}");
         let (a, b) = text.split_at(10);
         for delta in [a, b] {
-            let _ = tx.send(StreamEvent::TextDelta {
-                content_index: 0,
-                delta: delta.into(),
-            });
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: delta.into(),
+                })
+                .await;
         }
         Ok(StreamOutcome::complete(assistant(vec![
             Content::Text { text },
@@ -549,7 +551,7 @@ async fn masking_provider_sends_placeholders_and_restores_the_reply() -> TestRes
     let provider = MaskingProvider::with_masker(echo.clone(), masker);
     let (tx, mut rx) = mpsc::channel(16);
     let outcome = provider
-        .stream_bounded(
+        .stream(
             config(vec![user(&format!("deploy with {API_KEY}"))]),
             tx,
             CancellationToken::new(),
@@ -600,7 +602,7 @@ async fn blocked_requests_never_reach_the_provider() -> TestResult {
     let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----";
     let (tx, _rx) = mpsc::channel(16);
     let error = provider
-        .stream_bounded(config(vec![user(key)]), tx, CancellationToken::new())
+        .stream(config(vec![user(key)]), tx, CancellationToken::new())
         .await
         .err()
         .ok_or("a blocked request was sent")?;
@@ -972,9 +974,7 @@ async fn blocked_notice_links_each_password_rule_to_only_its_location() -> TestR
     request.prompt_cache_key = Some("blocked-password-test".into());
     let (before, _) = evot::privacy::live_notices(0);
     let (tx, _rx) = mpsc::channel(16);
-    let result = provider
-        .stream_bounded(request, tx, CancellationToken::new())
-        .await;
+    let result = provider.stream(request, tx, CancellationToken::new()).await;
     assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
     assert!(echo.seen.lock().is_none());
     let (_, notices) = evot::privacy::live_notices(before);
@@ -1051,7 +1051,7 @@ async fn live_notices_report_each_record_as_it_is_made_without_values() -> TestR
     let (before, _) = evot::privacy::live_notices(0);
     let (tx, _rx) = mpsc::channel(16);
     provider
-        .stream_bounded(
+        .stream(
             config(vec![user(&format!("deploy with {API_KEY} and {GH_TOKEN}"))]),
             tx,
             CancellationToken::new(),
@@ -1106,7 +1106,7 @@ async fn live_findings_pair_actual_syntax_and_location_without_copying_input() -
     let (before, _) = evot::privacy::live_notices(0);
     let (tx, _rx) = mpsc::channel(16);
     provider
-        .stream_bounded(request, tx, CancellationToken::new())
+        .stream(request, tx, CancellationToken::new())
         .await?;
     let (_, notices) = evot::privacy::live_notices(before);
     let notice = notices
@@ -1199,7 +1199,7 @@ async fn write_findings_use_file_lines_only_for_the_top_level_content_string() -
     let (before, _) = evot::privacy::live_notices(0);
     let (tx, _rx) = mpsc::channel(16);
     provider
-        .stream_bounded(request, tx, CancellationToken::new())
+        .stream(request, tx, CancellationToken::new())
         .await?;
     let (_, notices) = evot::privacy::live_notices(before);
     let notice = notices

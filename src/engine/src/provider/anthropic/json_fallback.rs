@@ -4,12 +4,13 @@
 //! this module classifies the response as either an error or a complete
 //! Anthropic Messages API response and converts it accordingly.
 
-use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::provider::error::ProviderError;
+use crate::provider::stream::fallback::send_all;
 use crate::provider::stream::fallback::FallbackEmitter;
 use crate::provider::stream::http;
+use crate::provider::stream::sink::StreamSink;
 use crate::provider::traits::StreamConfig;
 use crate::provider::traits::StreamEvent;
 use crate::types::*;
@@ -20,7 +21,7 @@ use crate::types::*;
 /// - Success-shaped JSON → emits [`StreamEvent`]s and returns [`Message`]
 pub(crate) async fn handle_json_response(
     response: reqwest::Response,
-    tx: mpsc::UnboundedSender<StreamEvent>,
+    tx: StreamSink,
     config: &StreamConfig,
 ) -> Result<Message, ProviderError> {
     let value = http::read_json_body(response).await?;
@@ -32,7 +33,9 @@ pub(crate) async fn handle_json_response(
     }
 
     debug!("Anthropic JSON fallback: parsing as success completion");
-    parse_success_response(value, tx, config)
+    let (message, events) = parse_success_response(value, config)?;
+    send_all(&tx, events).await?;
+    Ok(message)
 }
 
 fn json_has_effective_content(value: &serde_json::Value) -> bool {
@@ -87,9 +90,8 @@ fn is_error_response(value: &serde_json::Value) -> bool {
 /// Parse a successful Anthropic Messages API JSON response into stream events.
 fn parse_success_response(
     value: serde_json::Value,
-    tx: mpsc::UnboundedSender<StreamEvent>,
     config: &StreamConfig,
-) -> Result<Message, ProviderError> {
+) -> Result<(Message, Vec<StreamEvent>), ProviderError> {
     let stop_reason = match value.get("stop_reason").and_then(|reason| reason.as_str()) {
         Some("end_turn" | "pause_turn" | "stop_sequence") | None => StopReason::Stop,
         Some("tool_use") => StopReason::ToolUse,
@@ -115,7 +117,7 @@ fn parse_success_response(
             "Empty response from provider (no content)".into(),
         ));
     }
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     // Parse content blocks
     if let Some(blocks) = value.get("content").and_then(|c| c.as_array()) {
@@ -201,18 +203,4 @@ fn parse_success_response(
         .map(|model| model.provider())
         .unwrap_or("anthropic");
     Ok(emitter.finalize(&config.model, provider))
-}
-
-/// JSON fallback is one finite response, not an unbounded streaming producer.
-pub(crate) async fn handle_json_response_sink(
-    response: reqwest::Response,
-    tx: crate::provider::stream::sink::StreamSink,
-    config: &StreamConfig,
-) -> Result<Message, ProviderError> {
-    let (legacy_tx, mut rx) = mpsc::unbounded_channel();
-    let message = handle_json_response(response, legacy_tx, config).await?;
-    while let Some(event) = rx.recv().await {
-        tx.send(event).await.map_err(|_| ProviderError::Cancelled)?;
-    }
-    Ok(message)
 }

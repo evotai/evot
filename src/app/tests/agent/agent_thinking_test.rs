@@ -841,7 +841,7 @@ impl StreamProvider for GatedProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let route = config.model_config.as_ref().map(|model| model.provider());

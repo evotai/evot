@@ -7,8 +7,6 @@ use evotengine::provider::ProviderError;
 use evotengine::provider::StreamEvent;
 use evotengine::types::*;
 
-use super::super::fixtures::stream_config::collect_stream_events;
-
 // ---------------------------------------------------------------------------
 // Error-shaped JSON classification
 // ---------------------------------------------------------------------------
@@ -75,9 +73,7 @@ fn anthropic_success_text_response() {
             "cache_creation_input_tokens": 10
         }
     });
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     if let Some(blocks) = value.get("content").and_then(|c| c.as_array()) {
         for block in blocks {
@@ -106,7 +102,7 @@ fn anthropic_success_text_response() {
         emitter.set_usage(usage);
     }
 
-    let msg = emitter.finalize("claude-sonnet-4-20250514", "anthropic");
+    let (msg, events) = emitter.finalize("claude-sonnet-4-20250514", "anthropic");
 
     match &msg {
         Message::Assistant {
@@ -128,7 +124,6 @@ fn anthropic_success_text_response() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(matches!(&events[1], StreamEvent::TextDelta { delta, .. } if delta == "Hello, world!"));
     assert!(matches!(&events[2], StreamEvent::Done { .. }));
@@ -148,9 +143,7 @@ fn anthropic_success_tool_use_response() {
         "stop_reason": "tool_use",
         "usage": {"input_tokens": 50, "output_tokens": 10}
     });
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     if let Some(blocks) = value.get("content").and_then(|c| c.as_array()) {
         for block in blocks {
@@ -172,7 +165,7 @@ fn anthropic_success_tool_use_response() {
     }
 
     emitter.set_stop_reason(StopReason::ToolUse);
-    let msg = emitter.finalize("claude-sonnet-4-20250514", "anthropic");
+    let (msg, events) = emitter.finalize("claude-sonnet-4-20250514", "anthropic");
 
     match &msg {
         Message::Assistant {
@@ -189,7 +182,6 @@ fn anthropic_success_tool_use_response() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(matches!(&events[1], StreamEvent::ToolCallStart { .. }));
     assert!(matches!(&events[2], StreamEvent::ToolCallEnd { .. }));

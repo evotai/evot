@@ -32,7 +32,7 @@ impl StreamProvider for NetworkRecoveryProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);

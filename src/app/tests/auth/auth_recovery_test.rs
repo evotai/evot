@@ -25,7 +25,7 @@ impl StreamProvider for Provider {
     async fn stream(
         &self,
         config: StreamConfig,
-        _tx: mpsc::UnboundedSender<StreamEvent>,
+        _tx: mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.keys
@@ -86,7 +86,7 @@ async fn refresh_retries_only_scoped_auth_once_and_keeps_selection() -> TestResu
         });
         let refresh = Arc::new(Refresh(AtomicUsize::new(0)));
         let provider = RecoveringProvider::new(inner.clone(), "cloud".into(), refresh.clone());
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::channel(16);
         let result = provider
             .stream(config(), tx, CancellationToken::new())
             .await;
@@ -110,7 +110,7 @@ async fn bounded_auth_recovery_uses_the_same_once_only_policy() -> TestResult {
     let provider = RecoveringProvider::new(inner.clone(), "cloud".into(), refresh.clone());
     let (tx, _rx) = mpsc::channel(1);
     provider
-        .stream_bounded(config(), tx, CancellationToken::new())
+        .stream(config(), tx, CancellationToken::new())
         .await?;
     assert_eq!(*inner.keys.lock().map_err(|_| "lock")?, vec!["old", "new"]);
     assert_eq!(refresh.0.load(Ordering::SeqCst), 1);
@@ -145,7 +145,7 @@ async fn cancellation_during_refresh_does_not_start_retry() -> TestResult {
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
     let (tx, _rx) = mpsc::channel(1);
-    let task = tokio::spawn(async move { provider.stream_bounded(config(), tx, cancel).await });
+    let task = tokio::spawn(async move { provider.stream(config(), tx, cancel).await });
     tokio::time::timeout(std::time::Duration::from_secs(1), started.cancelled()).await?;
     trigger.cancel();
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), task).await??;

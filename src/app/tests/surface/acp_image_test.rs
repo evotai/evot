@@ -39,7 +39,7 @@ impl StreamProvider for Recording {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.calls.lock().push(config.messages.clone());

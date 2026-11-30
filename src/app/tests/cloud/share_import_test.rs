@@ -718,7 +718,7 @@ impl evot_engine::provider::StreamProvider for CapturingProvider {
     async fn stream(
         &self,
         config: evot_engine::provider::StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<evot_engine::provider::StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<evot_engine::provider::StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<evot_engine::provider::StreamOutcome, evot_engine::provider::ProviderError> {
         self.calls

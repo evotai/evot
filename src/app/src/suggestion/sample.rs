@@ -94,7 +94,7 @@ pub async fn sample_with_updates(
         draft_chars = draft.map_or(0, |text| text.chars().count()));
     let child = cancel.child_token();
     let _guard = child.clone().drop_guard();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let call = provider.stream(config, tx, child);
     tokio::pin!(call);
     let mut first_text_ms = None;

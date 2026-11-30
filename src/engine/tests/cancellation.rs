@@ -37,15 +37,6 @@ impl StreamProvider for UncooperativeProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: mpsc::UnboundedSender<StreamEvent>,
-        _cancel: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        Err(ProviderError::Other("bounded path required".into()))
-    }
-
-    async fn stream_bounded(
-        &self,
-        _config: StreamConfig,
         _tx: mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {

@@ -27,7 +27,7 @@ struct ProgressProvider {
     events: Vec<StreamEvent>,
     requests: Mutex<Vec<StreamConfig>>,
     generated: Option<Arc<Notify>>,
-    retained_sender: Mutex<Option<mpsc::UnboundedSender<StreamEvent>>>,
+    retained_sender: Mutex<Option<mpsc::Sender<StreamEvent>>>,
 }
 
 #[async_trait]
@@ -35,12 +35,12 @@ impl StreamProvider for ProgressProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         _cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.requests.lock().push(config);
         for event in &self.events {
-            let _ = tx.send(event.clone());
+            let _ = tx.send(event.clone()).await;
         }
         if let Some(generated) = &self.generated {
             // Cannot return until the observer has consumed a live delta.

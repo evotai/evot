@@ -1056,14 +1056,14 @@ impl StreamProvider for EmptyThenSucceedProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let attempt = self
             .call_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if attempt < self.empty_count {
-            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(StreamEvent::Start).await;
             let msg = Message::Assistant {
                 content: vec![],
                 stop_reason: StopReason::Stop,
@@ -1074,9 +1074,11 @@ impl StreamProvider for EmptyThenSucceedProvider {
                 error_message: None,
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Done {
-                message: msg.clone(),
-            });
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: msg.clone(),
+                })
+                .await;
             return Ok(StreamOutcome::complete(msg));
         }
         self.inner.stream(config, tx, cancel).await

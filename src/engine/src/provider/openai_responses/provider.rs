@@ -9,6 +9,7 @@ use super::sse_decode;
 use crate::provider::error::ProviderError;
 use crate::provider::model::ModelConfig;
 use crate::provider::stream::http;
+use crate::provider::stream::sink::StreamSink;
 use crate::provider::traits::*;
 
 pub struct OpenAiResponsesProvider;
@@ -18,32 +19,11 @@ impl StreamProvider for OpenAiResponsesProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        self.stream_sink(
-            config,
-            crate::provider::stream::sink::StreamSink::Legacy(tx),
-            cancel,
-        )
-        .await
-    }
-
-    async fn stream_bounded(
-        &self,
-        config: StreamConfig,
         tx: mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
-        self.stream_sink(
-            config,
-            crate::provider::stream::sink::StreamSink::Bounded {
-                tx,
-                cancel: cancel.clone(),
-            },
-            cancel,
-        )
-        .await
+        let sink = StreamSink::new(tx, cancel.clone());
+        self.stream_sink(config, sink, cancel).await
     }
 }
 
@@ -51,7 +31,7 @@ impl OpenAiResponsesProvider {
     async fn stream_sink(
         &self,
         config: StreamConfig,
-        tx: crate::provider::stream::sink::StreamSink,
+        tx: StreamSink,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let model_config = config.model_config.as_ref().ok_or_else(|| {

@@ -133,7 +133,7 @@ async fn anthropic_request_sends_session_id_header() {
         .cache_disabled()
         .build();
 
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
     let cancel = tokio_util::sync::CancellationToken::new();
     let outcome = AnthropicProvider.stream(config, tx, cancel).await;
     assert!(

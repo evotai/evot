@@ -169,7 +169,7 @@ async fn call_provider(
     let result = loop {
         notify_compaction_activity(observer, CompactionActivity::Waiting);
         let mut progress = RequestProgress::new();
-        let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
+        let (tx, mut rx) = mpsc::channel::<StreamEvent>(64);
         let stream = ctx.provider.stream(config.clone(), tx, cancel.clone());
         tokio::pin!(stream);
         let mut events_open = true;

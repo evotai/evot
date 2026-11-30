@@ -6,8 +6,6 @@ use evotengine::provider::ProviderError;
 use evotengine::provider::StreamEvent;
 use evotengine::types::*;
 
-use super::super::fixtures::stream_config::collect_stream_events;
-
 // ---------------------------------------------------------------------------
 // Error-shaped JSON classification
 // ---------------------------------------------------------------------------
@@ -44,8 +42,7 @@ fn openai_error_context_overflow() {
 
 #[test]
 fn openai_success_text_response() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     emitter.emit_text("Hello from OpenAI!");
     emitter.set_stop_reason(StopReason::Stop);
@@ -56,7 +53,7 @@ fn openai_success_text_response() {
         ..Default::default()
     });
 
-    let msg = emitter.finalize("gpt-4o", "openai");
+    let (msg, events) = emitter.finalize("gpt-4o", "openai");
 
     match &msg {
         Message::Assistant {
@@ -79,7 +76,6 @@ fn openai_success_text_response() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(
         matches!(&events[1], StreamEvent::TextDelta { delta, .. } if delta == "Hello from OpenAI!")
@@ -89,8 +85,7 @@ fn openai_success_text_response() {
 
 #[test]
 fn openai_success_tool_calls_response() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     emitter.emit_tool_call(
         "call_abc123",
@@ -99,7 +94,7 @@ fn openai_success_tool_calls_response() {
     );
     emitter.set_stop_reason(StopReason::ToolUse);
 
-    let msg = emitter.finalize("gpt-4o", "openai");
+    let (msg, events) = emitter.finalize("gpt-4o", "openai");
 
     match &msg {
         Message::Assistant {
@@ -116,7 +111,6 @@ fn openai_success_tool_calls_response() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(
         matches!(&events[1], StreamEvent::ToolCallStart { id, name, .. } if id == "call_abc123" && name == "bash")
@@ -127,13 +121,12 @@ fn openai_success_tool_calls_response() {
 
 #[test]
 fn openai_success_with_reasoning() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     emitter.emit_thinking("Let me think about this...", None);
     emitter.emit_text("The answer is 42.");
 
-    let msg = emitter.finalize("deepseek-r1", "deepseek");
+    let (msg, events) = emitter.finalize("deepseek-r1", "deepseek");
 
     match &msg {
         Message::Assistant { content, .. } => {
@@ -146,7 +139,6 @@ fn openai_success_with_reasoning() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(matches!(&events[1], StreamEvent::ThinkingDelta { .. }));
     assert!(matches!(&events[2], StreamEvent::TextDelta { .. }));

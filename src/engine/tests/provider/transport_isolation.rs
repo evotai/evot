@@ -65,7 +65,7 @@ async fn a_provider_request_uses_the_configured_client() -> Result<(), Box<dyn s
             .proxy(reqwest::Proxy::all("http://127.0.0.1:1")?)
             .build()?,
     );
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(256);
     let result = evotengine::provider::OpenAiCompatProvider
         .stream(config, tx, CancellationToken::new())
         .await;

@@ -21,10 +21,10 @@ impl StreamProvider for ChunkedTextProvider {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
-        let (mock_tx, mut mock_rx) = mpsc::unbounded_channel();
+        let (mock_tx, mut mock_rx) = mpsc::channel(64);
         let outcome = MockProvider::text(self.text.clone())
             .stream(config, mock_tx, cancel)
             .await?;
@@ -39,11 +39,13 @@ impl StreamProvider for ChunkedTextProvider {
                             content_index,
                             delta: character.to_string(),
                         })
+                        .await
                         .map_err(|error| ProviderError::Other(error.to_string()))?;
                     }
                 }
                 event => tx
                     .send(event)
+                    .await
                     .map_err(|error| ProviderError::Other(error.to_string()))?,
             }
         }

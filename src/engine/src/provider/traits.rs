@@ -156,49 +156,31 @@ impl From<Message> for StreamOutcome {
     }
 }
 
-/// The core provider trait. Implement this for each LLM backend.
 #[async_trait]
 impl<T: StreamProvider + ?Sized> StreamProvider for Arc<T> {
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.as_ref().stream(config, tx, cancel).await
     }
-
-    async fn stream_bounded(
-        &self,
-        config: StreamConfig,
-        tx: mpsc::Sender<StreamEvent>,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        self.as_ref().stream_bounded(config, tx, cancel).await
-    }
 }
 
+/// The core provider trait. Implement this for each LLM backend.
 #[async_trait]
 pub trait StreamProvider: Send + Sync {
-    /// Bounded host path. Legacy custom providers use this compatibility
-    /// bridge; built-in HTTP providers override it without an intermediate queue.
-    async fn stream_bounded(
-        &self,
-        config: StreamConfig,
-        tx: mpsc::Sender<StreamEvent>,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        super::legacy_bridge::stream(self, config, tx, cancel).await
-    }
-
-    /// Stream a completion, sending [`StreamEvent`]s through the channel.
+    /// Stream a completion, sending [`StreamEvent`]s through the bounded
+    /// channel. Sends await capacity, so a slow consumer applies backpressure
+    /// to the producer; a closed receiver means the caller has gone away.
     ///
     /// On success returns the completed assistant message. On failure returns a
     /// [`ProviderError`] for retry/error handling.
     async fn stream(
         &self,
         config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError>;
 }

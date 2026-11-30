@@ -68,7 +68,7 @@ async fn check_session_headers(protocol: ApiProtocol, provider: &dyn StreamProvi
             if let Some(session) = session {
                 config = config.prompt_cache_key(session);
             }
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = tokio::sync::mpsc::channel(256);
             provider
                 .stream(config.build(), tx, CancellationToken::new())
                 .await?;

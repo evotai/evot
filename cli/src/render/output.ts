@@ -14,7 +14,7 @@ import { classifyProviderFailure, providerFailurePresentation } from './provider
 import { parsePrivacyStop, privacyActionLabel, privacyCard, privacyFindingRows, type PrivacyCard, type PrivacyDetail, type PrivacyStop } from './privacy-notice.js'
 import { renderMarkdown, renderThinkingMarkdown } from './markdown.js'
 import { colorizeUnifiedDiffRows, type DiffRowKind } from './diff.js'
-import { truncate, formatDuration, formatElapsed, formatWallClock, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
+import { truncate, formatDuration, formatElapsed, formatWallClock, humanBytes, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
 import { stripTaskSetup } from './task-label.js'
 import { formatCompactionCompleted } from './verbose.js'
 import { earlyWakeFromResult } from './loop-early-wake.js'
@@ -1339,12 +1339,6 @@ function loopNextWakeup(args: Record<string, unknown>, from: number): string {
   if (!Number.isFinite(requested)) return 'next wakeup scheduled'
   const seconds = Math.min(3600, Math.max(60, Math.round(requested)))
   return `next wakeup in ${formatElapsed(seconds * 1000)} (${formatWallClock(from + seconds * 1000)})`
-}
-
-function humanBytes(n: number): string {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function parseJsonResult(content: string): unknown | undefined {

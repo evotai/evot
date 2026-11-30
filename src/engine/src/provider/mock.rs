@@ -85,7 +85,7 @@ impl StreamProvider for MockProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let response = {
@@ -101,44 +101,54 @@ impl StreamProvider for MockProvider {
             return Err(ProviderError::Cancelled);
         }
 
-        let _ = tx.send(StreamEvent::Start);
+        let mut events = vec![StreamEvent::Start];
 
         let message = match response {
-            MockResponse::Text(text) => {
-                build_text_response(text, Usage::default(), StopReason::Stop, "mock".into(), &tx)
-            }
+            MockResponse::Text(text) => build_text_response(
+                text,
+                Usage::default(),
+                StopReason::Stop,
+                "mock".into(),
+                &mut events,
+            ),
             MockResponse::TextWithUsage { text, usage } => {
-                build_text_response(text, usage, StopReason::Stop, "mock".into(), &tx)
+                build_text_response(text, usage, StopReason::Stop, "mock".into(), &mut events)
             }
             MockResponse::TextWithUsageAndStop {
                 text,
                 usage,
                 stop_reason,
-            } => build_text_response(text, usage, stop_reason, "mock".into(), &tx),
+            } => build_text_response(text, usage, stop_reason, "mock".into(), &mut events),
             MockResponse::TextWithUsageStopAndModel {
                 text,
                 usage,
                 stop_reason,
                 model,
-            } => build_text_response(text, usage, stop_reason, model, &tx),
+            } => build_text_response(text, usage, stop_reason, model, &mut events),
             MockResponse::ToolCalls(calls) => {
-                build_tool_call_response(calls, StopReason::ToolUse, Usage::default(), &tx)
+                build_tool_call_response(calls, StopReason::ToolUse, Usage::default(), &mut events)
             }
             MockResponse::ToolCallsWithStop { calls, stop_reason } => {
-                build_tool_call_response(calls, stop_reason, Usage::default(), &tx)
+                build_tool_call_response(calls, stop_reason, Usage::default(), &mut events)
             }
             MockResponse::ToolCallsWithUsage { calls, usage } => {
-                build_tool_call_response(calls, StopReason::ToolUse, usage, &tx)
+                build_tool_call_response(calls, StopReason::ToolUse, usage, &mut events)
             }
             MockResponse::ThinkingOnly {
                 thinking,
                 signature,
-            } => build_thinking_only_response(thinking, signature, &tx),
+            } => build_thinking_only_response(thinking, signature, &mut events),
         };
 
-        let _ = tx.send(StreamEvent::Done {
+        events.push(StreamEvent::Done {
             message: message.clone(),
         });
+        // Like the old unbounded mock, a dropped receiver does not fail the call.
+        for event in events {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
         Ok(StreamOutcome::complete(message))
     }
 }
@@ -146,10 +156,10 @@ impl StreamProvider for MockProvider {
 fn build_thinking_only_response(
     thinking: String,
     signature: Option<String>,
-    tx: &mpsc::UnboundedSender<StreamEvent>,
+    events: &mut Vec<StreamEvent>,
 ) -> Message {
     if !thinking.is_empty() {
-        let _ = tx.send(StreamEvent::ThinkingDelta {
+        events.push(StreamEvent::ThinkingDelta {
             content_index: 0,
             delta: thinking.clone(),
         });
@@ -173,19 +183,19 @@ fn build_tool_call_response(
     calls: Vec<MockToolCall>,
     stop_reason: StopReason,
     usage: Usage,
-    tx: &mpsc::UnboundedSender<StreamEvent>,
+    events: &mut Vec<StreamEvent>,
 ) -> Message {
     let content = calls
         .iter()
         .enumerate()
         .map(|(index, call)| {
             let id = format!("mock-tool-{index}");
-            let _ = tx.send(StreamEvent::ToolCallStart {
+            events.push(StreamEvent::ToolCallStart {
                 content_index: index,
                 id: id.clone(),
                 name: call.name.clone(),
             });
-            let _ = tx.send(StreamEvent::ToolCallEnd {
+            events.push(StreamEvent::ToolCallEnd {
                 content_index: index,
                 id: id.clone(),
                 name: call.name.clone(),
@@ -217,9 +227,9 @@ fn build_text_response(
     usage: Usage,
     stop_reason: StopReason,
     model: String,
-    tx: &mpsc::UnboundedSender<StreamEvent>,
+    events: &mut Vec<StreamEvent>,
 ) -> Message {
-    let _ = tx.send(StreamEvent::TextDelta {
+    events.push(StreamEvent::TextDelta {
         content_index: 0,
         delta: text.clone(),
     });

@@ -176,7 +176,7 @@ impl StreamProvider for RecoveringProvider {
     async fn stream(
         &self,
         mut config: StreamConfig,
-        tx: mpsc::UnboundedSender<StreamEvent>,
+        tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         let result = self
@@ -188,26 +188,6 @@ impl StreamProvider for RecoveringProvider {
             return self
                 .inner
                 .stream(config, tx, cancel)
-                .await
-                .map_err(final_auth_error);
-        }
-        result
-    }
-    async fn stream_bounded(
-        &self,
-        mut config: StreamConfig,
-        tx: mpsc::Sender<StreamEvent>,
-        cancel: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        let result = self
-            .inner
-            .stream_bounded(config.clone(), tx.clone(), cancel.clone())
-            .await;
-        if result.as_ref().is_err_and(is_scoped_key_error) {
-            config.api_key = tokio::select! { _ = cancel.cancelled() => return Err(ProviderError::Cancelled), key = self.refresh.refresh(&self.provider, &config) => key? };
-            return self
-                .inner
-                .stream_bounded(config, tx, cancel)
                 .await
                 .map_err(final_auth_error);
         }

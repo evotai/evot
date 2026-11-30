@@ -4,16 +4,12 @@ use evotengine::provider::stream::fallback::FallbackEmitter;
 use evotengine::provider::StreamEvent;
 use evotengine::types::*;
 
-use super::fixtures::stream_config::collect_stream_events;
-
 #[test]
 fn fallback_emitter_text_only() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
     emitter.emit_text("Hello world");
     emitter.set_stop_reason(StopReason::Stop);
-    let msg = emitter.finalize("test-model", "test-provider");
+    let (msg, events) = emitter.finalize("test-model", "test-provider");
 
     match &msg {
         Message::Assistant {
@@ -32,7 +28,6 @@ fn fallback_emitter_text_only() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(matches!(&events[1], StreamEvent::TextDelta { delta, .. } if delta == "Hello world"));
     assert!(matches!(&events[2], StreamEvent::Done { .. }));
@@ -40,12 +35,10 @@ fn fallback_emitter_text_only() {
 
 #[test]
 fn fallback_emitter_tool_call() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
     emitter.emit_tool_call("tc-1", "bash", serde_json::json!({"command": "ls"}));
     emitter.set_stop_reason(StopReason::ToolUse);
-    let msg = emitter.finalize("model", "provider");
+    let (msg, events) = emitter.finalize("model", "provider");
 
     match &msg {
         Message::Assistant {
@@ -62,7 +55,6 @@ fn fallback_emitter_tool_call() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(
         matches!(&events[1], StreamEvent::ToolCallStart { id, name, .. } if id == "tc-1" && name == "bash")
@@ -73,9 +65,7 @@ fn fallback_emitter_tool_call() {
 
 #[test]
 fn fallback_emitter_thinking() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
     emitter.emit_thinking(
         "Let me think...",
         Some(ThinkingMetadata::Anthropic {
@@ -83,7 +73,7 @@ fn fallback_emitter_thinking() {
         }),
     );
     emitter.emit_text("The answer is 42.");
-    let msg = emitter.finalize("model", "provider");
+    let (msg, events) = emitter.finalize("model", "provider");
 
     match &msg {
         Message::Assistant { content, .. } => {
@@ -96,7 +86,6 @@ fn fallback_emitter_thinking() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     assert!(matches!(events[0], StreamEvent::Start));
     assert!(matches!(&events[1], StreamEvent::ThinkingDelta { .. }));
     assert!(matches!(&events[2], StreamEvent::TextDelta { .. }));
@@ -105,12 +94,10 @@ fn fallback_emitter_thinking() {
 
 #[test]
 fn fallback_emitter_empty_text_skipped() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
     emitter.emit_text("");
     emitter.emit_thinking("", None);
-    let msg = emitter.finalize("model", "provider");
+    let (msg, events) = emitter.finalize("model", "provider");
 
     match &msg {
         Message::Assistant { content, .. } => {
@@ -119,7 +106,6 @@ fn fallback_emitter_empty_text_skipped() {
         _ => panic!("Expected Assistant message"),
     }
 
-    let events = collect_stream_events(&mut rx);
     // Only Start + Done, no text/thinking deltas
     assert_eq!(events.len(), 2);
     assert!(matches!(events[0], StreamEvent::Start));
@@ -128,9 +114,7 @@ fn fallback_emitter_empty_text_skipped() {
 
 #[test]
 fn fallback_emitter_usage() {
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
     emitter.emit_text("hi");
     emitter.set_usage(Usage {
         input: 100,
@@ -140,7 +124,7 @@ fn fallback_emitter_usage() {
         total_tokens: 165,
         reasoning_output: 0,
     });
-    let msg = emitter.finalize("model", "provider");
+    let (msg, _events) = emitter.finalize("model", "provider");
 
     match &msg {
         Message::Assistant { usage, .. } => {

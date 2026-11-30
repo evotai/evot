@@ -4,15 +4,16 @@
 //! this module classifies the response as either an error or a complete
 //! OpenAI Chat Completions response and converts it accordingly.
 
-use tokio::sync::mpsc;
 use tracing::debug;
 
 use super::reasoning_details;
 use super::types::*;
 use crate::provider::error::ProviderError;
 use crate::provider::route::OpenAiCompat;
+use crate::provider::stream::fallback::send_all;
 use crate::provider::stream::fallback::FallbackEmitter;
 use crate::provider::stream::http;
+use crate::provider::stream::sink::StreamSink;
 use crate::provider::traits::StreamConfig;
 use crate::provider::traits::StreamEvent;
 use crate::types::*;
@@ -23,7 +24,7 @@ use crate::types::*;
 /// - Success-shaped JSON → emits [`StreamEvent`]s and returns [`Message`]
 pub(crate) async fn handle_json_response(
     response: reqwest::Response,
-    tx: mpsc::UnboundedSender<StreamEvent>,
+    tx: StreamSink,
     config: &StreamConfig,
     compat: &OpenAiCompat,
 ) -> Result<Message, ProviderError> {
@@ -36,20 +37,21 @@ pub(crate) async fn handle_json_response(
     }
 
     debug!("OpenAI-compat JSON fallback: parsing as success completion");
-    parse_success_response(value, tx, config, compat)
+    let (message, events) = parse_success_response(value, config, compat)?;
+    send_all(&tx, events).await?;
+    Ok(message)
 }
 
 /// Parse a successful OpenAI Chat Completions JSON response into stream events.
 fn parse_success_response(
     value: serde_json::Value,
-    tx: mpsc::UnboundedSender<StreamEvent>,
     config: &StreamConfig,
     _compat: &OpenAiCompat,
-) -> Result<Message, ProviderError> {
+) -> Result<(Message, Vec<StreamEvent>), ProviderError> {
     let response: OpenAiResponse = serde_json::from_value(value)
         .map_err(|e| ProviderError::Api(format!("Failed to parse OpenAI response: {e}")))?;
 
-    let mut emitter = FallbackEmitter::new(tx);
+    let mut emitter = FallbackEmitter::new();
 
     // Process first choice
     if let Some(choice) = response.choices.first() {
@@ -161,19 +163,4 @@ fn parse_success_response(
         .unwrap_or_else(|| "openai".into());
 
     Ok(emitter.finalize(&config.model, &provider))
-}
-
-/// JSON fallback is one finite response, not an unbounded streaming producer.
-pub(crate) async fn handle_json_response_sink(
-    response: reqwest::Response,
-    tx: crate::provider::stream::sink::StreamSink,
-    config: &StreamConfig,
-    compat: &OpenAiCompat,
-) -> Result<Message, ProviderError> {
-    let (legacy_tx, mut rx) = mpsc::unbounded_channel();
-    let message = handle_json_response(response, legacy_tx, config, compat).await?;
-    while let Some(event) = rx.recv().await {
-        tx.send(event).await.map_err(|_| ProviderError::Cancelled)?;
-    }
-    Ok(message)
 }

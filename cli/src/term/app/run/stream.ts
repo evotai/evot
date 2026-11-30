@@ -3,7 +3,7 @@ import { parsePrivacyStop, type PrivacyDetail } from '../../../render/privacy-no
 import { formatLongWaitError } from '../../../render/verbose.js'
 import { readSavedPrivacyCard } from '../../../native/contracts/privacy.js'
 import { buildError, buildPrivacyCard, buildSavedPrivacyCard, buildSystem, buildVerboseEvent, buildEventCard, isVisibleEvent, withoutRedundantErrorTail, type OutputLine } from '../../../render/output.js'
-import { formatDuration } from '../../../ui/format.js'
+import { formatDuration, humanBytes } from '../../../ui/format.js'
 import { compactionToolName, recordStreamDelta, resetStreamStats, setLongWait, setRetryWait, setSpinnerPhase, type SpinnerState } from '../../widgets/spinner.js'
 import { assistantToolCalls } from './assistant-content.js'
 import { MODEL_SWITCH_TOOL } from '../../../render/model-switch.js'
@@ -98,13 +98,6 @@ function buildSpillEventLines(event: Record<string, unknown>, toolName?: string)
     { id: `spill-${Date.now()}-0`, kind: 'verbose', text: `  ${kind === 'read' ? '↩' : '↪'} ${bits.join(' · ')}` },
     ...(path ? [{ id: `spill-${Date.now()}-1`, kind: 'verbose' as const, text: `    ${path}` }] : []),
   ]
-}
-
-function humanBytes(n: number): string {
-  if (!Number.isFinite(n) || n < 0) return '0 B'
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 export function createStreamMachineState(appState: AppState, spinnerState: SpinnerState): StreamMachineState {

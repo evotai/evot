@@ -38,10 +38,7 @@ fn flooded_message() -> evot_engine::Message {
 
 #[async_trait::async_trait]
 impl StreamProvider for FloodingProvider {
-    // Real HTTP providers stream through the bounded path. Model it directly so
-    // the run-level behaviour under test is outbox coalescing, not the legacy
-    // unbounded bridge's own backlog guard.
-    async fn stream_bounded(
+    async fn stream(
         &self,
         _config: StreamConfig,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
@@ -64,15 +61,6 @@ impl StreamProvider for FloodingProvider {
             }
         }
         Ok(StreamOutcome::complete(flooded_message()))
-    }
-
-    async fn stream(
-        &self,
-        _config: StreamConfig,
-        _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
-        _cancel: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        Err(ProviderError::Cancelled)
     }
 }
 
@@ -143,7 +131,7 @@ impl StreamProvider for WaitingProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.started.cancel();

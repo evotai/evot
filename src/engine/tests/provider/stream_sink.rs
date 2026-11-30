@@ -7,10 +7,7 @@ async fn bounded_delivery_waits_for_capacity_and_cancel_releases_waiter(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cancel = CancellationToken::new();
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let sink = StreamSink::Bounded {
-        tx,
-        cancel: cancel.clone(),
-    };
+    let sink = StreamSink::new(tx, cancel.clone());
     assert!(sink.send(StreamEvent::Start).await.is_ok());
     let pending = sink.send(StreamEvent::Start);
     tokio::pin!(pending);
@@ -29,10 +26,7 @@ async fn bounded_delivery_waits_for_capacity_and_cancel_releases_waiter(
 async fn receiver_closure_cancels_provider() {
     let cancel = CancellationToken::new();
     let (tx, rx) = tokio::sync::mpsc::channel(1);
-    let sink = StreamSink::Bounded {
-        tx,
-        cancel: cancel.clone(),
-    };
+    let sink = StreamSink::new(tx, cancel.clone());
     drop(rx);
     assert!(sink.send(StreamEvent::Start).await.is_err());
     assert!(cancel.is_cancelled());

@@ -510,7 +510,7 @@ impl StreamProvider for WaitingProvider {
     async fn stream(
         &self,
         _config: StreamConfig,
-        _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<StreamOutcome, ProviderError> {
         self.started.cancel();

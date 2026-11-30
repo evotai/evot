@@ -14,8 +14,6 @@ use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 
-use super::stream_config::collect_stream_events;
-
 /// Run a provider against a wiremock server returning SSE events.
 /// Returns (Message, Vec<StreamEvent>) or ProviderError.
 pub async fn run_provider_sse(
@@ -37,11 +35,7 @@ pub async fn run_provider_sse(
         .await;
 
     let config = override_base_url(config, &server.uri());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-
-    let result = provider.stream(config, tx, cancel).await;
-    let events = collect_stream_events(&mut rx);
+    let (result, events) = collect(provider, config, 64).await;
 
     result.map(|outcome| (outcome.into_message(), events))
 }
@@ -65,11 +59,7 @@ pub async fn run_provider_sse_outcome(
         .await;
 
     let config = override_base_url(config, &server.uri());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-
-    let result = provider.stream(config, tx, cancel).await;
-    let events = collect_stream_events(&mut rx);
+    let (result, events) = collect(provider, config, 64).await;
 
     result.map(|outcome| (outcome, events))
 }
@@ -91,11 +81,7 @@ pub async fn run_provider_json(
         .await;
 
     let config = override_base_url(config, &server.uri());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-
-    let result = provider.stream(config, tx, cancel).await;
-    let events = collect_stream_events(&mut rx);
+    let (result, events) = collect(provider, config, 64).await;
 
     result.map(|outcome| (outcome.into_message(), events))
 }
@@ -114,8 +100,19 @@ pub async fn run_provider_sse_bounded(
         .mount(&server)
         .await;
     let config = override_base_url(config, &server.uri());
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let collect = async move {
+    let (outcome, events) = collect(provider, config, 1).await;
+    outcome.map(|outcome| (outcome.into_message(), events))
+}
+
+/// Stream through a channel of `capacity`, draining it concurrently so the
+/// provider sees real backpressure.
+async fn collect(
+    provider: &dyn StreamProvider,
+    config: StreamConfig,
+    capacity: usize,
+) -> (Result<StreamOutcome, ProviderError>, Vec<StreamEvent>) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(capacity);
+    let drain = async move {
         let mut events = Vec::new();
         while let Some(event) = rx.recv().await {
             events.push(event);
@@ -123,11 +120,7 @@ pub async fn run_provider_sse_bounded(
         }
         events
     };
-    let (outcome, events) = tokio::join!(
-        provider.stream_bounded(config, tx, CancellationToken::new()),
-        collect
-    );
-    outcome.map(|outcome| (outcome.into_message(), events))
+    tokio::join!(provider.stream(config, tx, CancellationToken::new()), drain)
 }
 
 /// Override the base_url in a StreamConfig's model_config to point at the mock server.

@@ -252,7 +252,7 @@ impl evot_engine::provider::StreamProvider for ReviewRecordingProvider {
     async fn stream(
         &self,
         config: evot_engine::provider::StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<evot_engine::provider::StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<evot_engine::provider::StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<evot_engine::provider::StreamOutcome, evot_engine::provider::ProviderError> {
         self.keys.lock().push(config.api_key.clone());
@@ -413,7 +413,7 @@ impl evot_engine::provider::StreamProvider for BlockFirstProvider {
     async fn stream(
         &self,
         config: evot_engine::provider::StreamConfig,
-        tx: tokio::sync::mpsc::UnboundedSender<evot_engine::provider::StreamEvent>,
+        tx: tokio::sync::mpsc::Sender<evot_engine::provider::StreamEvent>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<evot_engine::provider::StreamOutcome, evot_engine::provider::ProviderError> {
         let first = {

@@ -190,7 +190,7 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             if cancel.is_cancelled() {
@@ -199,22 +199,26 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
 
             self.requests.lock().push(config.messages.clone());
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
-            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(StreamEvent::Start).await;
 
             let message = if call == 0 {
                 let id = "tc-high-usage".to_string();
                 let arguments = serde_json::json!({"path": "file.txt"});
-                let _ = tx.send(StreamEvent::ToolCallStart {
-                    content_index: 0,
-                    id: id.clone(),
-                    name: "read".into(),
-                });
-                let _ = tx.send(StreamEvent::ToolCallEnd {
-                    content_index: 0,
-                    id: id.clone(),
-                    name: "read".into(),
-                    arguments: arguments.clone(),
-                });
+                let _ = tx
+                    .send(StreamEvent::ToolCallStart {
+                        content_index: 0,
+                        id: id.clone(),
+                        name: "read".into(),
+                    })
+                    .await;
+                let _ = tx
+                    .send(StreamEvent::ToolCallEnd {
+                        content_index: 0,
+                        id: id.clone(),
+                        name: "read".into(),
+                        arguments: arguments.clone(),
+                    })
+                    .await;
                 Message::Assistant {
                     content: vec![Content::ToolCall {
                         id,
@@ -236,10 +240,12 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
                 }
             } else {
                 let text = "done".to_string();
-                let _ = tx.send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: text.clone(),
-                });
+                let _ = tx
+                    .send(StreamEvent::TextDelta {
+                        content_index: 0,
+                        delta: text.clone(),
+                    })
+                    .await;
                 Message::Assistant {
                     content: vec![Content::Text { text }],
                     stop_reason: StopReason::Stop,
@@ -252,9 +258,11 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
                 }
             };
 
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -370,13 +378,13 @@ async fn test_non_overflow_error_compacts_from_usage_anchor() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
-            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(StreamEvent::Start).await;
 
             // Summarizer calls succeed so compaction can complete.
             if config
@@ -395,9 +403,11 @@ async fn test_non_overflow_error_compacts_from_usage_anchor() {
                     error_message: None,
                     response_id: None,
                 };
-                let _ = tx.send(StreamEvent::Done {
-                    message: message.clone(),
-                });
+                let _ = tx
+                    .send(StreamEvent::Done {
+                        message: message.clone(),
+                    })
+                    .await;
                 return Ok(StreamOutcome::complete(message));
             }
 
@@ -419,9 +429,11 @@ async fn test_non_overflow_error_compacts_from_usage_anchor() {
                 ),
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Error {
-                message: message.clone(),
-            });
+            let _ = tx
+                .send(StreamEvent::Error {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -514,7 +526,7 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             let is_summary = config
@@ -530,11 +542,13 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
                 Some(0) => "abandoned partial",
                 Some(_) => "recovered answer",
             };
-            let _ = tx.send(StreamEvent::Start);
-            let _ = tx.send(StreamEvent::TextDelta {
-                content_index: 0,
-                delta: text.into(),
-            });
+            let _ = tx.send(StreamEvent::Start).await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: text.into(),
+                })
+                .await;
             let message = Message::Assistant {
                 content: vec![Content::Text { text: text.into() }],
                 stop_reason: if call == Some(0) {
@@ -567,9 +581,11 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
                 },
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -669,7 +685,7 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -694,14 +710,18 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
                 error_message: None,
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Start);
-            let _ = tx.send(StreamEvent::TextDelta {
-                content_index: 0,
-                delta: text.into(),
-            });
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx.send(StreamEvent::Start).await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: text.into(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -808,7 +828,7 @@ async fn test_sanitized_413_compacts_and_retries_once() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             let is_summary = config
@@ -860,14 +880,18 @@ async fn test_sanitized_413_compacts_and_retries_once() {
                 error_message: None,
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Start);
-            let _ = tx.send(StreamEvent::TextDelta {
-                content_index: 0,
-                delta: text.into(),
-            });
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx.send(StreamEvent::Start).await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: text.into(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -959,7 +983,7 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             let is_summary = config
@@ -992,14 +1016,18 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
                 error_message: None,
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Start);
-            let _ = tx.send(StreamEvent::TextDelta {
-                content_index: 0,
-                delta: "recovered after emergency compaction".into(),
-            });
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx.send(StreamEvent::Start).await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: "recovered after emergency compaction".into(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -1086,7 +1114,7 @@ async fn test_unrecoverable_overflow_surfaces_visible_error() {
         async fn stream(
             &self,
             _config: StreamConfig,
-            _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            _tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1307,7 +1335,7 @@ async fn test_failed_summarizer_still_sends_the_main_request() {
         async fn stream(
             &self,
             config: StreamConfig,
-            _tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            _tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             if config
@@ -1553,7 +1581,7 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             tokio::time::sleep(std::time::Duration::from_millis(3)).await;
@@ -2061,7 +2089,7 @@ async fn test_refusal_compacts_and_retries_once() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             let is_summary = config
@@ -2093,16 +2121,20 @@ async fn test_refusal_compacts_and_retries_once() {
                     .then(|| evotengine::provider::error::refusal_message("refusal")),
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Start);
+            let _ = tx.send(StreamEvent::Start).await;
             if !text.is_empty() {
-                let _ = tx.send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: text.into(),
-                });
+                let _ = tx
+                    .send(StreamEvent::TextDelta {
+                        content_index: 0,
+                        delta: text.into(),
+                    })
+                    .await;
             }
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
@@ -2182,7 +2214,7 @@ async fn test_repeated_refusal_stops_after_one_retry() {
         async fn stream(
             &self,
             config: StreamConfig,
-            tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
             _cancel: tokio_util::sync::CancellationToken,
         ) -> Result<StreamOutcome, ProviderError> {
             if !config
@@ -2207,10 +2239,12 @@ async fn test_repeated_refusal_stops_after_one_retry() {
                 error_message: Some(evotengine::provider::error::refusal_message("refusal")),
                 response_id: None,
             };
-            let _ = tx.send(StreamEvent::Start);
-            let _ = tx.send(StreamEvent::Done {
-                message: message.clone(),
-            });
+            let _ = tx.send(StreamEvent::Start).await;
+            let _ = tx
+                .send(StreamEvent::Done {
+                    message: message.clone(),
+                })
+                .await;
             Ok(StreamOutcome::complete(message))
         }
     }
