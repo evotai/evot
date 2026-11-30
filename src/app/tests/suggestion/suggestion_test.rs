@@ -309,8 +309,13 @@ fn every_prediction_mode_decides_reply_type_then_conversation_then_runtime() -> 
             "ONE INTENT each: a suggestion may combine small steps that belong together"
         ));
         assert!(text.contains("but not unrelated concerns"));
+        assert!(
+            text.contains("a brief go-ahead (do not repeat its steps, order, files or commands)")
+        );
+        assert!(text.contains("confirm it briefly (\"Go ahead\", \"Yes, start\") rather than echoing its steps, order, files or commands"));
+        assert!(text.contains("if adjusting it, state only the change"));
         assert_eq!(
-            text.contains("single most likely next instruction"),
+            text.contains("single most likely next user reply"),
             hints.draft.is_none()
         );
         assert!(text.contains("Don't recap the reply"));
