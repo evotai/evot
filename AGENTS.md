@@ -3,6 +3,7 @@
 - Never use `unwrap()` or `expect()`
 - Use `?` to propagate errors; otherwise handle them explicitly.
 - In Rust, prefer `match` for several cases of the same value, `if let` when only one pattern matters, and `let … else` when a failed match should exit early. Keep `if`/`else` for a simple boolean choice.
+- Do not modify `README.md` unless explicitly requested by the user.
 
 # Architecture
 
