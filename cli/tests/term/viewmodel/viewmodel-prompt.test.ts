@@ -912,11 +912,11 @@ describe('prompt footer', () => {
 
   test('the Gateway host names its role and shows the clickable Console address', () => {
     const dashboardUrl = 'http://127.0.0.1:8082'
-    for (const gatewayLabel of ['Gateway', 'Gateway · 重连中']) {
+    for (const gatewayLabel of ['Gateway', 'Gateway · reconnecting']) {
       const footer = buildPromptFooterBlocks(defaultInput({ columns: 100, dashboardUrl, gatewayLabel }))
       expect(blocksToLines(footer).map(stripAnsi)[0]).toEndWith(`${gatewayLabel} │ Console ${dashboardUrl}`)
       expect(footer.flatMap(b => b.lines.flatMap(l => l.spans))).toContainEqual({ text: dashboardUrl, dim: true, link: dashboardUrl })
-      const narrow = buildPromptFooterBlocks(defaultInput({ columns: 36, dashboardUrl, gatewayLabel }))
+      const narrow = buildPromptFooterBlocks(defaultInput({ columns: 44, dashboardUrl, gatewayLabel }))
       expect(blocksToLines(narrow).map(stripAnsi)[0]).toEndWith(`${gatewayLabel} │ Console :8082`)
       expect(narrow.flatMap(b => b.lines.flatMap(l => l.spans))).toContainEqual({ text: ':8082', dim: true, link: dashboardUrl })
     }

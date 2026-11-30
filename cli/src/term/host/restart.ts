@@ -49,7 +49,7 @@ const HANDOVER_DELAY_MS = 100
  */
 export function createRestartController(st: ReplState, deps: RestartDeps) {
   const notice = (text: string) => {
-    deps.scrollback.commitSystem('sys-restart', `  ${text}`)
+    deps.scrollback.commitSystem('sys-restart', `  ${text}`, 'system', true)
     deps.renderer.requestRender()
   }
 

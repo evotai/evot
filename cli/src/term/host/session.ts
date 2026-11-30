@@ -152,7 +152,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
    */
   async function resumeSession(session: SessionMeta, notice?: OutputLine[], startup?: StartupSelection): Promise<ResumeOutcome> {
     if (st.logMode) {
-      deps.scrollback.commitSystem('sys-log-switch', '  Leave the log fork with /done before switching sessions; pending log prompts require confirmation.')
+      deps.scrollback.commitSystem('sys-log-switch', '  Leave the log fork with /done before switching sessions; pending log prompts require confirmation.', 'system', true)
       return 'failed'
     }
     deps.remoteCtl.sessionChanged()
@@ -186,6 +186,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       // Reject phone input based on the pre-resume snapshot.
       deps.remoteCtl.sessionChanged()
       st.conversationTail.replace(messages, Date.parse(session.updated_at) || 0)
+      if (notice?.length) st.conversationTail.commitCommand(notice)
       st.sessionId = session.session_id
       deps.sessionHook.startSession(session.session_id, deps.agent.cwd)
       deps.sessionHook.state('idle')
@@ -238,7 +239,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
   /** `/fork [title]`: copy the current context into a new session and move there. */
   async function handleForkCommand(title: string) {
     if (!st.sessionId) {
-      deps.scrollback.commitSystem('sys-fork-none', chalk.dim('  Nothing to fork yet: send a message first.'))
+      deps.scrollback.commitSystem('sys-fork-none', chalk.dim('  Nothing to fork yet: send a message first.'), 'system', true)
       return
     }
     try {
@@ -247,25 +248,25 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       invalidateResumeSessionCache()
       await resumeSession(fork, forkNotice(fork, parent, chalk.dim, chalk.cyan))
     } catch (err) {
-      deps.scrollback.commitSystem('sys-fork-err', renderErrorNotice(`/fork failed: ${errorText(err)}`))
+      deps.scrollback.commitSystem('sys-fork-err', renderErrorNotice(`/fork failed: ${errorText(err)}`), 'system', true)
     }
   }
 
   /** `/back [levels | root]`: resume an ancestor along the fork chain. */
   async function handleBackCommand(levels: string) {
     if (!st.sessionId) {
-      deps.scrollback.commitSystem('sys-back-none', chalk.dim('  Not in a session.'))
+      deps.scrollback.commitSystem('sys-back-none', chalk.dim('  Not in a session.'), 'system', true)
       return
     }
     try {
       const lineage = await refreshForkTrail(st.sessionId)
       const resolved = resolveBackTarget(lineage, levels)
       if (resolved.kind === 'root') {
-        deps.scrollback.commitSystem('sys-back-root', chalk.dim('  Already at the root session.  /sessions lists the others.'))
+        deps.scrollback.commitSystem('sys-back-root', chalk.dim('  Already at the root session.  /sessions lists the others.'), 'system', true)
         return
       }
       if (resolved.kind === 'invalid') {
-        deps.scrollback.commitSystem('sys-back-arg', chalk.dim(`  /back takes a level count, e.g. /back 2 (got "${resolved.levels}").`))
+        deps.scrollback.commitSystem('sys-back-arg', chalk.dim(`  /back takes a level count, e.g. /back 2 (got "${resolved.levels}").`), 'system', true)
         return
       }
       const left = lineage[lineage.length - 1]
@@ -273,7 +274,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       invalidateResumeSessionCache()
       await resumeSession(resolved.target, backNotice(left, resolved.target, resolved.skipped, chalk.dim, chalk.cyan))
     } catch (err) {
-      deps.scrollback.commitSystem('sys-back-err', renderErrorNotice(`/back failed: ${errorText(err)}`))
+      deps.scrollback.commitSystem('sys-back-err', renderErrorNotice(`/back failed: ${errorText(err)}`), 'system', true)
     }
   }
 

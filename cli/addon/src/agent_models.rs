@@ -50,6 +50,7 @@ impl NapiAgent {
             SelectionReload::Kept => "kept",
             SelectionReload::Followed => "followed",
             SelectionReload::Switched => "switched",
+            SelectionReload::Unavailable => "unavailable",
             SelectionReload::Unconfigured => "unconfigured",
         };
         Ok(outcome.to_string())

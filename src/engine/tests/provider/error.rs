@@ -70,18 +70,19 @@ fn classify_rate_limit() {
 }
 
 #[test]
-fn classify_quota_exhausted_429_uses_waitable_and_fatal_paths() {
-    // Periodic quota windows are waitable and use the agent's cancellable,
-    // unbounded quota retry path.
+fn classify_quota_exhausted_429_uses_bounded_and_fatal_paths() {
+    // Periodic quota windows use the normal bounded retry budget and then
+    // terminate rather than entering indefinite quota/outage probing.
     let kimi = "rate_limit_error: You've reached your usage limit for this period. \
         Your quota will be refreshed in the next period. Upgrade to get more.";
     let err = ProviderError::classify(429, kimi);
     assert!(matches!(err, ProviderError::QuotaLimited { .. }));
     assert!(err.is_quota_limited());
-    assert!(!evotengine::retry::should_retry(&err));
+    assert!(evotengine::retry::should_retry(&err));
 
     let err = ProviderError::classify(429, "quota exceeded");
     assert!(matches!(err, ProviderError::QuotaLimited { .. }));
+    assert!(evotengine::retry::should_retry(&err));
 
     // Billing failures have no automatic reset and remain fatal.
     for msg in ["insufficient_quota", "out of budget"] {

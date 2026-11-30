@@ -106,3 +106,30 @@ test.each([false, true])('skill commands reconcile metadata even when output fai
   else await run
   expect(refreshed).toEqual(['skills', 'banner'])
 })
+
+test('bare /log, /_mem and /done opt into mirrored notices for Remote', async () => {
+  const h = harness()
+  const mirrored: [string, string, boolean | undefined][] = []
+  h.st.logMode = null
+  Object.assign(h.deps, {
+    backgroundTerminals: { guardSessionSwitch: () => false },
+    screenLog: { filePath: '/tmp/fixture.screen.log' },
+    rendererTrace: { filePath: null },
+    renderDiagnostics: { summary: () => null },
+    scrollback: {
+      ...h.deps.scrollback,
+      memoryLine: () => 'mem 12 MB',
+      commitSystem: (id: string, message: string, _kind?: string, mirror?: boolean) => {
+        mirrored.push([id, message, mirror])
+      },
+    },
+  })
+  await h.ctl.handleSlashInput('/log')
+  await h.ctl.handleSlashInput('/_mem')
+  await h.ctl.handleSlashInput('/done')
+  expect(mirrored).toEqual([
+    ['sys-log', '  Log: /tmp/fixture.screen.log', true],
+    ['sys-mem', '  mem 12 MB', true],
+    ['sys-mode', '  already in normal conversation mode', true],
+  ])
+})

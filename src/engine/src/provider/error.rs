@@ -29,9 +29,9 @@ pub enum ProviderError {
     InvalidRequest(String),
     #[error("{}", display_rate_limited(.message))]
     RateLimited { message: String },
-    /// A provider quota window is exhausted. Unlike short-lived rate limiting,
-    /// this is retried by the agent's cancellable probe path and does not
-    /// consume the ordinary bounded retry budget.
+    /// A provider quota window is exhausted. Retried only up to the normal
+    /// bounded retry budget and then terminated — never enters infinite
+    /// outage/quota probing.
     #[error("Quota limited: {message}")]
     QuotaLimited { message: String },
     #[error("Context overflow: {message}")]

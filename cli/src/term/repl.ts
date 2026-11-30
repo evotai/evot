@@ -370,7 +370,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     canWake: () => !st.isLoading && !st.destroyed && !st.pendingEnqueue
       && pendingQueue.visible(currentQueueTarget(st)).length === 0
       && st.overlay.kind !== 'ask-user',
-    notify: text => scrollback.commitSystem('sys-loop', `  ${text}`),
+    notify: text => scrollback.commitSystem('sys-loop', `  ${text}`, 'system', true),
     requestRender: () => renderer.requestRender(),
     // Read at wakeup time; `backgroundTerminals` is initialised further down
     // in this scope, long before the first wakeup can fire.
@@ -468,8 +468,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     currentSessionId: () => st.sessionId,
     closeOverlay: () => { st.overlay = { kind: 'none' } },
     requestRender: () => renderer.requestRender(),
-    notifyError: text => scrollback.commitSystem('sys-compute-err', renderErrorNotice(text)),
-    notify: text => scrollback.commitSystem('sys-compute', `  ${text}`),
+    notifyError: text => scrollback.commitSystem('sys-compute-err', renderErrorNotice(text), 'system', true),
+    notify: text => scrollback.commitSystem('sys-compute', `  ${text}`, 'system', true),
     collectAnswers: questions => asks.presentAskQuestions(questions, 'idle'),
     runComputeTurn: (userLine, prompt, extension) => {
       scrollback.commitUserMessage(userLine)

@@ -215,6 +215,14 @@ test('idle Enter in log mode preserves structured attachments like queued follow
   expect(getEditorText(h.st.editor)).toBe('')
 })
 
+test('Remote follow-up submission in log mode routes to runLogQuery instead of the main session', () => {
+  const h = harness('')
+  h.st.isLoading = false; h.st.streamRef = null
+  h.st.logMode = {} as NonNullable<ReplState['logMode']>
+  h.ctl.submitConversationText('why did it stall?', 'send')
+  expect(h.logQueries).toEqual([{ text: 'why did it stall?', contentJson: undefined }])
+})
+
 test('busy Enter remains steering and foreground reclaim, never a follow-up', () => {
   const h = harness()
   h.ctl.handleLoadingEnter()

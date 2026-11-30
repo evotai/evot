@@ -17,6 +17,7 @@ use evot::conf::StorageConfig;
 use evot::session::conversation::RunEventPayload;
 use evot::session::storage::open_storage;
 use evot::session::storage::MemoryStorage;
+use evot::session::storage::Storage;
 use evot::session::Session;
 use evot_engine::provider::CompatCaps;
 use evot_engine::provider::MockProvider;
@@ -408,13 +409,14 @@ fn resume_reload_reapplies_current_configured_thinking_level() -> TestResult {
     assert!(agent.reload_provider_for_resume(&reloaded, "anthropic:claude-opus-4-6")?);
     assert_eq!(agent.llm().thinking_level, ThinkingLevel::High);
 
-    // If the session's saved selection disappeared, refresh the current live
-    // selection from the same config snapshot instead of retaining stale effort.
-    agent.set_thinking_level(ThinkingLevel::Minimal);
+    // If the session's saved model is no longer served, it is restored marked
+    // unavailable rather than replaced by the live or default model.
     assert!(!agent.reload_provider_for_resume(&reloaded, "missing:model")?);
-    assert_eq!(agent.llm().provider, "anthropic");
-    assert_eq!(agent.llm().model, "claude-opus-4-6");
-    assert_eq!(agent.llm().thinking_level, ThinkingLevel::High);
+    assert_eq!(agent.llm().provider, "missing");
+    assert_eq!(agent.llm().model, "model");
+    assert!(agent.unavailable_model().is_some());
+    agent.set_model_by_spec(&reloaded, "anthropic:claude-opus-4-6")?;
+    assert!(agent.unavailable_model().is_none());
 
     // If neither saved nor live selection resolves, fail without mutation.
     let empty = Config::new(dir.path().to_path_buf());
@@ -429,10 +431,11 @@ fn resume_reload_reapplies_current_configured_thinking_level() -> TestResult {
 }
 
 /// The shared reload rule: a still-served selection is kept (so re-minting a
-/// scoped key cannot move a running session), a dropped one yields to the
-/// config's active selection, and an empty config leaves no model at all.
+/// scoped key cannot move a running session), a dropped one stays selected
+/// but unavailable instead of yielding to the config's default, and an empty
+/// config leaves no model at all.
 #[test]
-fn reload_selection_keeps_served_switches_dropped_and_clears_empty() -> TestResult {
+fn reload_selection_keeps_served_marks_dropped_unavailable_and_clears_empty() -> TestResult {
     let dir = TempDir::new()?;
     let initial = anthropic_config(&dir);
     let agent = Agent::new(&initial, "/work")?;
@@ -467,10 +470,14 @@ fn reload_selection_keeps_served_switches_dropped_and_clears_empty() -> TestResu
 
     assert_eq!(
         agent.reload_selection(&replacement),
-        SelectionReload::Switched
+        SelectionReload::Unavailable
     );
-    assert_eq!(agent.llm().provider, "deepseek");
-    assert_eq!(agent.llm().model, "deepseek-chat");
+    assert_eq!(agent.llm().provider, "anthropic");
+    assert_eq!(agent.llm().model, "claude-opus-4-6");
+    assert_eq!(
+        agent.unavailable_model(),
+        Some(("anthropic".to_string(), "claude-opus-4-6".to_string()))
+    );
 
     // Logged out with no BYOK left: a model that can only 401 is worse than
     // none, so the agent reports it has nothing.
@@ -483,10 +490,11 @@ fn reload_selection_keeps_served_switches_dropped_and_clears_empty() -> TestResu
     Ok(())
 }
 
-/// A cloud selection is only kept while the catalog still lists it: the server
-/// owns that list, so a retired model must not linger on a key refresh.
+/// A cloud selection is only served while the catalog still lists it: the
+/// server owns that list. A retired model stays selected but unavailable, and
+/// the catalog's landing model never takes over on its own.
 #[test]
-fn reload_selection_drops_cloud_models_the_catalog_retired() -> TestResult {
+fn reload_selection_marks_cloud_models_the_catalog_retired_unavailable() -> TestResult {
     let dir = TempDir::new()?;
     let mut config = Config::new(dir.path().to_path_buf());
     config
@@ -516,13 +524,22 @@ fn reload_selection_drops_cloud_models_the_catalog_retired() -> TestResult {
     assert_eq!(agent.reload_selection(&config), SelectionReload::Kept);
     assert_eq!(agent.llm().model, "grok-4-6");
 
-    // The catalog drops that model: now the landing spot legitimately wins.
+    // The catalog drops that model: it stays selected, marked unavailable.
     let mut retired = config.clone();
     if let Some(profile) = retired.providers.get_mut("evot-free") {
         profile.models = vec!["landing-model".into()];
     }
-    assert_eq!(agent.reload_selection(&retired), SelectionReload::Switched);
-    assert_eq!(agent.llm().model, "landing-model");
+    assert_eq!(
+        agent.reload_selection(&retired),
+        SelectionReload::Unavailable
+    );
+    assert_eq!(agent.llm().model, "grok-4-6");
+    assert!(agent.unavailable_model().is_some());
+
+    // The catalog lists it again: available, with no switch in between.
+    assert_eq!(agent.reload_selection(&config), SelectionReload::Kept);
+    assert_eq!(agent.llm().model, "grok-4-6");
+    assert!(agent.unavailable_model().is_none());
     Ok(())
 }
 
@@ -625,13 +642,17 @@ fn reload_selection_follows_model_id_moved_between_cloud_groups() -> TestResult 
     assert_eq!(agent.reload_selection(&moved), SelectionReload::Kept);
     assert_eq!(agent.llm().provider, "evot-pro-anthropic");
 
-    // Only a real retirement of the id falls back to the ranked default.
+    // A real retirement of the id marks it unavailable; the ranked default
+    // does not take over.
     let mut retired = moved.clone();
     if let Some(profile) = retired.providers.get_mut("evot-pro-anthropic") {
         profile.models.retain(|m| m != "kimi-k3");
     }
-    assert_eq!(agent.reload_selection(&retired), SelectionReload::Switched);
-    assert_eq!(agent.llm().model, "gpt-5.6-sol");
+    assert_eq!(
+        agent.reload_selection(&retired),
+        SelectionReload::Unavailable
+    );
+    assert_eq!(agent.llm().model, "kimi-k3");
     Ok(())
 }
 
@@ -653,8 +674,12 @@ fn reload_selection_does_not_follow_into_byok_without_explicit_listing() -> Test
     if let Some(profile) = retired.providers.get_mut("evot-free") {
         profile.models.clear();
     }
-    assert_eq!(agent.reload_selection(&retired), SelectionReload::Switched);
-    assert_ne!(agent.llm().model, "kimi-k3");
+    assert_eq!(
+        agent.reload_selection(&retired),
+        SelectionReload::Unavailable
+    );
+    assert_eq!(agent.llm().provider, "evot-free");
+    assert_eq!(agent.llm().model, "kimi-k3");
     Ok(())
 }
 
@@ -698,6 +723,55 @@ async fn session_thinking_level_round_trips_through_storage() -> TestResult {
         reopened.meta().await.thinking_level,
         Some("high".to_string())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn submit_refuses_a_live_model_the_config_no_longer_serves() -> TestResult {
+    let dir = TempDir::new()?;
+    let config = anthropic_config(&dir);
+    let storage = Arc::new(MemoryStorage::new());
+    let agent = Agent::new_with_provider_for_test(
+        &config,
+        "/work",
+        storage.clone(),
+        MockProvider::text("ok"),
+    )?;
+
+    let mut replacement = Config::new(dir.path().to_path_buf());
+    replacement
+        .providers
+        .insert("other".into(), ProviderProfile {
+            protocol: Protocol::Anthropic,
+            api_key: "other-key".into(),
+            base_url: "https://api.anthropic.com".into(),
+            models: vec!["other-model".into()],
+            compat_caps: Default::default(),
+            route_capabilities: Default::default(),
+            thinking_level: None,
+            context_window: None,
+            max_tokens: None,
+            supports_image: None,
+        });
+    replacement.llm.provider = "other".into();
+    assert_eq!(
+        agent.reload_selection(&replacement),
+        SelectionReload::Unavailable
+    );
+
+    let Err(error) = agent.submit(QueryRequest::text("hello")).await else {
+        return Err("submit on an unavailable model must fail".into());
+    };
+    assert!(error
+        .to_string()
+        .contains("Model 'anthropic:claude-opus-4-6' is no longer available"));
+    // Refused before a session is created for it.
+    assert!(storage.list_sessions_with_text(10).await?.is_empty());
+
+    // Picking a served model lifts the refusal.
+    agent.set_model_by_spec(&replacement, "other:other-model")?;
+    let outcome = agent.submit(QueryRequest::text("hello")).await?;
+    assert!(matches!(outcome, SubmitOutcome::Run(_)));
     Ok(())
 }
 

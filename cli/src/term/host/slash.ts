@@ -83,21 +83,32 @@ export interface SlashDeps {
 export interface SlashController {
   readonly handleSlashInput: (text: string) => Promise<void>
   leaveLogMode(): void
-  readonly runLogQuery: (forked: ForkedAgent, prompt: string, contentJson?: string) => Promise<void>
+  readonly runLogQuery: (forked: ForkedAgent, prompt: string, contentJson?: string, display?: string, photoId?: string) => Promise<void>
 }
 
 /** Slash-command dispatch and the /log side conversation. */
 export function createSlashController(st: ReplState, deps: SlashDeps): SlashController {
+  function pairedCommandContext(): ReplCommandContext {
+    const port = deps.scrollback.commandOutput?.(deps.replCommands.requestRender)
+    if (!port) return deps.replCommands
+    return {
+      ...deps.replCommands,
+      commitLines: lines => port.commitLines(lines),
+      replaceLine: (id, text, spans) => port.replaceLine(id, text, spans),
+      commitSystem: (id, text, kind = 'system') => deps.scrollback.commitSystem(id, text, kind, true),
+    }
+  }
+
   function leaveLogMode(): void {
     if (!st.logMode) {
-      deps.scrollback.commitSystem('sys-mode', '  already in normal conversation mode')
+      deps.scrollback.commitSystem('sys-mode', '  already in normal conversation mode', 'system', true)
       return
     }
     const pending = deps.queueEdit.entries()
     if (pending.length) {
       if (st.logDiscardTarget !== st.logMode) {
         st.logDiscardTarget = st.logMode
-        deps.scrollback.commitSystem('sys-log-queue-discard', `  Leaving log mode discards ${pending.length} pending prompts. Run /done again to confirm; keep chatting to stay.`)
+        deps.scrollback.commitSystem('sys-log-queue-discard', `  Leaving log mode discards ${pending.length} pending prompts. Run /done again to confirm; keep chatting to stay.`, 'system', true)
         deps.renderer.requestRender()
         return
       }
@@ -108,7 +119,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     st.composerRevision++
     deps.suggestions.cancel()
     st.logMode = null
-    deps.scrollback.commitSystem('sys-log-exit', '  log mode: off · normal conversation')
+    deps.scrollback.commitSystem('sys-log-exit', '  log mode: off · normal conversation', 'system', true)
     deps.suggest.requestProductSuggestion('mode_changed')
   }
 
@@ -144,12 +155,12 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
   async function handleSlashInput(text: string) {
     const pendingCommand = resolveCommand(text)
     if (pendingCommand.kind === 'resolved' && ['/new', '/clear', '/resume', '/fork', '/back', '/log'].includes(pendingCommand.name) && st.logMode) {
-      deps.scrollback.commitSystem('sys-log-switch', '  Leave the log fork with /done before switching targets; pending log prompts require confirmation.')
+      deps.scrollback.commitSystem('sys-log-switch', '  Leave the log fork with /done before switching targets; pending log prompts require confirmation.', 'system', true)
       deps.renderer.requestRender()
       return
     }
     if (pendingCommand.kind === 'resolved' && ['/new', '/clear'].includes(pendingCommand.name) && !st.sessionId && deps.pendingQueue.visible(st.queueStartupTarget).length) {
-      deps.scrollback.commitSystem('sys-queue-startup', '  Recover or remove the unsaved session’s pending prompts with Esc or Ctrl+G before starting a new session.')
+      deps.scrollback.commitSystem('sys-queue-startup', '  Recover or remove the unsaved session’s pending prompts with Esc or Ctrl+G before starting a new session.', 'system', true)
       deps.renderer.requestRender()
       return
     }
@@ -194,7 +205,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         configInfo: st.configInfo,
       })
     } catch (err) {
-      deps.scrollback.commitSystem('sys-command-err', renderErrorNotice(`Command failed: ${errorText(err)}`))
+      deps.scrollback.commitSystem('sys-command-err', renderErrorNotice(`Command failed: ${errorText(err)}`), 'system', true)
       deps.renderer.requestRender()
       return
     }
@@ -266,7 +277,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       if (args === 'cancel') {
         deps.scrollback.commitSystem('sys-compute-cancel', deps.computeSession.cancelFlow()
           ? '  Compute change cancelled · nothing was saved'
-          : '  No compute change in progress')
+          : '  No compute change in progress', 'system', true)
       } else if (!args || args === 'list') {
         await deps.computeSession.command(text.trim())
       } else {
@@ -277,9 +288,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     } else if (name === '/compact') {
       await deps.compaction.runManualCompaction(args)
     } else if (name === '/env') {
-      await handleEnvCommand(deps.replCommands, args)
+      await handleEnvCommand(pairedCommandContext(), args)
     } else if (name === '/privacy') {
-      await handlePrivacyCommand(deps.replCommands, args)
+      await handlePrivacyCommand(pairedCommandContext(), args)
     } else if (name === '/clip') {
       const sub = args.trim().toLowerCase()
       if (sub === 'all') {
@@ -288,11 +299,11 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         deps.scrollback.commitUserMessage(text.trim())
         deps.runCtl.runQuery('/clip all')
       } else if (sub === 'copy') {
-        await handleCopyCommand(deps.replCommands)
+        await handleCopyCommand(pairedCommandContext())
       } else if (sub) {
-        deps.scrollback.commitSystem('sys-clip-err', '  Usage: /clip [all | copy]')
+        deps.scrollback.commitSystem('sys-clip-err', '  Usage: /clip [all | copy]', 'system', true)
       } else {
-        await handleClipCommand(deps.replCommands)
+        await handleClipCommand(pairedCommandContext())
       }
     } else if (name === '/share') {
       // Imports, explicit targets and list navigation belong to the TUI only.
@@ -300,13 +311,13 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       await handleShareCommand(deps.replCommands, args, mirror ? deps.scrollback.commandOutput(deps.replCommands.requestRender) : undefined)
     } else if (name === '/skill') {
       try {
-        await handleSkillCommand(deps.replCommands, args)
+        await handleSkillCommand(pairedCommandContext(), args)
       } finally {
         deps.cloudCtl.noteOfficialSkillSync()
         deps.frames.refreshBannerData()
       }
     } else if (name === '/update') {
-      await handleUpdateCommand(deps.replCommands)
+      await handleUpdateCommand(pairedCommandContext())
     } else if (name === '/version') {
       handleVersionCommand(deps.scrollback.commandOutput(deps.replCommands.requestRender))
     } else if (name === '/login') {
@@ -371,7 +382,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     } else if (name === '/done') {
       leaveLogMode()
     } else if (name === '/_mem') {
-      deps.scrollback.commitSystem('sys-mem', `  ${deps.scrollback.memoryLine()}`)
+      deps.scrollback.commitSystem('sys-mem', `  ${deps.scrollback.memoryLine()}`, 'system', true)
     } else if (name === '/log') {
       await handleLogCommand(args)
     } else if (name === '/fork') {
@@ -418,7 +429,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       // history. This keeps renderer diagnostics off the TUI hot path.
       const unsupportedTarget = query.slice(4).trim()
       if (unsupportedTarget) {
-        deps.scrollback.commitSystem('sys-log-shot-target', '  /log shot exports the latest assistant turn; message ids are no longer supported.')
+        deps.scrollback.commitSystem('sys-log-shot-target', '  /log shot exports the latest assistant turn; message ids are no longer supported.', 'system', true)
         return
       }
       st.foregroundCommand = 'log-shot'
@@ -459,28 +470,29 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         ]
         if (result.pngPath) lines.push(`  PNG:  ${result.pngPath}`)
         else lines.push('  PNG:  (no Chrome/Chromium — HTML only. Install chromium or set EVOT_CHROME.)')
-        deps.scrollback.commitSystem('sys-log-shot', lines.join('\n'))
+        deps.scrollback.commitSystem('sys-log-shot', lines.join('\n'), 'system', true)
       } catch (err) {
-        deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Shot failed: ${errorText(err)}`))
+        deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Shot failed: ${errorText(err)}`), 'system', true)
       } finally {
         st.foregroundCommand = null
         st.isLoading = false
         deps.runCtl.stopSpinner()
         deps.renderer.requestRender()
+        if (!st.destroyed) deps.queueLifecycle.dispatchNext()
       }
     } else if (!query) {
       const logPath = deps.screenLog.filePath
       if (logPath) {
         const text = formatLogPaths(logPath, deps.rendererTrace.filePath, deps.renderDiagnostics.summary())
-        deps.scrollback.commitSystem('sys-log', text ?? `  Log: ${logPath}`)
+        deps.scrollback.commitSystem('sys-log', text ?? `  Log: ${logPath}`, 'system', true)
       }
       else if (sid) {
         const text = formatLogPaths(join(logDir, `${sid}.screen.log`))
-        deps.scrollback.commitSystem('sys-log', text ?? `  Log: ${join(logDir, `${sid}.screen.log`)}`)
+        deps.scrollback.commitSystem('sys-log', text ?? `  Log: ${join(logDir, `${sid}.screen.log`)}`, 'system', true)
       }
-      else deps.scrollback.commitSystem('sys-log', `  Log dir: ${logDir} (no active session)`)
+      else deps.scrollback.commitSystem('sys-log', `  Log dir: ${logDir} (no active session)`, 'system', true)
     } else if (!sid) {
-      deps.scrollback.commitSystem('sys-log-err', '  No active session to analyze.')
+      deps.scrollback.commitSystem('sys-log-err', '  No active session to analyze.', 'system', true)
     } else {
       // /log <query> — fork agent to analyze log
       const logPath = join(logDir, `${sid}.screen.log`)
@@ -491,20 +503,20 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         st.logMode = forked
         st.composerRevision++
         deps.suggestions.cancel()
-        deps.scrollback.commitSystem('sys-log-mode', `  log mode: on · read-only · /done or esc to return\n  analyzing: ${logPath} · not persisted`)
+        deps.scrollback.commitSystem('sys-log-mode', `  log mode: on · read-only · /done or esc to return\n  analyzing: ${logPath} · not persisted`, 'system', true)
         deps.renderer.requestRender()
         await runLogQuery(forked, query)
       } catch (err) {
-        deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Fork failed: ${errorText(err)}`))
+        deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Fork failed: ${errorText(err)}`), 'system', true)
       }
     }
     deps.renderer.requestRender()
   }
 
-  async function runLogQuery(forked: import('../../native/index.js').ForkedAgent, prompt: string, contentJson?: string) {
+  async function runLogQuery(forked: import('../../native/index.js').ForkedAgent, prompt: string, contentJson?: string, display?: string, photoId?: string) {
     if (deps.cloudCtl.queryBlockedByCloudLogin()) return
     if (st.pendingQueue.blocked) {
-      deps.scrollback.commitSystem('sys-queue-blocked', '  Queue ownership unresolved; Ctrl+G to reconcile before starting work.')
+      deps.scrollback.commitSystem('sys-queue-blocked', '  Queue ownership unresolved; Ctrl+G to reconcile before starting work.', 'system', true)
       return
     }
     st.logDiscardTarget = null
@@ -519,7 +531,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     st.streamMachine = createStreamMachineState(st.appState, st.spinnerState)
     deps.runCtl.startSpinner()
     deps.renderer.requestRender()
-    if (!st.queueDispatchId) deps.scrollback.commitUserMessage(prompt)
+    if (!st.queueDispatchId) deps.scrollback.commitUserMessage(display ?? prompt, photoId)
     let completed = false
     let terminalError = false
     let finished = false
@@ -552,6 +564,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         })
         st.streamMachine = update.state
         st.appState = update.state.appState
+        for (const content of update.committedContent) st.conversationTail?.appendAssistant(content)
         deps.suggestionContext.observe(event)
         st.spinnerState = update.state.spinnerState
         if (update.sessionRevoked) deps.cloudCtl.handleCloudSessionRevoked()
@@ -570,6 +583,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         const final = flushStreaming(st.streamMachine)
         st.streamMachine = final.state
         st.appState = final.state.appState
+        for (const content of final.committedContent) st.conversationTail?.appendAssistant(content)
         deps.scrollback.commitFlushResult(final)
       }
       deps.queueLifecycle.reconcile()
@@ -579,9 +593,10 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       if (st.streamMachine) {
         const final = flushStreaming(st.streamMachine)
         st.streamMachine = final.state
+        for (const content of final.committedContent) st.conversationTail?.appendAssistant(content)
         deps.scrollback.commitFlushResult(final)
       }
-      deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Log query failed: ${errorText(err)}`))
+      deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Log query failed: ${errorText(err)}`), 'system', true)
       deps.queueLifecycle.reconcile()
     } finally {
       if (deps.runCtl.ownsRun(generation)) {

@@ -33,7 +33,7 @@ export interface ScrollbackController {
   commitStatusLine(line: OutputLine): void
   /** Opt in to publishing the command's display output to this paired conversation. */
   commandOutput(requestRender: () => void, isActive?: () => boolean): CommandOutputPort
-  commitSystem(id: string, text: string, kind?: "user" | "assistant" | "thinking" | "tool" | "tool_result" | "verbose" | "error" | "system" | "cancelled"): void
+  commitSystem(id: string, text: string, kind?: "user" | "assistant" | "thinking" | "tool" | "tool_result" | "verbose" | "error" | "system" | "cancelled", mirror?: boolean): void
   commitLocalNotice(id: string, text: string): void
   commitSystemLines(outputLines: OutputLine[]): void
   commitUserMessage(text: string, photoId?: string): void
@@ -53,7 +53,7 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
   }
 
   function commitUserMessage(text: string, photoId?: string): void {
-    if (!st.logMode) st.conversationTail.append('user', text, photoId)
+    st.conversationTail.append('user', text, photoId)
     deps.suggestionContext.user(text, deps.liveWorkflowRuntime())
     commitLines(buildUserMessage(text))
   }
@@ -62,8 +62,9 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     deps.committer.commit(outputLines)
   }
 
-  function commitSystem(id: string, text: string, kind: OutputLine['kind'] = 'system') {
+  function commitSystem(id: string, text: string, kind: OutputLine['kind'] = 'system', mirror = false) {
     deps.committer.system(id, text, kind)
+    if (mirror) st.conversationTail.commitCommand([{ id, kind, text }])
   }
 
   // Device IDs, QR links and approval codes belong on the local terminal,
@@ -78,7 +79,7 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     st.runStartedAt = null
     if (line) {
       commitLines([line])
-      if (!st.logMode) st.conversationTail.append('footer', stripVTControlCharacters(line.text).trim())
+      st.conversationTail.append('footer', stripVTControlCharacters(line.text).trim())
     }
     // One memory line per run in the screen log: a report of a bloated
     // process then comes with the trend and what this client retained.
@@ -115,13 +116,13 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     const display = (text: string) => ({ ...line, ...commandOutputLine(line.id, [{ text, tone: 'muted' }]) })
     const local = display(line.text)
     const replaced = deps.committer.commitStatus(local)
-    if (!st.logMode) st.conversationTail.commitCommand([safe === line.text ? local : display(safe)], replaced)
+    st.conversationTail.commitCommand([safe === line.text ? local : display(safe)], replaced)
   }
 
   function commandOutput(requestRender: () => void, isActive = () => true): CommandOutputPort {
-    const session = st.sessionId, epoch = st.remoteEpoch, shared = !st.logMode
+    const session = st.sessionId, epoch = st.remoteEpoch
     const current = () => !st.destroyed && isActive()
-    const mirror = () => shared && !st.logMode && st.sessionId === session && st.remoteEpoch === epoch
+    const mirror = () => st.sessionId === session && st.remoteEpoch === epoch
     return {
       commitLines(lines, remoteLines = lines) {
         if (!current()) return
@@ -161,10 +162,8 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
 
   /** Unique id per emission: these lines are history, not collapsible status. */
   function commitBackgroundLine(slot: string, text: string, card?: ReturnType<typeof settledNoticeCard>): void {
-    if (!st.logMode) {
-      if (card) st.conversationTail.appendNoticeCard(text, card)
-      else st.conversationTail.append('notice', stripVTControlCharacters(text))
-    }
+    if (card) st.conversationTail.appendNoticeCard(text, card)
+    else st.conversationTail.append('notice', stripVTControlCharacters(text))
     commitSystem(`sys-bg-${slot}-${st.nextBackgroundLineId++}`, text)
   }
 

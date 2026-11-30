@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { phoneCommandHints, phoneCommands, phoneSubmission } from '../../../../src/term/app/remote/commands.js'
 import { commandChoices, phoneLocalCommand, phoneShortcut, sharedChoices } from '../../../../src/features/remote/phone-commands.js'
+import { remoteSessionSwitchCommand } from '../../../../src/features/remote/local-commands.js'
 import { completeSlashCommand, getGhostHint } from '../../../../src/commands/completion.js'
 import { promptInput } from '../../../../src/commands/skill/invocation.js'
 import { argumentCompletion } from '../../../../src/term/app/composer/command-arguments.js'
@@ -92,7 +93,7 @@ test('host rechecks each submission using TUI expansion; unlisted actions cannot
   for (const steer of [false, true]) for (const photos of [false, true]) {
     expect(phoneSubmission('/ha xx', skills, steer, photos)).toEqual({kind:'prompt',text:promptInput('/ha xx', skills)})
     expect(phoneSubmission('/opt/project', skills, steer, photos)).toEqual({kind:'prompt',text:'/opt/project'})
-    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/restart', '/s', '/unknown'])
+    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/env get --reveal X', '/env get X --REVEAL', '/env get X --reveal=1', '/login', '/logout', '/exit', '/quit', '/task', '/task daily check', '/compute', '/compute list', '/s', '/unknown'])
       expect(() => phoneSubmission(cmd, skills, steer, photos)).toThrow()
   }
   expect(() => phoneSubmission('/harden xx', [], false, false)).toThrow('Unknown')
@@ -119,14 +120,66 @@ test('Remote accepts text-only share commands for the current session, never imp
   }
 })
 
-test('read-only /version has local output; arguments, photos, and queued execution are refused', () => {
+test('Remote supports /log, diagnostic, session and utility slash commands while keeping TUI-only boundaries', () => {
   expect(phoneLocalCommand('/VERS', hints)).toBe('/version')
   expect(phoneSubmission('/version', skills, false, false)).toEqual({kind:'version'})
   expect(() => phoneSubmission('/version --anything', skills, false, false)).toThrow('Usage: /version')
   expect(() => phoneSubmission('/version', skills, false, true)).toThrow('text only')
   expect(() => phoneSubmission('/version', skills, true, false)).toThrow('finish')
-  for (const text of ['/login','/logout','/update','/log shot','/privacy off','/skill install payload']) {
-    expect(phoneLocalCommand(text, hints)).toBeNull()
-    expect(() => phoneSubmission(text, skills, false, false)).toThrow('not available on Remote')
+
+  const allowed: [string, string, string, boolean][] = [
+    ['/log', '/log', '/log', false],
+    ['/log shot', '/log', '/log shot', false],
+    ['/LOG why did tool fail', '/log', '/log why did tool fail', false],
+    ['/done', '/done', '/done', false],
+    ['/_mem', '/_mem', '/_mem', false],
+    ['/compa keep diff', '/compact', '/compact keep diff', false],
+    ['/clear', '/clear', '/clear', false],
+    ['/fork branch-a', '/fork', '/fork branch-a', true],
+    ['/back 2', '/back', '/back 2', true],
+    ['/loop 5m watch build', '/loop', '/loop 5m watch build', false],
+    ['/loop status', '/loop', '/loop status', false],
+    ['/loop stop', '/loop', '/loop stop', false],
+    ['/clip', '/clip', '/clip', false],
+    ['/clip all', '/clip', '/clip all', false],
+    ['/update', '/update', '/update', true],
+    ['/restart', '/restart', '/restart', false],
+    ['/restart cancel', '/restart', '/restart cancel', false],
+    ['/skill list', '/skill', '/skill list', true],
+    ['/privacy 7', '/privacy', '/privacy 7', true],
+    ['/env list', '/env', '/env list', true],
+    ['/env get API_KEY', '/env', '/env get API_KEY', true],
+    ['/compute add gpu box', '/compute', '/compute add gpu box', false],
+    ['/compute cancel', '/compute', '/compute cancel', false],
+  ]
+  for (const [input, name, canonical, foreground] of allowed) {
+    expect(phoneLocalCommand(input, hints), input).toBe(name)
+    expect(phoneSubmission(input, skills, false, false), input).toEqual({ kind: 'slash', text: canonical, foreground })
+    expect(() => phoneSubmission(input, skills, true, false), input).toThrow('finish')
+    expect(() => phoneSubmission(input, skills, false, true), input).toThrow('text only')
   }
+
+  // Argument validation for strict local commands
+  for (const [input, message] of [
+    ['/_mem extra', 'Usage: /_mem'],
+    ['/done now', 'Usage: /done'],
+    ['/clear all', 'Usage: /clear'],
+    ['/update --force', 'Usage: /update'],
+    ['/restart later', 'Usage: /restart [now | cancel]'],
+    ['/env get KEY --reveal', 'only available in the TUI'],
+    ['/compute', 'browse machines'],
+    ['/compute list', 'browse machines'],
+  ] as const) {
+    expect(() => phoneSubmission(input, skills, false, false), input).toThrow(message)
+  }
+
+  // TUI-only commands stay unavailable on Remote
+  for (const text of ['/login', '/logout', '/exit', '/quit', '/remote', '/remote approve 12345678', '/task', '/task list']) {
+    expect(phoneLocalCommand(text, hints), text).toBeNull()
+    expect(() => phoneSubmission(text, skills, false, false), text).toThrow('not available on Remote')
+  }
+
+  // Session-switching commands are identified so the phone rebinds cleanly
+  for (const name of ['/clear', '/fork', '/back']) expect(remoteSessionSwitchCommand(name)).toBe(true)
+  for (const name of ['/log', '/done', '/version', '/share', '/compact', null]) expect(remoteSessionSwitchCommand(name)).toBe(false)
 })

@@ -1,3 +1,6 @@
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use evot_engine::ThinkingLevel;
 use parking_lot::RwLock;
 
@@ -14,8 +17,11 @@ pub enum SelectionReload {
     /// The same model id is now served by a different provider (the catalog
     /// moved it between groups); the selection followed the model.
     Followed,
-    /// The live selection disappeared; the configured selection took over.
+    /// There was no live model yet; the configured selection took over.
     Switched,
+    /// The live model is no longer served. It stays selected, and runs on it
+    /// are refused until the user picks another model.
+    Unavailable,
     /// No usable model remains configured.
     Unconfigured,
 }
@@ -24,6 +30,18 @@ impl SelectionReload {
     pub fn has_model(self) -> bool {
         !matches!(self, Self::Unconfigured)
     }
+}
+
+/// Error for a run admitted on a model the latest config no longer serves.
+pub fn unavailable_model_error(provider: &str, model: &str) -> EvotError {
+    let spec = if provider.is_empty() {
+        model.to_string()
+    } else {
+        format!("{provider}:{model}")
+    };
+    EvotError::Conf(format!(
+        "Model '{spec}' is no longer available. Choose another model to continue."
+    ))
 }
 
 /// Owns the application's live model selection, independently of sessions,
@@ -35,6 +53,10 @@ impl SelectionReload {
 /// admitted run or fork does not follow subsequent live model changes.
 pub struct ModelSelection {
     llm: RwLock<LlmConfig>,
+    /// Set when the latest reload found the live model no longer served.
+    /// Written only while holding the `llm` write lock, so it always
+    /// describes the selection it sits beside.
+    unavailable: AtomicBool,
     /// The selection replaced by the latest provider/model switch. Compaction
     /// uses it to summarize history the previous model produced.
     previous: RwLock<Option<LlmConfig>>,
@@ -44,8 +66,28 @@ impl ModelSelection {
     pub fn new(llm: LlmConfig) -> Self {
         Self {
             llm: RwLock::new(llm),
+            unavailable: AtomicBool::new(false),
             previous: RwLock::new(None),
         }
+    }
+
+    /// The live `(provider, model)` when the latest reload found it no longer
+    /// served. Runs on it must be refused until another model is chosen.
+    pub fn unavailable_model(&self) -> Option<(String, String)> {
+        let current = self.llm.read();
+        self.unavailable
+            .load(Ordering::Acquire)
+            .then(|| (current.provider.clone(), current.model.clone()))
+    }
+
+    /// Whether `llm` names the live model the latest reload found unserved.
+    pub fn refuses(&self, llm: &LlmConfig) -> bool {
+        self.unavailable_model()
+            .is_some_and(|(provider, model)| provider == llm.provider && model == llm.model)
+    }
+
+    fn set_unavailable(&self, unavailable: bool) {
+        self.unavailable.store(unavailable, Ordering::Release);
     }
 
     /// The model selected before the current one, if they differ.
@@ -62,6 +104,7 @@ impl ModelSelection {
         let mut current = self.llm.write();
         self.remember_switch(&current, &llm);
         *current = llm;
+        self.set_unavailable(false);
     }
 
     fn remember_switch(&self, current: &LlmConfig, next: &LlmConfig) {
@@ -174,6 +217,7 @@ impl ModelSelection {
             Self::resolve_interactive_switch(config, &provider, model, current.thinking_level)?;
         self.remember_switch(&current, &next);
         *current = next;
+        self.set_unavailable(false);
         Ok(())
     }
 
@@ -244,29 +288,41 @@ impl ModelSelection {
     /// Keep a still-served live selection on fresh configuration, inheriting
     /// and clamping effort. The model id is what the user chose: if the
     /// catalog moved that id to another provider (free → premium), follow it
-    /// there. Otherwise land on the configured default or clear the
-    /// selection. This is distinct from an interactive model switch.
+    /// there. A selection that is no longer served stays selected and is
+    /// marked unavailable; only the user picks its replacement. With no live
+    /// model yet (first login) the configured default lands, and a config
+    /// with no usable model clears the selection. This is distinct from an
+    /// interactive model switch.
     pub fn reload_selection(&self, config: &Config) -> SelectionReload {
         let mut current = self.llm.write();
         if config.serves(&current.provider, &current.model) {
             if let Some(next) = Self::rebuild_with_effort(config, &current.provider, &current) {
                 *current = next;
+                self.set_unavailable(false);
                 return SelectionReload::Kept;
             }
         }
         if let Some(provider) = config.provider_listing_model(&current.model, &current.provider) {
             if let Some(next) = Self::rebuild_with_effort(config, &provider, &current) {
                 *current = next;
+                self.set_unavailable(false);
                 return SelectionReload::Followed;
             }
         }
+        let has_live_model = !current.provider.is_empty() && !current.model.is_empty();
         match config.active_llm() {
+            Ok(_) if has_live_model => {
+                self.set_unavailable(true);
+                SelectionReload::Unavailable
+            }
             Ok(next) => {
                 *current = next;
+                self.set_unavailable(false);
                 SelectionReload::Switched
             }
             Err(_) => {
                 *current = LlmConfig::unconfigured();
+                self.set_unavailable(false);
                 SelectionReload::Unconfigured
             }
         }
@@ -290,15 +346,31 @@ impl ModelSelection {
 
     /// Restore the saved model using current configured effort. The spec is
     /// persisted state, so it follows the model id when the catalog regrouped
-    /// it. If resolution fails, refresh the live model instead. Failure leaves
-    /// the state intact.
+    /// it. A saved model that is no longer served is still restored, marked
+    /// unavailable, so the session never silently continues on another
+    /// model. Only a config with no usable model at all falls back to
+    /// refreshing the live selection; failure leaves the state intact.
     pub fn reload_provider_for_resume(&self, config: &Config, spec: &str) -> Result<bool> {
         let mut current = self.llm.write();
         match config.resolve_persisted_model_spec(spec) {
             Ok((provider, model)) => {
                 let next = config.build_llm(&provider, Some(model))?;
                 *current = next;
+                self.set_unavailable(false);
                 Ok(true)
+            }
+            Err(_) if config.active_llm().is_ok() => {
+                let (provider, model) = spec.split_once(':').unwrap_or(("", spec));
+                let next = config
+                    .build_llm(provider, Some(model.to_string()))
+                    .unwrap_or_else(|_| LlmConfig {
+                        provider: provider.to_string(),
+                        model: model.to_string(),
+                        ..LlmConfig::unconfigured()
+                    });
+                *current = next;
+                self.set_unavailable(true);
+                Ok(false)
             }
             Err(saved_error) => {
                 let current_spec = format!("{}:{}", current.provider, current.model);
@@ -307,6 +379,7 @@ impl ModelSelection {
                     .map_err(|_| saved_error)?;
                 let next = config.build_llm(&provider, Some(model))?;
                 *current = next;
+                self.set_unavailable(false);
                 Ok(false)
             }
         }

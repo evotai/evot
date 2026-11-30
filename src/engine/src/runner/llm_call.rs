@@ -15,15 +15,12 @@ use crate::provider::StreamEvent;
 use crate::time::now_ms;
 use crate::types::*;
 
-/// Quota recovery is controlled locally so every provider follows the same
-/// predictable, cancellable probe cadence.
-const QUOTA_PROBE_INITIAL: std::time::Duration = std::time::Duration::from_secs(5);
-const QUOTA_PROBE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Probe cadence once the bounded retry budget is exhausted but the error is
-/// still retryable (sustained upstream/gateway outage). Like quota waits, the
-/// probes are cancellable and run indefinitely — an outage is a wait state,
-/// not a reason to discard the run.
+/// Probe cadence once the bounded retry budget is exhausted on a sustained
+/// transport or server outage (`Network`, `Transient`, `Overloaded`). The
+/// probes are cancellable and keep the run alive until connectivity or the
+/// server recovers. Quota and rate-limit errors (`QuotaLimited`, `RateLimited`)
+/// and `ProtocolIncomplete` never enter this path — they stop once the bounded
+/// retry budget is exhausted so clients do not hammer upstream limits.
 const OUTAGE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Network recovery must not wait behind a minute-long service-outage backoff.
@@ -107,11 +104,10 @@ pub(super) async fn stream_assistant_response(
     // Retry loop for transient provider errors
     let retry = &config.retry_policy;
     let mut attempt = 0;
-    // Set once the call enters a cancellable long-wait (quota or outage).
+    // Set once the call enters a cancellable outage long-wait.
     // Re-probes stay quiet unless the request's effort has changed.
     let mut long_wait_started = false;
     let mut announced_level = None;
-    let mut quota_probe_delay = QUOTA_PROBE_INITIAL;
     let shared_metrics = std::sync::Arc::new(std::sync::Mutex::new(LlmCallMetrics::default()));
     let result = loop {
         if yield_before_request.is_cancelled() {
@@ -424,35 +420,6 @@ pub(super) async fn stream_assistant_response(
             err => err,
         };
 
-        if let Err(error) = &result {
-            if error.is_quota_limited() && !cancel.is_cancelled() {
-                // Quota exhaustion is one idempotent wait state, not a series
-                // of bounded retries. Recovery follows a provider-independent
-                // local cadence: probe quickly, then settle at one minute.
-                // Wait for the failed attempt's forwarder to stop before the
-                // wait event is visible, otherwise late deltas can cross the
-                // retry boundary.
-                forward_handle.abort();
-                let _ = forward_handle.await;
-                let delay = quota_probe_delay;
-                tx.send(AgentEvent::QuotaWait {
-                    delay_ms: delay.as_millis() as u64,
-                    error: error.to_string(),
-                })
-                .await
-                .ok();
-                long_wait_started = true;
-                quota_probe_delay = quota_probe_delay.saturating_mul(2).min(QUOTA_PROBE_MAX);
-                let _idle_pause = idle_clock.as_ref().map(crate::context::IdleClock::pause);
-                tokio::select! {
-                    _ = cancel.cancelled() => break Err(ProviderError::Cancelled),
-                    _ = yield_before_request.cancelled() => {}
-                    _ = tokio::time::sleep(delay) => {}
-                }
-                continue;
-            }
-        }
-
         let bounded_retry_limit = match &result {
             Err(ProviderError::ProtocolIncomplete(_)) => {
                 retry.max_retries().min(PROTOCOL_INCOMPLETE_MAX_RETRIES)
@@ -515,19 +482,20 @@ pub(super) async fn stream_assistant_response(
             }
             Err(e)
                 if crate::retry::should_retry(e)
-                    && !matches!(e, ProviderError::ProtocolIncomplete(_))
+                    && !matches!(
+                        e,
+                        ProviderError::ProtocolIncomplete(_)
+                            | ProviderError::QuotaLimited { .. }
+                            | ProviderError::RateLimited { .. }
+                    )
                     && retry.max_retries() > 0
                     && !cancel.is_cancelled() =>
             {
-                // The bounded retry budget is exhausted (or a long wait is
-                // already underway) but the error is still retryable — a
-                // sustained upstream/gateway outage, not a fatal request.
-                // Failing here would discard the run's progress, so switch to
-                // the same cancellable long-wait used for quota exhaustion and
-                // probe at a calm cadence until the gateway recovers. The
-                // decision keys off the semantic classification
-                // (`should_retry`), never gateway-specific error wording, so it
-                // holds for any upstream. `RetryPolicy::disabled()` keeps its
+                // The bounded retry budget is exhausted (or an outage wait is
+                // already underway) on a sustained network or server outage.
+                // Quota and rate-limit errors are excluded above so exhausted
+                // upstream limits terminate after bounded retries instead of
+                // probing indefinitely. `RetryPolicy::disabled()` keeps its
                 // fail-fast contract and never enters this state.
                 forward_handle.abort();
                 let _ = forward_handle.await;

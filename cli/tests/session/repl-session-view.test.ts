@@ -167,4 +167,12 @@ describe('repl session view helpers', () => {
       keptModel: 'claude-opus-4-8',
     })).toBe("  model 'missing-model' unavailable · kept claude-opus-4-8 · /model to switch")
   })
+
+  test('resumeModelUnavailableNote names a saved model kept as unavailable', () => {
+    expect(resumeModelUnavailableNote({
+      provider: 'evot-pro',
+      model: 'gemini-4-neon',
+      keptModel: 'gemini-4-neon',
+    })).toBe('  ⚠ evot-pro:gemini-4-neon is no longer available · /model to choose another')
+  })
 })

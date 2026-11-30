@@ -70,16 +70,17 @@ export function createCompactionController(st: ReplState, deps: CompactionDeps):
 
     const lines = manualCompactionLines(outcome)
     deps.committer.commitDual(lines.compact, lines.expanded)
+    st.conversationTail.commitCommand(lines.compact)
   }
 
   async function runManualCompaction(customInstructions: string) {
     if (!st.sessionId) {
-      deps.scrollback.commitSystem('sys-compact', '  Nothing to compact: no active session.')
+      deps.scrollback.commitSystem('sys-compact', '  Nothing to compact: no active session.', 'system', true)
       return
     }
 
     if (st.pendingQueue.blocked) {
-      deps.scrollback.commitSystem('sys-queue-blocked', '  Queue ownership unresolved; Ctrl+G to reconcile before compacting.')
+      deps.scrollback.commitSystem('sys-queue-blocked', '  Queue ownership unresolved; Ctrl+G to reconcile before compacting.', 'system', true)
       return
     }
     // Compaction owns the foreground, but doesn't begin a conversation turn.
@@ -106,15 +107,15 @@ export function createCompactionController(st: ReplState, deps: CompactionDeps):
           if (outcome.status === 'compacted') {
             await rebuildAfterManualCompaction(outcome, ownsCompaction)
           } else if (outcome.status === 'cancelled') {
-            deps.scrollback.commitSystem('sys-compact-cancelled', '  Compaction cancelled.')
+            deps.scrollback.commitSystem('sys-compact-cancelled', '  Compaction cancelled.', 'system', true)
           } else {
-            deps.scrollback.commitSystem('sys-compact-empty', '  Nothing to compact.')
+            deps.scrollback.commitSystem('sys-compact-empty', '  Nothing to compact.', 'system', true)
           }
         },
       )
     } catch (err) {
       successful = false
-      if (ownsCompaction()) deps.scrollback.commitSystem('sys-compact-err', `Compact failed: ${errorText(err)}`, 'error')
+      if (ownsCompaction()) deps.scrollback.commitSystem('sys-compact-err', `Compact failed: ${errorText(err)}`, 'error', true)
     } finally {
       if (ownsCompaction()) {
         st.manualCompactionPhase = null

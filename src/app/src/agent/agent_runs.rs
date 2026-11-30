@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::agent::Agent;
+use super::models::unavailable_model_error;
 use super::models::ModelSelection;
 use super::request::expand_prompt_command;
 use super::request::PromptCommandContext;
@@ -174,6 +175,7 @@ impl Agent {
         // Pin the initial route for this run; only its own handoff can replace
         // it. An interactive caller may opt into live effort on that route.
         let llm = request.llm.clone().unwrap_or_else(|| self.llm());
+        self.ensure_model_available(&llm)?;
         request.llm = Some(llm.clone());
         let session = self
             .session_service()
@@ -327,18 +329,28 @@ impl Agent {
         }
     }
 
+    /// Refuse a run on the live model the latest config reload found unserved,
+    /// instead of sending it or quietly switching to another model.
+    fn ensure_model_available(&self, llm: &crate::conf::LlmConfig) -> Result<()> {
+        if self.selection.refuses(llm) {
+            return Err(unavailable_model_error(&llm.provider, &llm.model));
+        }
+        Ok(())
+    }
+
     async fn start_run(
         self: &Arc<Self>,
         request: QueryRequest,
         session: Arc<Session>,
     ) -> Result<Run> {
+        // `submit_to_session` is also public and may bypass `submit`, so keep a
+        // fallback snapshot here for channel callers that did not pin one.
+        let llm = request.llm.clone().unwrap_or_else(|| self.llm());
+        self.ensure_model_available(&llm)?;
         let session_id = session.meta().await.session_id.clone();
         let _lifecycle = self.session_lifecycle_gate(&session_id).lock().await;
         self.abort_run_and_wait_for_completion(&session_id).await?;
         let run_id = crate::types::new_id();
-        // `submit_to_session` is also public and may bypass `submit`, so keep a
-        // fallback snapshot here for channel callers that did not pin one.
-        let llm = request.llm.clone().unwrap_or_else(|| self.llm());
         session
             .set_run_model_selection(
                 llm.provider.clone(),

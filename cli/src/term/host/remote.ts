@@ -47,6 +47,7 @@ import type { ModelSelectionController } from './model-selection.js'
 import type { AskController } from './ask.js'
 import type { RunController } from './run.js'
 import type { ScrollbackController } from './scrollback.js'
+import type { SlashController } from './slash.js'
 import type { ReplState } from './state.js'
 import type { SubmitController } from './submit.js'
 import type { RemoteHandoff } from '../app/restart/checkpoint.js'
@@ -79,6 +80,7 @@ export interface RemoteDeps {
   readonly runCtl: RunController
   readonly runOwnership: RunOwnership
   readonly scrollback: ScrollbackController
+  readonly slashCtl?: Pick<SlashController, 'handleSlashInput'>
   readonly submit: SubmitController
   /** Terminal rendering plus the share lifecycle used by both surfaces. */
   readonly replCommands: CommandOutputPort & Pick<SessionShareContext, 'flushShareNotices' | 'withShareChange' | 'cloudAcknowledged' | 'cloudForgotten'>
@@ -167,7 +169,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     return interaction.interruptTarget === 'background' ? deps.backgroundTerminals.stopTarget() : null
   }
   function snapshot(backgroundView?: string): RemoteSnapshot {
-    if (st.logMode || st.destroyed) throw new RemoteConflict('Session no longer shared.')
+    if (st.destroyed) throw new RemoteConflict('Session no longer shared.')
     st.remoteWatchedAt = Date.now()
     const {input, ask, canStop} = inputState()
     const activity = deps.activity.current()
@@ -183,6 +185,8 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
           ? `Loop · wakes in ${activity.wait.label}`
           : !input
           ? 'Busy on the computer'
+          : st.logMode
+          ? 'Log mode · /done to return'
           : st.conversationTail.outcome ?? 'Ready')
     const live =
       st.streamMachine &&
@@ -272,7 +276,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
 
   function act(action: RemoteAction): void {
     st.remoteWatchedAt = Date.now()
-    if (st.logMode || st.destroyed) throw new RemoteConflict('Session no longer shared.')
+    if (st.destroyed) throw new RemoteConflict('Session no longer shared.')
     if (deps.runOwnership.owner + st.remoteEpoch !== action.generation) throw new RemoteConflict('The run changed. Refresh and try again.')
     if (action.kind === 'stop' || action.kind === 'interrupt-ask') {
       // Abort before formatting the transcript, tool cards or slash catalog.
@@ -299,6 +303,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       return
     }
     if (action.kind === 'select-model' && (s.input || s.ask)) {
+      if (st.logMode && st.isLoading) throw new RemoteConflict('Model switching is not available in a running log query.')
       const option = s.models.options.find((o) => o.spec === action.spec)
       if (
         !option ||
@@ -318,6 +323,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       return
     }
     if (action.kind === 'cycle-effort' && s.composerKeys?.cycleEffort && s.models.revision === action.revision) {
+      if (st.logMode && st.isLoading) throw new RemoteConflict('Thinking level cannot be changed in a running log query.')
       if (!deps.composer.cycleThinkingLevel()) throw new RemoteConflict('Thinking level is no longer selectable.')
       return
     }
@@ -343,6 +349,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         return
       }
       if (submission.kind === 'share') {
+        if (st.logMode) throw new RemoteConflict('Leave log mode with /done before sharing.')
         if (submission.mode === 'usage') {
           const port = deps.scrollback.commandOutput(deps.replCommands.requestRender)
           createCommandOutput(port, 'share').commit('sys-share-usage', layoutCommandNotice({ message: PHONE_SHARE_USAGE }))
@@ -353,6 +360,25 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         const scope = currentScope()
         if (!scope) throw new RemoteConflict('Cannot verify the profile for this session.')
         void shareCurrentSession(s.sessionId, submission.mode, scope)
+        return
+      }
+      if (submission.kind === 'slash') {
+        if (st.queueDispatchId || st.restarting) throw new RemoteConflict('The window is busy. Wait and try again.')
+        if (!deps.slashCtl) throw new RemoteConflict('This command is unavailable in this window.')
+        st.remoteEpoch++
+        if (submission.foreground) st.foregroundCommand = 'remote-command'
+        const running = deps.slashCtl.handleSlashInput(submission.text)
+        if (submission.foreground) {
+          void running.finally(() => {
+            if (st.foregroundCommand === 'remote-command') st.foregroundCommand = null
+            if (!st.destroyed) {
+              deps.replCommands.requestRender()
+              deps.queueLifecycle.dispatchNext()
+            }
+          })
+        } else {
+          void running
+        }
         return
       }
       deps.submit.submitConversationText(action.text, action.kind, action.images, submission.text, action.draftId)
@@ -378,7 +404,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     try { return gatewayPolicy(policyHome) === scope } catch { return false }
   }
   function currentScope(): string | null {
-    if (st.destroyed || st.logMode || deps.rendererTrace.isEnabled) return null
+    if (st.destroyed || deps.rendererTrace.isEnabled) return null
     try { return profile().scope } catch { return null }
   }
   function windowStatus(): Pick<SessionBadge, 'phase' | 'runState'> {
@@ -482,7 +508,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     }
   }
   function showListener() {
-    if (st.remoteListener) showGateway(st.remoteListener.reconnecting ? 'Gateway · 重连中' : 'Gateway')
+    if (st.remoteListener) showGateway(st.remoteListener.reconnecting ? 'Gateway · reconnecting' : 'Gateway')
   }
   function close(hide = true) {
     st.remoteAttempt++
@@ -721,7 +747,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       throw Error('This window cannot serve the enabled Remote profile.')
     if (!st.remoteListener) {
       if (Date.now() < st.remoteRetryAt) {
-        showGateway('Gateway · 重连中')
+        showGateway('Gateway · reconnecting')
         return 'reconnecting' as const
       }
       try { await enable(gatewayProfile(), false, current) }
@@ -730,7 +756,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         // Keep the Console and the host election intact during a control-plane
         // restart. Only registration needs to be retried on maintenance ticks.
         st.remoteRetryAt = Date.now() + 15_000
-        showGateway('Gateway · 重连中')
+        showGateway('Gateway · reconnecting')
         return 'reconnecting' as const
       }
     }

@@ -322,7 +322,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // The server marks the model unavailable in its catalog; fetch it now
         // instead of on the next poll so the footer and /model show it while
         // this call waits. Recovery is picked up by the regular poll.
-        if ((event.kind === 'quota_waiting' || event.kind === 'outage_waiting') && deps.cloudCtl.activeProviderIsCloud()) {
+        if ((event.kind === 'quota_waiting' || event.kind === 'outage_waiting' || event.kind === 'error') && deps.cloudCtl.activeProviderIsCloud()) {
           void deps.cloudCtl.syncCloudNow(true)
         }
         if (update.sessionRevoked) deps.cloudCtl.handleCloudSessionRevoked()
@@ -476,7 +476,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     const flushed = finishStreaming(st.streamMachine, interrupted)
     st.streamMachine = flushed.state
     st.appState = flushed.state.appState
-    if (!st.logMode) for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
+    for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
     deps.scrollback.commitFlushResult(flushed)
   }
 
@@ -509,10 +509,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // Unconsumed work stays paused and individually recoverable with Esc.
     // The transcript has no record of a user-side interrupt, so this line is
     // captured as a client notice and survives into a shared session.
-    if (!st.logMode) {
-      st.conversationTail.outcome = 'Stopped'
-      st.conversationTail.append('notice', text)
-    }
+    st.conversationTail.outcome = 'Stopped'
+    st.conversationTail.append('notice', text)
     deps.committer.commitNotice([{ id, kind: 'cancelled', text }])
     deps.scrollback.commitRunFooter()
     deps.backgroundTerminals.parkUntilBackground()

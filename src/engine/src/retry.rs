@@ -13,13 +13,14 @@ use crate::provider::ProviderError;
 /// Controls *how many* times and *how long* to wait between retries.
 /// Use [`RetryPolicy::disabled()`] to fail immediately on any error.
 ///
-/// When retries are enabled, exhausting the bounded budget on a still
-/// retryable transport/service error does not fail the agent loop: it switches
-/// to the cancellable long-wait path (see `OutageWait`) and keeps probing until
-/// recovery. Protocol-incomplete responses are the exception: they use a small
-/// bounded budget and then fail clearly because identical replays commonly
-/// reproduce malformed model output. Only [`disabled()`] (`max_retries == 0`)
-/// keeps the strict fail-fast contract for every error.
+/// When retries are enabled, exhausting the bounded budget on a sustained
+/// transport/server error switches to the cancellable long-wait path (see
+/// `OutageWait`) and keeps probing until recovery. Quota limits, rate limits,
+/// and protocol-incomplete responses are exceptions: they stay strictly
+/// bounded and terminate with an error once their retry budget is exhausted so
+/// clients do not hammer upstream limits or endlessly replay malformed output.
+/// [`disabled()`] (`max_retries == 0`) keeps the strict fail-fast contract for
+/// every error.
 ///
 /// Internal backoff parameters (2 s initial, 2× multiplier, 30 s cap,
 /// ±20 % jitter) are intentionally not exposed — callers express intent
@@ -76,14 +77,15 @@ impl RetryPolicy {
 /// Classification happens at the provider layer (HTTP status and structured
 /// error types — see [`ProviderError::classify`] and
 /// `provider::error::classify_stream_error`), which yields semantic variants.
-/// Retryable: rate limits (429), network/transient errors, overloaded (529).
+/// Retryable: rate limits (429), periodic quota limits (bounded only, never
+/// entering `OutageWait`), network/transient errors, overloaded (529).
 /// Not retryable: auth (401/403), context overflow, cancellation,
-/// client errors (4xx), quota exhaustion, proxy configuration errors.
+/// client errors (4xx), fatal billing/quota exhaustion, proxy configuration errors.
 ///
 /// Bare [`ProviderError::Api`] errors from paths without status/type context
 /// fall back to keyword matching as a last resort.
 pub fn should_retry(error: &ProviderError) -> bool {
-    if error.is_transient() {
+    if error.is_transient() || error.is_quota_limited() {
         return true;
     }
     match error {

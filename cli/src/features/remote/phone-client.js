@@ -19,6 +19,7 @@ import { navigation } from './phone-navigation.js';
 import { imageTray, pastePhotos } from './phone-images.js';
 import { CONFIRM_MS, delivered, photoExpired, refused, requestTimeout, uploadRequest } from './phone-send.js';
 import { commandMenu, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
+import { remoteSessionSwitchCommand } from './local-commands.js';
 import { draftCarry, reloadForRecovery } from './phone-update.js';
 
 import { sessionRecovery, temporaryDisconnect, pairingFeedback, retryStatus, stageStatus, useLiveStream } from './phone-recovery.js';
@@ -47,6 +48,7 @@ const pickStart = new WeakMap();
 // always the user's pick from the list, never the window that happened to show the code.
 const nav = navigation(null, !!returnTicket, history, sessionStorage);
 let terminal = nav.target?.terminal ?? null, newRequest = null, pairing = false, leaving = false, connected = false;
+let expectSessionSwitch = null;
 let linkStatus = null;
 const starting = turnStartFeedback(paintRunStatus);
 const stopping = runInterrupt({
@@ -69,6 +71,7 @@ const keepDraft = () => drafts.keep(terminal, $('draft').value);
 // Only dismissal is phone-local. Candidates and feedback always come from the selected TUI.
 let dismissed = '';
 function selectTarget(id, session) {
+  expectSessionSwitch = null;
   recovery.reset();
   stopping.clear(); starting.clear();
   nav.select(id, session);
@@ -277,8 +280,17 @@ function paintRunStatus() {
   line.toggleAttribute('data-active', !!linkStatus || !!pending || !!view?.active);
 }
 function render(s) {
-  if (nav.target?.session && nav.target.session !== s.sessionId)
-    throw Object.assign(Error('This window changed sessions. Choose the session again.'), {status:409});
+  if (expectSessionSwitch && (expectSessionSwitch.terminal !== terminal || Date.now() > expectSessionSwitch.until)) {
+    expectSessionSwitch = null;
+  }
+  if (nav.target?.session && nav.target.session !== s.sessionId) {
+    if (expectSessionSwitch && expectSessionSwitch.terminal === terminal && expectSessionSwitch.from === nav.target.session) {
+      expectSessionSwitch = null;
+      nav.select(terminal, s.sessionId ?? null); reminder.select(nav.target);
+    } else {
+      throw Object.assign(Error('This window changed sessions. Choose the session again.'), {status:409});
+    }
+  }
   // Bind a newly opened window to its conversation as soon as the host assigns
   // an ID. A reload or copied URL must never silently follow a different chat.
   if (terminal && !nav.target?.session && s.sessionId) {
@@ -776,8 +788,13 @@ function submitMessage(kind, suggested) {
     // A local command yields notices, not a user-message bubble. Retain the
     // draft on rejection, or if the user starts typing again while admission is pending.
     void action({kind, text: text.trim()}, () => {
-      if (terminal === target && view?.sessionId === session && $('draft').value === text) {
-        $('draft').value = ''; resize();
+      if (terminal === target && view?.sessionId === session) {
+        if (remoteSessionSwitchCommand(command) && session) {
+          expectSessionSwitch = { terminal: target, from: session, until: Date.now() + 15000 };
+        }
+        if ($('draft').value === text) {
+          $('draft').value = ''; resize();
+        }
       }
     }, undefined, true);
     return;

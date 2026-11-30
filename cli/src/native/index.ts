@@ -33,9 +33,9 @@ import type { SessionMeta, SessionWithText, TranscriptItem, VariableInfo, Backgr
 export type { SessionMeta, SessionWithText, TranscriptItem, VariableInfo, BackgroundProcess, ManualCompactionOutcome, CompactionPhase } from './contracts/results.js'
 
 /** Where `reloadSelectionOutcome` left the live model. */
-export type SelectionReloadOutcome = 'kept' | 'followed' | 'switched' | 'unconfigured'
+export type SelectionReloadOutcome = 'kept' | 'followed' | 'switched' | 'unavailable' | 'unconfigured'
 
-const SELECTION_RELOAD_OUTCOMES: ReadonlySet<string> = new Set(['kept', 'followed', 'switched', 'unconfigured'])
+const SELECTION_RELOAD_OUTCOMES: ReadonlySet<string> = new Set(['kept', 'followed', 'switched', 'unavailable', 'unconfigured'])
 
 function isSelectionReloadOutcome(value: string): value is SelectionReloadOutcome {
   return SELECTION_RELOAD_OUTCOMES.has(value)
@@ -383,7 +383,9 @@ export class Agent {
   /**
    * Same reload, reporting where the selection landed: `kept`, `followed`
    * (the model id moved to another provider and was followed), `switched`
-   * (a different model took over) or `unconfigured`.
+   * (there was no live model and the configured one landed), `unavailable`
+   * (the live model is no longer served; it stays selected and runs on it
+   * are refused) or `unconfigured`.
    */
   reloadSelectionOutcome(): SelectionReloadOutcome {
     const raw = this.raw.reloadSelectionOutcome()
@@ -392,8 +394,8 @@ export class Agent {
 
   /**
    * Reload provider/model from disk, including its configured thinking level.
-   * Returns false when the saved selection is unavailable and the current live
-   * selection was refreshed instead.
+   * Returns false when the saved model is no longer served: it is still
+   * selected, marked unavailable, and runs on it are refused.
    */
   reloadProvider(provider: string): boolean {
     return this.raw.reloadProvider(provider)

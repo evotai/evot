@@ -238,16 +238,16 @@ async fn retry_reads_and_reports_the_latest_thinking_level() {
     assert_eq!(announced, sent);
 }
 
-#[tokio::test]
-async fn test_quota_limit_waits_without_using_bounded_retry_budget() {
+#[tokio::test(start_paused = true)]
+async fn test_quota_limit_uses_bounded_retries_and_terminates_without_waiting() {
     let provider: std::sync::Arc<FailThenSucceedProvider> =
         std::sync::Arc::new(FailThenSucceedProvider {
             fail_count: std::sync::atomic::AtomicUsize::new(0),
-            max_failures: 2,
+            max_failures: usize::MAX,
             error: ProviderError::QuotaLimited {
                 message: "Quota exceeded".into(),
             },
-            inner: MockProvider::text("Success after quota reset"),
+            inner: MockProvider::text("never reached"),
         });
 
     let config = AgentLoopConfig {
@@ -268,7 +268,7 @@ async fn test_quota_limit_waits_without_using_bounded_retry_budget() {
         execution_limits: None,
         cache_config: CacheConfig::default(),
         tool_execution: ToolExecutionStrategy::default(),
-        retry_policy: evotengine::RetryPolicy::disabled(),
+        retry_policy: evotengine::RetryPolicy::new(2),
         before_turn: None,
         after_turn: None,
         spill: None,
@@ -281,78 +281,62 @@ async fn test_quota_limit_waits_without_using_bounded_retry_budget() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    // Abort while the first quota wait is sleeping; this verifies cancellation
-    // remains responsive without waiting for the production retry interval.
-    let cancel = CancellationToken::new();
-    let cancel_after_wait = cancel.clone();
-    let events_after_wait = std::sync::Arc::new(tokio::sync::Notify::new());
-    let notify = events_after_wait.clone();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let watcher = tokio::spawn(async move {
-        let mut events = Vec::new();
-        while let Some(event) = rx.recv().await {
-            let quota_wait = matches!(event, AgentEvent::QuotaWait { .. });
-            events.push(event);
-            if quota_wait {
-                notify.notify_one();
-                break;
-            }
-        }
-        events
-    });
-    let cancellation = tokio::spawn(async move {
-        events_after_wait.notified().await;
-        cancel_after_wait.cancel();
-    });
-
+    let (tx, rx) = mpsc::unbounded_channel();
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
         &mut context,
         &config,
         tx,
-        cancel,
+        CancellationToken::new(),
     )
     .await;
-    let _ = cancellation.await;
-    let events = watcher.await.unwrap_or_default();
 
-    assert_eq!(messages.len(), 2);
+    // 1 initial attempt + 2 bounded retries = 3 calls, then terminate cleanly.
     assert_eq!(
         provider
             .fail_count
             .load(std::sync::atomic::Ordering::SeqCst),
-        1
+        3
     );
-    let quota_waits: Vec<(u64, &str)> = events
+    assert!(matches!(
+        messages.last(),
+        Some(AgentMessage::Llm(Message::Assistant {
+            stop_reason: StopReason::Error,
+            error_message: Some(error),
+            ..
+        })) if error == "Quota limited: Quota exceeded"
+    ));
+    let events = collect_events(rx);
+    let retries: Vec<(usize, usize)> = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::QuotaWait { delay_ms, error } => Some((*delay_ms, error.as_str())),
+            AgentEvent::LlmCallRetry {
+                attempt,
+                max_retries,
+                ..
+            } => Some((*attempt, *max_retries)),
             _ => None,
         })
         .collect();
-    assert_eq!(quota_waits, vec![(5_000, "Quota limited: Quota exceeded")]);
+    assert_eq!(retries, vec![(1, 2), (2, 2)]);
     assert!(!events
         .iter()
-        .any(|event| matches!(event, AgentEvent::LlmCallRetry { .. })));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, AgentEvent::LlmCallStart { .. }))
-            .count(),
-        1
-    );
+        .any(|event| matches!(event, AgentEvent::QuotaWait { .. })));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, AgentEvent::OutageWait { .. })));
 }
 
-#[tokio::test(start_paused = true)]
-async fn test_quota_probes_use_local_backoff_and_recover() {
+#[tokio::test]
+async fn test_quota_limit_respects_disabled_retry_policy() {
     let provider: std::sync::Arc<FailThenSucceedProvider> =
         std::sync::Arc::new(FailThenSucceedProvider {
             fail_count: std::sync::atomic::AtomicUsize::new(0),
-            max_failures: 6,
+            max_failures: 2,
             error: ProviderError::QuotaLimited {
-                message: "HTTP 429: rate_limit_error: usage limit reached".into(),
+                message: "Quota exceeded".into(),
             },
-            inner: MockProvider::text("Success after quota probe"),
+            inner: MockProvider::text("never reached"),
         });
 
     let config = AgentLoopConfig {
@@ -395,34 +379,188 @@ async fn test_quota_probes_use_local_backoff_and_recover() {
         CancellationToken::new(),
     )
     .await;
-    assert_eq!(messages.len(), 2);
+
     assert_eq!(
         provider
             .fail_count
             .load(std::sync::atomic::Ordering::SeqCst),
-        7
+        1
+    );
+    assert!(matches!(
+        messages.last(),
+        Some(AgentMessage::Llm(Message::Assistant {
+            stop_reason: StopReason::Error,
+            ..
+        }))
+    ));
+    let events = collect_events(rx);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::LlmCallRetry { .. }
+            | AgentEvent::QuotaWait { .. }
+            | AgentEvent::OutageWait { .. }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_quota_limit_recovers_within_bounded_retry_budget() {
+    let provider: std::sync::Arc<FailThenSucceedProvider> =
+        std::sync::Arc::new(FailThenSucceedProvider {
+            fail_count: std::sync::atomic::AtomicUsize::new(0),
+            max_failures: 2,
+            error: ProviderError::QuotaLimited {
+                message: "HTTP 429: rate_limit_error: usage limit reached".into(),
+            },
+            inner: MockProvider::text("Success after quota retry"),
+        });
+
+    let config = AgentLoopConfig {
+        provider: provider.clone(),
+        model: "mock".into(),
+        api_key: "test".into(),
+        thinking_level: ThinkingLevel::Off,
+        max_tokens: None,
+        model_config: None,
+        convert_to_llm: None,
+        transform_context: None,
+        get_steering_messages: None,
+        get_follow_up_messages: None,
+        context_config: None,
+        compaction_context: None,
+        compaction_fallback_context: None,
+        initial_compaction_state: None,
+        execution_limits: None,
+        cache_config: CacheConfig::default(),
+        tool_execution: ToolExecutionStrategy::default(),
+        retry_policy: evotengine::RetryPolicy::new(3),
+        before_turn: None,
+        after_turn: None,
+        spill: None,
+    };
+    let mut context = AgentContext {
+        system_prompt: "test".into(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        cwd: std::path::PathBuf::new(),
+        path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let messages = agent_loop(
+        vec![AgentMessage::Llm(Message::user("hi"))],
+        &mut context,
+        &config,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(messages.len(), 2);
+    assert!(matches!(
+        messages.last(),
+        Some(AgentMessage::Llm(Message::Assistant {
+            stop_reason: StopReason::Stop,
+            ..
+        }))
+    ));
+    assert_eq!(
+        provider
+            .fail_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        3
     );
     let events = collect_events(rx);
-    let quota_waits: Vec<u64> = events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::QuotaWait { delay_ms, .. } => Some(*delay_ms),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(quota_waits, vec![
-        5_000, 10_000, 20_000, 40_000, 60_000, 60_000
-    ]);
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, AgentEvent::LlmCallStart { .. }))
+            .filter(|event| matches!(event, AgentEvent::LlmCallRetry { .. }))
             .count(),
-        1
+        2
+    );
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::QuotaWait { .. } | AgentEvent::OutageWait { .. }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_rate_limit_exhausts_bounded_retries_and_terminates_without_outage_wait() {
+    let provider: std::sync::Arc<FailThenSucceedProvider> =
+        std::sync::Arc::new(FailThenSucceedProvider {
+            fail_count: std::sync::atomic::AtomicUsize::new(0),
+            max_failures: usize::MAX,
+            error: ProviderError::RateLimited {
+                message: "Rate limited".into(),
+            },
+            inner: MockProvider::text("never reached"),
+        });
+
+    let config = AgentLoopConfig {
+        provider: provider.clone(),
+        model: "mock".into(),
+        api_key: "test".into(),
+        thinking_level: ThinkingLevel::Off,
+        max_tokens: None,
+        model_config: None,
+        convert_to_llm: None,
+        transform_context: None,
+        get_steering_messages: None,
+        get_follow_up_messages: None,
+        context_config: None,
+        compaction_context: None,
+        compaction_fallback_context: None,
+        initial_compaction_state: None,
+        execution_limits: None,
+        cache_config: CacheConfig::default(),
+        tool_execution: ToolExecutionStrategy::default(),
+        retry_policy: evotengine::RetryPolicy::new(2),
+        before_turn: None,
+        after_turn: None,
+        spill: None,
+    };
+    let mut context = AgentContext {
+        system_prompt: "test".into(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        cwd: std::path::PathBuf::new(),
+        path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let messages = agent_loop(
+        vec![AgentMessage::Llm(Message::user("hi"))],
+        &mut context,
+        &config,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(
+        provider
+            .fail_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert!(matches!(
+        messages.last(),
+        Some(AgentMessage::Llm(Message::Assistant {
+            stop_reason: StopReason::Error,
+            error_message: Some(error),
+            ..
+        })) if error == "Rate limited"
+    ));
+    let events = collect_events(rx);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::LlmCallRetry { .. }))
+            .count(),
+        2
     );
     assert!(!events
         .iter()
-        .any(|event| matches!(event, AgentEvent::LlmCallRetry { .. })));
+        .any(|event| matches!(event, AgentEvent::OutageWait { .. })));
 }
 
 #[tokio::test(start_paused = true)]

@@ -96,7 +96,14 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       ...(modelText ? [{ type: 'text', text: modelText }] : []),
       ...images.map(image => ({ type: 'image', mimeType: image.mimeType, source: { type: 'base64', data: image.data } })),
     ]) : undefined
-    if (mode === 'send') { startTurn(display, modelText || label, contentJson, images.length ? phoneDraftId : undefined); return }
+    if (mode === 'send') {
+      if (st.logMode) {
+        void deps.slashCtl.runLogQuery(st.logMode, contentJson ? '' : (modelText || label), contentJson, display, images.length ? phoneDraftId : undefined)
+        return
+      }
+      startTurn(display, modelText || label, contentJson, images.length ? phoneDraftId : undefined)
+      return
+    }
     // Esc on the TUI can pull back a phone prompt too. Keep real attachment refs in the
     // recoverable draft (not the display caption), without touching the terminal editor.
     const literals = new Set(parsePasteRefs(text).map(ref => ref.id))

@@ -62,7 +62,7 @@ export interface ReplState {
   loginInFlight: boolean
   // Local foreground commands reuse the animated status row without pretending
   // they are abortable agent streams or showing stale LLM usage.
-  foregroundCommand: 'log-shot' | 'share' | null
+  foregroundCommand: 'log-shot' | 'share' | 'remote-command' | null
   streamRef: QueryStream | null
   pendingModelHandoff: { spec: string; effort: string | undefined; submitted: boolean } | null
   runStartedAt: number | null
@@ -106,6 +106,8 @@ export interface ReplState {
   commandWindowContentWidth: number | null
   selectorPreviewViewport: PreviewViewport | undefined
   deferredCloudModelNotice: string | null
+  /** Live model last announced as no longer available; one notice per model. */
+  announcedUnavailableModel: string | null
   deferredCloudCampaignId: string | null
   deferredSkillNotice: string | null
   enrichedResumeMetadataGeneration: number | null
@@ -158,7 +160,7 @@ export interface ReplState {
   remoteOpening: boolean
   remoteRetryAt: number
   remoteListener: SharedEnvironment | null
-  gatewayLabel: 'Gateway' | 'Gateway · 重连中' | null
+  gatewayLabel: 'Gateway' | 'Gateway · reconnecting' | null
   /** Scope of the phone that opened this window; kept so a restart reopens it the same way. */
   remotePhoneScope: string | null
   /** A safe /restart is waiting for its moment; `restartPoll` re-checks it. */
@@ -252,6 +254,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     commandWindowContentWidth: null,
     selectorPreviewViewport: undefined,
     deferredCloudModelNotice: null,
+    announcedUnavailableModel: null,
     deferredCloudCampaignId: null,
     deferredSkillNotice: null,
     enrichedResumeMetadataGeneration: null,

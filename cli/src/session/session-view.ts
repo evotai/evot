@@ -44,15 +44,22 @@ export function resumeElidedLine(hidden: number, limit: number = RESUME_DISPLAY_
 }
 
 /**
- * Notice when a session's saved provider/model cannot be restored (e.g. the
- * channel was removed from config). Resume still loads the transcript and keeps
- * the live model so the user can switch with /model.
+ * Notice when a session's saved provider/model is no longer served. Resume
+ * still loads the transcript. Normally the saved model stays selected but
+ * unavailable; only when no usable model is configured does the live model
+ * stay instead. Either way the user switches with /model.
  */
 export function resumeModelUnavailableNote(opts: {
   provider?: string
   model?: string
   keptModel: string
 }): string {
+  // The saved model itself stayed selected, marked unavailable: sending is
+  // refused until the user picks another model.
+  if (opts.model && opts.keptModel === opts.model) {
+    const spec = opts.provider ? `${opts.provider}:${opts.model}` : opts.model
+    return `  ⚠ ${spec} is no longer available · /model to choose another`
+  }
   if (opts.provider) {
     return `  provider '${opts.provider}' unavailable · kept ${opts.keptModel} · /model to switch`
   }

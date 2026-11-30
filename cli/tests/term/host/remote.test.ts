@@ -159,6 +159,60 @@ test('Remote version uses the same output row as the TUI without a prompt or a d
   expect(submissions).toEqual([])
 })
 
+test('Remote dispatches /log and similar slash commands, mirrors notices, locks foreground commands, and keeps log mode shared', async () => {
+  const slashCalls: string[] = []
+  let deferred: ReturnType<typeof Promise.withResolvers<void>> | null = null
+  const {st,remote,calls,submissions,scrollback} = harness(undefined, undefined, {
+    slashCtl: {
+      handleSlashInput: async (text: string) => {
+        slashCalls.push(text)
+        if (text === '/log') {
+          scrollback.commitSystem('sys-log', '  Log: /tmp/current.screen.log', 'system', true)
+        } else if (text === '/update') {
+          deferred = Promise.withResolvers<void>()
+          await deferred.promise
+          scrollback.commitSystem('sys-update', '  evot is up to date.', 'system', true)
+        }
+      },
+    },
+  })
+  st.sessionId = 'current'
+  const send = (text: string) => remote.act({ kind: 'send', text, generation: remote.snapshot().generation })
+
+  // Non-foreground command runs immediately and mirrors its output notice.
+  const beforeGen = remote.snapshot().generation
+  send('/log')
+  await Bun.sleep(0)
+  expect(slashCalls).toEqual(['/log'])
+  expect(remote.snapshot().generation).not.toBe(beforeGen)
+  expect(remote.snapshot().messages.at(-1)?.text).toContain('/tmp/current.screen.log')
+  expect(submissions).toEqual([])
+
+  // Foreground command locks input until completion and then dispatches queued work.
+  send('/update')
+  expect(st.foregroundCommand).toBe('remote-command')
+  expect(remote.snapshot()).toMatchObject({ input: null, status: 'Busy on the computer' })
+  expect(() => remote.act({ kind: 'send', text: '/_mem', generation: remote.snapshot().generation })).toThrow('no longer available')
+  deferred!.resolve()
+  await Bun.sleep(0)
+  expect(st.foregroundCommand).toBeNull()
+  expect(remote.snapshot().input).toBe('send')
+  expect(remote.snapshot().messages.at(-1)?.text).toContain('evot is up to date.')
+  expect(calls).toContain('dispatch')
+
+  // Log mode remains shared on Remote, shows log-mode status, blocks /share and mid-run model switches.
+  st.logMode = {} as NonNullable<typeof st.logMode>
+  expect(remote.snapshot()).toMatchObject({ input: 'send', status: 'Log mode · /done to return' })
+  expect(() => send('/share private')).toThrow('Leave log mode with /done before sharing.')
+  st.isLoading = true
+  st.streamMachine = createStreamMachineState(st.appState, st.spinnerState)
+  const snap = remote.snapshot()
+  expect(() => remote.act({ kind: 'select-model', spec: 'local:another', revision: snap.models.revision, generation: snap.generation }))
+    .toThrow('Model switching is not available in a running log query.')
+  expect(() => remote.act({ kind: 'cycle-effort', revision: snap.models.revision, generation: snap.generation }))
+    .toThrow('Thinking level cannot be changed in a running log query.')
+})
+
 test('Remote share omits raw diagnostics and keeps the privacy card layout', async () => {
   const {st,remote,share,compactLines} = harness()
   st.sessionId = 'current'
@@ -790,7 +844,7 @@ test('an opted-in older idle window fills a vacancy and retains Console ownershi
     launch.mockRejectedValueOnce(new ConnectRetryable('Connect is restarting'))
     await services.tick(); expect(st.serviceHost?.controller.owner).toBe(true)
     expect(st.remoteListener).toBeNull(); expect(stop).not.toHaveBeenCalled()
-    expect(st.gatewayLabel).toBe('Gateway · 重连中')
+    expect(st.gatewayLabel).toBe('Gateway · reconnecting')
     clock.mockReturnValue(now+6000); await services.tick(); expect(launch).toHaveBeenCalledTimes(1)
     clock.mockReturnValue(now+16000); await services.tick(); expect(st.remoteListener?.active()).toBe(true)
     expect(launch).toHaveBeenCalledTimes(2); expect(stop).not.toHaveBeenCalled()

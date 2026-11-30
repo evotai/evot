@@ -82,21 +82,29 @@ impl Agent {
     /// The live (provider, model) is authoritative whenever the new config still
     /// serves it: re-minting a scoped key must not move a running session onto
     /// the catalog's landing model. Its thinking level rides along, clamped to
-    /// what the model supports. Otherwise the config's own active selection
-    /// takes over — a first login lands on the catalog default, and logout falls
-    /// back to whatever BYOK remains, or to no model at all.
+    /// what the model supports. A live model the config no longer serves stays
+    /// selected and is marked unavailable, so runs on it are refused until the
+    /// user picks another. Only with no live model (first login) does the
+    /// config's own active selection take over; a config with no usable model
+    /// leaves no model at all.
     ///
-    /// Total by construction: every config maps to one of the three landings, so
-    /// callers never have to invent a recovery of their own.
+    /// Total by construction: every config maps to one landing, so callers
+    /// never have to invent a recovery of their own.
     pub fn reload_selection(&self, config: &Config) -> SelectionReload {
         self.refresh_model_catalog(config);
         self.selection.reload_selection(config)
     }
 
-    /// Restore a resumed session's saved provider/model. Falls back to
-    /// re-resolving the live selection when the saved one is gone (e.g. a
-    /// provider dropped from config), so its thinking level still refreshes.
-    /// Returns whether the saved selection was restored.
+    /// The live `(provider, model)` when the latest reload found it no longer
+    /// served; runs on it are refused until another model is chosen.
+    pub fn unavailable_model(&self) -> Option<(String, String)> {
+        self.selection.unavailable_model()
+    }
+
+    /// Restore a resumed session's saved provider/model. A saved model that is
+    /// no longer served is restored marked unavailable rather than replaced.
+    /// Only a config with no usable model falls back to re-resolving the live
+    /// selection. Returns whether the saved selection was restored as served.
     pub fn reload_provider_for_resume(&self, config: &Config, spec: &str) -> Result<bool> {
         self.refresh_model_catalog(config);
         self.selection.reload_provider_for_resume(config, spec)

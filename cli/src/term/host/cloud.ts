@@ -128,7 +128,7 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
   /**
    * Re-resolve the model after an auth change and report whether one remains.
    * The backend keeps a still-served selection, so this only announces a model
-   * the reload actually moved.
+   * the reload actually moved, or a live model that is no longer served.
    */
   function reloadAfterAuthChange(): boolean {
     deps.taskIdentity.refresh()
@@ -137,7 +137,10 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     const outcome = deps.agent.reloadSelectionOutcome()
     deps.refreshConfigInfo()
     reloadCloudContent()
-    if (outcome === 'unconfigured') return false
+    if (outcome === 'unconfigured') {
+      st.announcedUnavailableModel = null
+      return false
+    }
 
     st.appState = { ...st.appState, model: deps.agent.model }
     // Only a different model is worth a line. `kept` and `followed` both
@@ -146,6 +149,21 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     // A run in flight keeps repainting its pinned model into `appState`, so
     // diffing display state here would re-announce the same landing on every
     // external catalog write.
+    if (outcome === 'unavailable') {
+      // The live model stays selected; runs on it are refused until the user
+      // picks another, so nothing moves without their say. Repeated reloads
+      // of the same catalog must not repeat the notice.
+      if (st.announcedUnavailableModel !== previousModel) {
+        st.announcedUnavailableModel = previousModel
+        deps.scrollback.commitStatusLine({
+          id: 'sys-model',
+          kind: 'system',
+          text: chalk.yellow(`  ⚠ ${previousModel} is no longer available · /model to choose another`),
+        })
+      }
+      return true
+    }
+    st.announcedUnavailableModel = null
     if (outcome !== 'switched') return true
     const next = st.configInfo?.availableModels.find(model => model.spec === currentModelSpec(st.configInfo, deps.agent.model))
     const provider = next?.provider ?? st.configInfo?.provider ?? ''

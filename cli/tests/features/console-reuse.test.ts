@@ -86,7 +86,7 @@ test('terminal port appears only for the owner, including same-address ownership
     state = owned
     title.refresh()
     expect(writes.at(-1)).toBe('\x1b]0;? evot - evot · :8082\x07')
-    for (gateway of ['Gateway', 'Gateway · 重连中']) {
+    for (gateway of ['Gateway', 'Gateway · reconnecting']) {
       title.refresh()
       expect(writes.at(-1)).toBe(`\x1b]0;? evot - evot · ${gateway}\x07`)
     }

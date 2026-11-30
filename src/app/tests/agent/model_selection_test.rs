@@ -103,9 +103,55 @@ fn model_selection_switch_reload_and_resume_have_distinct_effort_policies() -> T
 
     assert!(selection.reload_provider_for_resume(&config, "anthropic:claude-opus-4-6")?);
     assert_eq!(selection.snapshot().thinking_level, ThinkingLevel::Max);
-    selection.set_thinking_level(ThinkingLevel::Low);
-    assert!(!selection.reload_provider_for_resume(&config, "missing:model")?);
-    assert_eq!(selection.snapshot().thinking_level, ThinkingLevel::Max);
+    assert_eq!(selection.unavailable_model(), None);
+    Ok(())
+}
+
+#[test]
+fn model_selection_unserved_model_stays_selected_until_the_user_picks() -> TestResult {
+    let config = config();
+    let selection = ModelSelection::new(config.active_llm()?);
+
+    // Reload: the provider disappears but another usable model remains.
+    let mut replacement = Config::new(PathBuf::new());
+    let mut profile = config
+        .providers
+        .get("anthropic")
+        .cloned()
+        .ok_or("missing fixture provider")?;
+    profile.models = vec!["other-model".into()];
+    replacement.providers.insert("other".into(), profile);
+    replacement.llm.provider = "other".into();
+    assert_eq!(
+        selection.reload_selection(&replacement),
+        SelectionReload::Unavailable
+    );
+    let kept = selection.snapshot();
+    assert_eq!(kept.provider, "anthropic");
+    assert_eq!(kept.model, "claude-opus-4-6");
+    assert!(selection.refuses(&kept));
+    // Only the unserved model is refused, not a run pinned elsewhere.
+    assert!(!selection.refuses(&replacement.active_llm()?));
+    // Repeated reloads of the same config keep it unavailable.
+    assert_eq!(
+        selection.reload_selection(&replacement),
+        SelectionReload::Unavailable
+    );
+
+    // An explicit pick clears the mark.
+    selection.select_by_spec(&replacement, "other:other-model")?;
+    assert_eq!(selection.unavailable_model(), None);
+
+    // Resume of a session whose saved model is gone restores it unavailable.
+    assert!(!selection.reload_provider_for_resume(&replacement, "anthropic:claude-opus-4-6")?);
+    assert_eq!(
+        selection.unavailable_model(),
+        Some(("anthropic".to_string(), "claude-opus-4-6".to_string()))
+    );
+    // A later reload that serves it again clears the mark without a switch.
+    assert_eq!(selection.reload_selection(&config), SelectionReload::Kept);
+    assert_eq!(selection.unavailable_model(), None);
+    assert_eq!(selection.snapshot().model, "claude-opus-4-6");
     Ok(())
 }
 

@@ -31,6 +31,7 @@ use super::projection::TurnProjection;
 use super::prompt::prepare_input;
 use super::prompt::prompt_input;
 use super::AcpOptions;
+use crate::agent::models::unavailable_model_error;
 use crate::agent::models::ModelSelection;
 use crate::agent::Agent;
 use crate::agent::QueryRequest;
@@ -312,11 +313,17 @@ impl Server {
         let config = self.config.read();
         let selection = Arc::new(ModelSelection::new(self.agent.llm()));
         if !meta.provider.is_empty() && !meta.model.is_empty() {
-            // A saved model that is no longer configured falls back to the
-            // current selection rather than failing the resume.
+            // A saved model that is no longer served stays selected, marked
+            // unavailable, instead of silently continuing on another model.
             let spec = format!("{}:{}", meta.provider, meta.model);
             if let Err(error) = selection.select_by_spec(&config, &spec) {
-                tracing::info!("acp: resume keeps current model: {error}");
+                match selection.reload_provider_for_resume(&config, &spec) {
+                    Ok(true) => tracing::info!("acp: resume follows saved model: {error}"),
+                    Ok(false) => {
+                        tracing::info!("acp: resume keeps saved model unavailable: {error}")
+                    }
+                    Err(error) => tracing::info!("acp: resume keeps current model: {error}"),
+                }
             }
         }
         let options = Self::config_options(&config, &selection);
@@ -460,6 +467,11 @@ impl Server {
             return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled));
         }
         let llm = selection.snapshot();
+        if selection.refuses(&llm) {
+            return Err(acp::Error::invalid_request().data(Value::from(
+                unavailable_model_error(&llm.provider, &llm.model).to_string(),
+            )));
+        }
         let mut query = QueryRequest::with_input(input)
             .session_id(Some(session_id.clone()))
             .mode(self.options.mode)
