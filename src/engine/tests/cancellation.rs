@@ -67,7 +67,7 @@ async fn interrupt_drops_uncooperative_bounded_provider() -> Result<(), Box<dyn 
         prompt_cache_key: None,
     };
     let cancel = CancellationToken::new();
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = mpsc::channel(64);
     let run_cancel = cancel.clone();
     let run = async move {
         agent_loop(

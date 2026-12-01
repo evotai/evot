@@ -299,7 +299,7 @@ describe('loop plan', () => {
   test('the extension advertises loop_plan and claims both spellings', () => {
     const { c } = controller()
     const ext = createLoopExtension(c)
-    expect(JSON.parse(ext.specsJson).map((spec: { name: string }) => spec.name)).toEqual(['ask_user', 'loop_plan', 'schedule_wakeup'])
+    expect(ext.specs.map(spec => spec.name)).toEqual(['ask_user', 'loop_plan', 'schedule_wakeup'])
     expect(ext.handles('loop_plan')).toBe(true)
     expect(ext.handles('LoopPlan')).toBe(true)
   })
@@ -458,12 +458,12 @@ describe('early wake from a running background shell', () => {
 
 describe('composeExtensions', () => {
   const a: HostToolExtension = {
-    specsJson: JSON.stringify([{ name: 'ask_user' }, { name: 'a' }]),
+    specs: [{ name: 'ask_user' }, { name: 'a' }],
     handles: n => n === 'a',
     dispatch: async c => ({ tool_call_id: c.tool_call_id, content: [{ type: 'text', text: 'A' }], is_error: false }),
   }
   const b: HostToolExtension = {
-    specsJson: JSON.stringify([{ name: 'ask_user' }, { name: 'b' }]),
+    specs: [{ name: 'ask_user' }, { name: 'b' }],
     handles: n => n === 'b',
     dispatch: async c => ({ tool_call_id: c.tool_call_id, content: [{ type: 'text', text: 'B' }], is_error: false }),
   }
@@ -475,7 +475,7 @@ describe('composeExtensions', () => {
 
   test('merges specs without duplicates and routes dispatch', async () => {
     const merged = composeExtensions(a, b)!
-    expect((JSON.parse(merged.specsJson) as Array<{ name: string }>).map(s => s.name)).toEqual(['ask_user', 'a', 'b'])
+    expect(merged.specs.map(s => s.name)).toEqual(['ask_user', 'a', 'b'])
     expect(merged.handles('a')).toBe(true)
     expect(merged.handles('b')).toBe(true)
     expect(merged.handles('c')).toBe(false)

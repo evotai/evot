@@ -13,7 +13,7 @@ fn runtime_maps_events_without_an_unbounded_forwarding_queue() {
     assert!(!source.contains("runtime_rx"));
     assert!(!source.contains("unbounded_channel"));
     assert!(source.contains("event_channel(control.clone())"));
-    assert!(source.contains("engine.submit_bounded("));
+    assert!(source.contains("engine.submit("));
     assert!(!source.contains("fn build_agent"));
     assert!(!source.contains("AnthropicProvider"));
     let construction = include_str!("../../src/agent/run/engine.rs");

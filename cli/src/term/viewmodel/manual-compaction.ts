@@ -7,7 +7,7 @@ type Compacted = Extract<ManualCompactionOutcome, { status: 'compacted' }>
 /** Pure presentation of a manual compaction; independent of terminal/history
  * ownership, session loading, timers and native task lifecycle. */
 export function manualCompactionLines(outcome: Compacted): { compact: OutputLine[]; expanded: OutputLine[] } {
-  const details = formatCompactionCompleted({
+  const { text: details } = formatCompactionCompleted({
     reason: 'manual', context_window: outcome.context_window,
     result: {
       type: 'compacted', before_message_count: outcome.messages_before,

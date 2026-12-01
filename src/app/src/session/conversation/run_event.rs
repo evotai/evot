@@ -35,8 +35,10 @@ pub struct ReviewedCallPayload {
     pub relevance: f64,
 }
 
+/// Adjacently tagged so a [`RunEvent`] flattens it to sibling `kind` and
+/// `payload` keys, the published wire shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum RunEventPayload {
     RunStarted {},
     TurnStarted {},
@@ -310,15 +312,16 @@ impl RunEventPayload {
 }
 
 // ---------------------------------------------------------------------------
-// RunEvent — custom serde to maintain { kind, payload: {...}, ... } shape
+// RunEvent — wire shape { event_id, run_id, session_id, turn, kind, payload, created_at }
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunEvent {
     pub event_id: String,
     pub run_id: String,
     pub session_id: String,
     pub turn: u32,
+    #[serde(flatten)]
     pub payload: RunEventPayload,
     pub created_at: String,
 }
@@ -337,108 +340,6 @@ impl RunEvent {
 
     pub fn kind_str(&self) -> &'static str {
         self.payload.kind_str()
-    }
-}
-
-// Custom Serialize: output { event_id, run_id, session_id, turn, kind, payload, created_at }
-impl Serialize for RunEvent {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-
-        // Serialize payload to Value, then strip the "kind" tag from it
-        let payload_value =
-            serde_json::to_value(&self.payload).map_err(serde::ser::Error::custom)?;
-        let payload_obj = match &payload_value {
-            serde_json::Value::Object(map) => {
-                let mut stripped = serde_json::Map::new();
-                for (k, v) in map {
-                    if k != "kind" {
-                        stripped.insert(k.clone(), v.clone());
-                    }
-                }
-                serde_json::Value::Object(stripped)
-            }
-            other => other.clone(),
-        };
-
-        let mut map = serializer.serialize_map(Some(7))?;
-        map.serialize_entry("event_id", &self.event_id)?;
-        map.serialize_entry("run_id", &self.run_id)?;
-        map.serialize_entry("session_id", &self.session_id)?;
-        map.serialize_entry("turn", &self.turn)?;
-        map.serialize_entry("kind", self.kind_str())?;
-        map.serialize_entry("payload", &payload_obj)?;
-        map.serialize_entry("created_at", &self.created_at)?;
-        map.end()
-    }
-}
-
-// Custom Deserialize: read kind, then use it to deserialize payload
-impl<'de> Deserialize<'de> for RunEvent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| serde::de::Error::custom("expected object"))?;
-
-        let event_id = obj
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| serde::de::Error::missing_field("event_id"))?
-            .to_string();
-        let run_id = obj
-            .get("run_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| serde::de::Error::missing_field("run_id"))?
-            .to_string();
-        let session_id = obj
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| serde::de::Error::missing_field("session_id"))?
-            .to_string();
-        let turn_u64 = obj
-            .get("turn")
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| serde::de::Error::missing_field("turn"))?;
-        let turn = u32::try_from(turn_u64).map_err(|_| {
-            serde::de::Error::custom(format!("turn value {turn_u64} exceeds u32 range"))
-        })?;
-        let created_at = obj
-            .get("created_at")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| serde::de::Error::missing_field("created_at"))?
-            .to_string();
-
-        // Reconstruct payload by injecting kind back into the payload object
-        let kind_str = obj
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| serde::de::Error::missing_field("kind"))?;
-        let payload_value = obj
-            .get("payload")
-            .ok_or_else(|| serde::de::Error::missing_field("payload"))?
-            .clone();
-        let tagged = match payload_value {
-            serde_json::Value::Object(mut map) => {
-                map.insert(
-                    "kind".to_string(),
-                    serde_json::Value::String(kind_str.to_string()),
-                );
-                serde_json::Value::Object(map)
-            }
-            other => other,
-        };
-        let payload: RunEventPayload =
-            serde_json::from_value(tagged).map_err(serde::de::Error::custom)?;
-
-        Ok(RunEvent {
-            event_id,
-            run_id,
-            session_id,
-            turn,
-            payload,
-            created_at,
-        })
     }
 }
 

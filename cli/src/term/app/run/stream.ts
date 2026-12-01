@@ -2,7 +2,7 @@ import { classifyProviderFailure, providerFailurePresentation, type ProviderFail
 import { parsePrivacyStop, type PrivacyDetail } from '../../../render/privacy-notice.js'
 import { formatLongWaitError } from '../../../render/verbose.js'
 import { readSavedPrivacyCard } from '../../../native/contracts/privacy.js'
-import { buildError, buildPrivacyCard, buildSavedPrivacyCard, buildSystem, buildVerboseEvent, buildEventCard, isVisibleEvent, withoutRedundantErrorTail, type OutputLine } from '../../../render/output.js'
+import { buildError, buildPrivacyCard, buildSavedPrivacyCard, buildSystem, buildVerboseEvent, buildEventCard, errorTailOf, isVisibleEvent, withoutRedundantErrorTail, type OutputLine } from '../../../render/output.js'
 import { formatDuration, humanBytes } from '../../../ui/format.js'
 import { compactionToolName, recordStreamDelta, resetStreamStats, setLongWait, setRetryWait, setSpinnerPhase, type SpinnerState } from '../../widgets/spinner.js'
 import { assistantToolCalls } from './assistant-content.js'
@@ -12,7 +12,7 @@ import { assistantMessageToOutputLines } from '../../../render/assistant.js'
 import { applyEvent } from './reducer.js'
 import type { AppState } from './state.js'
 import { isKnownRunEvent, type KnownRunEvent, type RunEvent } from '../../../native/contracts/query-event.js'
-import type { ModelSwitchOutcome, UIAssistantBlock } from '../../../render/message-types.js'
+import type { EventText, ModelSwitchOutcome, UIAssistantBlock } from '../../../render/message-types.js'
 
 export interface StreamMachineState {
   appState: AppState
@@ -73,15 +73,11 @@ export interface StreamUpdate {
   sessionRevoked: boolean
 }
 
-function parseSpillProgress(text: string): Record<string, unknown> | undefined {
-  const prefix = '__evot_spill_event__ '
-  if (!text.startsWith(prefix)) return undefined
-  try {
-    const parsed = JSON.parse(text.slice(prefix.length))
-    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : undefined
-  } catch {
-    return undefined
-  }
+/** A spill announcement rides on a progress event as `details.spill`. */
+function spillProgress(details: unknown): Record<string, unknown> | undefined {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined
+  const spill = (details as Record<string, unknown>).spill
+  return spill && typeof spill === 'object' && !Array.isArray(spill) ? spill as Record<string, unknown> : undefined
 }
 
 function buildSpillEventLines(event: Record<string, unknown>, toolName?: string): OutputLine[] {
@@ -231,19 +227,16 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   // LLM / COMPACT / SPILL stats are always produced. Selected provider events
   // and compactions that changed context become cards; remaining observability
   // detail belongs in screen.log.
-  const routeVerbose = (text: string, target: { commit: OutputLine[]; write: OutputLine[] }) => {
-    if (isVisibleEvent(text)) {
-      target.commit.push(...buildEventCard(text, ctx.privacyDetail))
-      // Customer copy is intentionally shorter; retain raw provider diagnostics
-      // in the log-only stream instead of losing them during presentation.
-      target.write.push(...buildVerboseEvent(text))
-      // Remember the error message (the `    error     <msg>` tail) so a
-      // following `error` event with the same text isn't rendered twice.
-      const m = text.match(/\n\s*error\s+(.+)$/s)
-      if (text.includes('✗') && m) capturedLlmError = m[1]!.trim()
-    } else {
-      target.write.push(...buildVerboseEvent(text))
-    }
+  const routeVerbose = (event: EventText, target: { commit: OutputLine[]; write: OutputLine[] }) => {
+    // Customer copy is intentionally shorter; retain raw provider diagnostics
+    // in the log-only stream instead of losing them during presentation.
+    target.write.push(...buildVerboseEvent(event.text))
+    if (!event.card || !isVisibleEvent(event)) return
+    target.commit.push(...buildEventCard(event.card, ctx.privacyDetail))
+    // Remember a failed call's message so a following `error` event with the
+    // same text isn't rendered twice.
+    const error = errorTailOf(event)
+    if (event.card.kind === 'llm' && event.card.mark === '✗' && error) capturedLlmError = error
   }
 
   if (event.kind === 'llm_call_started' || event.kind === 'llm_call_retry' || event.kind === 'api_retry' || event.kind === 'context_compaction_started') {
@@ -322,7 +315,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       // the `↻` card carry the same provider sentence. Keep what only the
       // retry line knows.
       routeVerbose(
-        isRetryEvent ? withoutRedundantErrorTail(evt.text, capturedLlmError) : evt.text,
+        isRetryEvent ? withoutRedundantErrorTail(evt, capturedLlmError) : evt,
         { commit: target.commit, write: writeLines },
       )
     }
@@ -377,7 +370,8 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     commitLines.push(...flushed.lines)
     if (known.kind === 'quota_waiting' && !quotaWaitAlreadyShown) {
       const model = state.appState.lastCallModel?.model ?? state.appState.model
-      const lines = buildEventCard(formatLongWaitError(model, quotaError, waitDelayMs))
+      const notice = formatLongWaitError(model, quotaError, waitDelayMs)
+      const lines = notice.card ? buildEventCard(notice.card) : []
       commitLines.push(...lines)
       noticeLines.push(...buildSystem(lines.map(line => line.text).join('\n')))
     }
@@ -501,7 +495,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       // terminal `error` event can still report the failure as a plain line.
       if (kind === 'connection' || revokedEvent || failedInsideStorm || switchRejection) writeLines.push(...buildVerboseEvent(evt.text))
       // A visible failure is held until the next event says whether it is retried.
-      else routeVerbose(evt.text, { commit: mayRetry ? hold().commit : commitLines, write: writeLines })
+      else routeVerbose(evt, { commit: mayRetry ? hold().commit : commitLines, write: writeLines })
     }
   }
 
@@ -515,7 +509,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     mergeFlushExpanded(flushed)
     const newEvents = state.appState.verboseEvents.slice(prev.appState.verboseEvents.length)
     for (const evt of newEvents) {
-      routeVerbose(evt.text, { commit: commitLines, write: writeLines })
+      routeVerbose(evt, { commit: commitLines, write: writeLines })
     }
   }
 
@@ -531,7 +525,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   }
 
   if (known?.kind === 'tool_progress') {
-    const spill = parseSpillProgress(known.payload.text)
+    const spill = spillProgress(known.payload.details)
     if (spill) {
       const lines = buildSpillEventLines(spill, known.payload.tool_name)
       commitLines.push(...lines)

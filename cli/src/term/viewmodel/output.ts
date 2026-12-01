@@ -222,7 +222,7 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
           blocks.push(block(wrapToolLines(ol.text, wrapColumns).map(part => line(ansi(part)))))
           break
         }
-        blocks.push(buildToolBlock(ol.text, wrapColumns, ol.commandMaxRows))
+        blocks.push(buildToolBlock(ol, wrapColumns))
         break
 
       case 'tool_result': {
@@ -368,18 +368,17 @@ function paintToolCard(
   if (card.last) blocks[blocks.length - 1]!.lines.push(panelRow([], columns, bg, rail))
 }
 
-function buildToolBlock(text: string, columns?: number, maxRows?: number): ViewBlock {
+function buildToolBlock(ol: OutputLine, columns?: number): ViewBlock {
+  const text = ol.text
+  const row = ol.cardRow
   // Tool call line: `<glyph> <name>  <arg>` (no status mark — status lives on
   // the subordinate line below). Paint glyph cyan, name bold, arg dim. When the
   // line exceeds the terminal width, wrap the arg with aligned continuations.
   // Compact shell headings have a row budget; expanded headings show it all.
-  const cardMatch = text.match(/^([⌘◫⌕⊕✎·✦◇◷⊘✂⚖⇄]) (.+)$/u)
-  if (cardMatch) {
-    const glyph = cardMatch[1]!
-    const rest = cardMatch[2]!.trimEnd()
-    const sep = rest.indexOf('  ')
-    const name = sep < 0 ? rest : rest.slice(0, sep)
-    const arg = sep < 0 ? '' : rest.slice(sep + 2)
+  if (row?.role === 'headline') {
+    const { glyph, name } = row
+    const arg = row.arg.trimEnd()
+    const maxRows = ol.commandMaxRows
     if (!arg) {
       return block([line(colored(glyph, 'cyan', { bold: true }), bold(` ${name}`))], 1)
     }
@@ -404,11 +403,10 @@ function buildToolBlock(text: string, columns?: number, maxRows?: number): ViewB
   }
 
   // Stable lifecycle row under a tool headline. Queued/running are cyan,
-  // success is green, failure red, and retry yellow; metadata stays dim.
-  const statusMatch = text.match(/^ {2}([○✓✗↻●])(.*)$/u)
-  if (statusMatch) {
-    const mark = statusMatch[1]!
-    const tail = statusMatch[2] ?? ''
+  // success is green, failure red, and retry yellow; metadata stays dim. A
+  // `⚠` notice row stays wholly dim, like any detail row.
+  if (row?.role === 'status' && row.mark !== '⚠') {
+    const { mark, tail } = row
     const color = mark === '✗'
       ? 'red'
       : mark === '↻'

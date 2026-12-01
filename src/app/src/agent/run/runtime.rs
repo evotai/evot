@@ -358,14 +358,14 @@ async fn drive_segment(
         engine = engine.with_request_yield(handoffs.signal());
     }
     let (engine_handle, mut engine_rx) = if resume {
-        engine.resume_bounded(control.segment_cancellation()).await
+        engine.resume(control.segment_cancellation()).await
     } else {
         let user_msg = evot_engine::AgentMessage::Llm(evot_engine::Message::User {
             provenance,
             content: input,
             timestamp: evot_engine::now_ms(),
         });
-        engine.submit_bounded(vec![user_msg]).await
+        engine.submit(vec![user_msg]).await
     };
     control.install_engine(engine_handle);
     // Map one engine event at a time in the consumer. No forwarding task or

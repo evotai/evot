@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { handleSlashCommand, type CommandContext } from '../../../src/term/app/composer/slash-commands.js'
+import { handleSlashCommand, type CommandContext, type SlashAction } from '../../../src/term/app/composer/slash-commands.js'
 import { createInitialState } from '../../../src/term/app/run/state.js'
+
+function notice(action: SlashAction): Extract<SlashAction, { kind: 'notice' }> {
+  if (action.kind !== 'notice') throw new Error(`expected notice, got ${action.kind}`)
+  return action
+}
 
 describe('term commands', () => {
   const mkCtx = (): CommandContext => ({
@@ -21,16 +26,15 @@ describe('term commands', () => {
   })
 
   test('/help opens overlay', () => {
-    const result = handleSlashCommand('/help', mkCtx())
-    expect(result.overlay?.kind).toBe('help')
+    expect(handleSlashCommand('/help', mkCtx())).toEqual({ kind: 'overlay', overlay: { kind: 'help' } })
   })
 
   test('/plan is rejected without changing conversation state', () => {
     const ctx = mkCtx()
     const result = handleSlashCommand('/plan', ctx)
-    expect(result.appState).toBe(ctx.appState)
-    expect(result.systemLines[0]?.text).toContain('Unknown command: /plan')
-    expect(result.overlay).toBeUndefined()
+    expect(result.kind).toBe('notice')
+    expect(notice(result).appState).toBeUndefined()
+    expect(notice(result).lines[0]?.text).toContain('Unknown command: /plan')
   })
 
   test('/model updates model and reports its resolved provider', () => {
@@ -38,8 +42,8 @@ describe('term commands', () => {
     ctx.agent.configInfo = () => ({ provider: 'p2' })
     const result = handleSlashCommand('/model p2:shared', ctx)
     expect(ctx.agent.model).toBe('p2:shared')
-    expect(result.appState.model).toBe('p2:shared')
-    expect(result.systemLines[0]?.text).toContain('p2:shared@p2')
+    expect(notice(result).appState?.model).toBe('p2:shared')
+    expect(notice(result).lines[0]?.text).toContain('p2:shared@p2')
   })
 
   test('/model uses strict provider switching for a configured model', () => {
@@ -59,78 +63,59 @@ describe('term commands', () => {
     ctx.appState = createInitialState('shared', '/tmp')
     const result = handleSlashCommand('/model n', ctx)
     expect(ctx.agent.model).toBe('p2:shared')
-    expect(result.appState.model).toBe('shared')
-    expect(result.systemLines[0]?.text).toContain('shared@p2')
+    expect(notice(result).appState?.model).toBe('shared')
+    expect(notice(result).lines[0]?.text).toContain('shared@p2')
   })
 
   test('/model without arg returns empty result for selector', () => {
-    const result = handleSlashCommand('/model', mkCtx())
-    expect(result.systemLines.length).toBe(0)
+    expect(handleSlashCommand('/model', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('/new starts an unbound session that persists on first prompt', () => {
-    const result = handleSlashCommand('/new', mkCtx())
-    expect(result.newSession).toBe(true)
-    expect(result.clearContext).toBeUndefined()
+    expect(handleSlashCommand('/new', mkCtx())).toEqual({ kind: 'new_session' })
   })
 
   test('/clear only clears local context', () => {
-    const result = handleSlashCommand('/clear', mkCtx())
-    expect(result.clearContext).toBe(true)
-    expect(result.newSession).toBeUndefined()
+    expect(handleSlashCommand('/clear', mkCtx())).toEqual({ kind: 'clear_context' })
   })
 
   test('/exit exits the REPL', () => {
-    const result = handleSlashCommand('/exit', mkCtx())
-    expect(result.exit).toBe(true)
-    expect(result.restart).toBeUndefined()
+    expect(handleSlashCommand('/exit', mkCtx())).toEqual({ kind: 'exit' })
   })
 
   test('/restart is safe by default; now and cancel are explicit, anything else shows usage', () => {
-    expect(handleSlashCommand('/restart', mkCtx()).restart).toBe('safe')
-    expect(handleSlashCommand('/restart now', mkCtx()).restart).toBe('now')
-    expect(handleSlashCommand('/restart cancel', mkCtx()).restart).toBe('cancel')
-    const wrong = handleSlashCommand('/restart later', mkCtx())
-    expect(wrong.restart).toBeUndefined()
-    expect(wrong.systemLines[0]?.text).toContain('Usage: /restart [now | cancel]')
-    expect(handleSlashCommand('/restart', mkCtx()).exit).toBeUndefined()
+    expect(handleSlashCommand('/restart', mkCtx())).toEqual({ kind: 'restart', mode: 'safe' })
+    expect(handleSlashCommand('/restart now', mkCtx())).toEqual({ kind: 'restart', mode: 'now' })
+    expect(handleSlashCommand('/restart cancel', mkCtx())).toEqual({ kind: 'restart', mode: 'cancel' })
+    expect(notice(handleSlashCommand('/restart later', mkCtx())).lines[0]?.text).toContain('Usage: /restart [now | cancel]')
   })
 
   test('/compact defers to the async app command path', () => {
-    const result = handleSlashCommand('/compact preserve decisions', mkCtx())
-    expect(result.systemLines.length).toBe(0)
+    expect(handleSlashCommand('/compact preserve decisions', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('/resume defers to async handler', () => {
-    const result = handleSlashCommand('/resume abc', mkCtx())
-    // /resume is now handled asynchronously in handleSlashInput
-    expect(result.systemLines.length).toBe(0)
-    expect(result.overlay).toBeUndefined()
+    // /resume is handled asynchronously in handleSlashInput
+    expect(handleSlashCommand('/resume abc', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('/resume with no arg returns empty result for selector', () => {
-    const ctx = mkCtx()
-    const result = handleSlashCommand('/resume', ctx)
-    expect(result.systemLines.length).toBe(0)
+    expect(handleSlashCommand('/resume', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('/login defers to the async app command path', () => {
-    const result = handleSlashCommand('/login', mkCtx())
-    expect(result.systemLines.length).toBe(0)
+    expect(handleSlashCommand('/login', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('/logout defers to the async app command path', () => {
-    const result = handleSlashCommand('/logout', mkCtx())
-    expect(result.systemLines.length).toBe(0)
+    expect(handleSlashCommand('/logout', mkCtx())).toEqual({ kind: 'deferred' })
   })
 
   test('removed /history command returns unknown-command message', () => {
-    const result = handleSlashCommand('/history', mkCtx())
-    expect(result.systemLines[0]?.text).toContain('Unknown command: /history')
+    expect(notice(handleSlashCommand('/history', mkCtx())).lines[0]?.text).toContain('Unknown command: /history')
   })
 
   test('unknown command returns system message', () => {
-    const result = handleSlashCommand('/wat', mkCtx())
-    expect(result.systemLines[0]?.text).toContain('Unknown command')
+    expect(notice(handleSlashCommand('/wat', mkCtx())).lines[0]?.text).toContain('Unknown command')
   })
 })

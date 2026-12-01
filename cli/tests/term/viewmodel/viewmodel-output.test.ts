@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll } from 'bun:test'
 import { buildOutputBlocks, THINKING_FOLD_ROWS } from '../../../src/term/viewmodel/output.js'
 import { blocksToLines, styledLineToAnsi, paintBackground, line, colored, dim } from '../../../src/term/viewmodel/types.js'
-import { buildUserMessage, buildAssistantLines, buildToolCard, buildEventCard, buildPrivacyCard, buildPrivacyCommandCard, buildPrivacyNoticeCard, type OutputLine } from '../../../src/render/output.js'
+import { buildUserMessage, buildAssistantLines, buildToolCard, buildPrivacyCard, buildPrivacyCommandCard, buildPrivacyNoticeCard, cardHeadline, cardStatus, type OutputLine } from '../../../src/render/output.js'
 import { getTheme } from '../../../src/ui/theme/index.js'
 import { assistantMessageToOutputLines } from '../../../src/render/assistant.js'
 import { colorizeUnifiedDiffRows } from '../../../src/render/diff.js'
@@ -353,7 +353,7 @@ describe('buildOutputBlocks', () => {
   test('tool card has marginTop=1', () => {
     const result = renderPlain([
       { id: 'a1', kind: 'assistant', text: 'text' },
-      { id: 't1', kind: 'tool', text: '⌘ bash  ls -la' },
+      cardHeadline('t1', '⌘', 'bash', 'ls -la'),
     ])
     const lines = result.split('\n')
     const toolIdx = lines.findIndex(l => l.includes('bash'))
@@ -400,7 +400,7 @@ describe('buildOutputBlocks', () => {
 
   test('long tool command wraps instead of truncating', () => {
     const cmd = 'cd /Users/bohu/github/evotai/evot && rg -n "first_line|before_turn|after_turn" src/ --glob "*.rs" | head -20'
-    const result = renderPlainWithColumns([{ id: 't1', kind: 'tool', text: `⌘ bash  ${cmd}` }], 72)
+    const result = renderPlainWithColumns([cardHeadline('t1', '⌘', 'bash', cmd)], 72)
     // No ellipsis truncation — the full command survives across wrapped lines.
     expect(result).not.toContain('…')
     expect(result.replace(/\n\s*/g, '')).toContain('head -20')
@@ -425,7 +425,7 @@ describe('buildOutputBlocks', () => {
 
   test('tool detail lines have no margin', () => {
     const result = renderPlain([
-      { id: 't1', kind: 'tool', text: '⌘ bash  ls -la' },
+      cardHeadline('t1', '⌘', 'bash', 'ls -la'),
       { id: 't2', kind: 'tool_result', text: '  output' },
     ])
     const lines = result.split('\n')
@@ -455,26 +455,26 @@ describe('buildOutputBlocks', () => {
   })
 
   test('tool card glyph uses unified color', () => {
-    const result = render([{ id: 't1', kind: 'tool', text: '⌘ bash  ls -la' }])
+    const result = render([cardHeadline('t1', '⌘', 'bash', 'ls -la')])
     expect(result).toContain('\x1b[36m')
     expect(result).not.toContain('\x1b[32m')
   })
 
   test('tool queued and running marks use cyan', () => {
     const result = render([
-      { id: 'queued', kind: 'tool', text: '  ○ · preparing arguments' },
-      { id: 'running', kind: 'tool', text: '  ● · running' },
+      cardStatus('queued', '○', ' · preparing arguments'),
+      cardStatus('running', '●', ' · running'),
     ])
     expect(result.match(/\x1b\[36m/g)).toHaveLength(2)
   })
 
   test('tool status line ok mark uses green', () => {
-    const result = render([{ id: 't1', kind: 'tool', text: '  ✓ · 1.2s' }])
+    const result = render([cardStatus('t1', '✓', ' · 1.2s')])
     expect(result).toContain('\x1b[32m')
   })
 
   test('tool status line fail mark uses the themed error ink, not ANSI red', () => {
-    const result = render([{ id: 't1', kind: 'tool', text: '  ✗ · exit 1' }])
+    const result = render([cardStatus('t1', '✗', ' · exit 1')])
     expect(result).toContain(chalk.hex(getTheme().errorHex)('  ✗'))
     expect(result).not.toContain('\x1b[31m')
     // The metadata after the mark stays muted; the mark alone carries failure.
@@ -482,7 +482,7 @@ describe('buildOutputBlocks', () => {
   })
 
   test('tool status line retry mark uses yellow', () => {
-    const result = render([{ id: 't1', kind: 'tool', text: '  ↻ · retrying' }])
+    const result = render([cardStatus('t1', '↻', ' · retrying')])
     expect(result).toContain('\x1b[33m')
   })
 
@@ -897,7 +897,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
   })
 
   test('bare tool lines without card membership keep the unfilled layout', () => {
-    const ansi = renderWithColumns([{ id: 't1', kind: 'tool', text: '⌘ bash  ls -la' }], 40)
+    const ansi = renderWithColumns([cardHeadline('t1', '⌘', 'bash', 'ls -la')], 40)
     expect(ansi).not.toContain('\x1b[48;2;')
     expect(stripAnsi(ansi)).toContain('⌘ bash  ls -la')
   })
@@ -947,7 +947,7 @@ describe('OSC 133 semantic zone markers', () => {
 
   test('non-message kinds (tool, system) get no zone markers', () => {
     const raw = render([
-      { id: 't1', kind: 'tool', text: '⌘ bash  ls' },
+      cardHeadline('t1', '⌘', 'bash', 'ls'),
       { id: 's1', kind: 'system', text: 'note' },
     ])
     expect(raw).not.toContain(OSC133_ZONE_START)

@@ -452,6 +452,66 @@ fn run_event_round_trip_error() {
 }
 
 #[test]
+fn run_event_wire_bytes_are_stable() -> Result<(), Box<dyn std::error::Error>> {
+    let mut event = RunEvent::new("r".into(), "s".into(), 2, RunEventPayload::Error {
+        message: "boom".into(),
+    });
+    event.event_id = "e".into();
+    event.created_at = "t".into();
+    assert_eq!(
+        serde_json::to_string(&event)?,
+        r#"{"event_id":"e","run_id":"r","session_id":"s","turn":2,"kind":"error","payload":{"message":"boom"},"created_at":"t"}"#
+    );
+    // Unit-like payloads keep an empty object, never `null` or a missing key.
+    event.payload = RunEventPayload::RunStarted {};
+    assert_eq!(
+        serde_json::to_string(&event)?,
+        r#"{"event_id":"e","run_id":"r","session_id":"s","turn":2,"kind":"run_started","payload":{},"created_at":"t"}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn run_event_rejects_unknown_kind_and_wide_turn() {
+    let unknown = r#"{"event_id":"e","run_id":"r","session_id":"s","turn":0,"kind":"future","payload":{},"created_at":"t"}"#;
+    assert!(serde_json::from_str::<RunEvent>(unknown).is_err());
+    let wide = r#"{"event_id":"e","run_id":"r","session_id":"s","turn":4294967296,"kind":"run_started","payload":{},"created_at":"t"}"#;
+    assert!(serde_json::from_str::<RunEvent>(wide).is_err());
+}
+
+#[test]
+fn transcript_stats_keep_the_storage_kind_data_pair() -> Result<(), Box<dyn std::error::Error>> {
+    use evot::observability::ContextCompactionStartedStats;
+    use evot::observability::TranscriptStats;
+
+    let item = TranscriptItem::Stats {
+        kind: "context_compaction_started".into(),
+        data: serde_json::json!({ "message_count": 3, "estimated_tokens": 10, "budget_tokens": 5,
+            "system_prompt_tokens": 1, "context_window": 100 }),
+    };
+    let stats = TranscriptStats::try_from_item(&item).ok_or("decode stats")?;
+    assert!(matches!(
+        stats,
+        TranscriptStats::ContextCompactionStarted(ContextCompactionStartedStats {
+            message_count: 3,
+            ..
+        })
+    ));
+    let TranscriptItem::Stats { kind, data } = stats.to_item() else {
+        return Err("expected stats item".into());
+    };
+    assert_eq!(kind, "context_compaction_started");
+    assert_eq!(data["message_count"], 3);
+    assert!(data.get("kind").is_none());
+    let unknown = TranscriptItem::Stats {
+        kind: "future".into(),
+        data: serde_json::json!({}),
+    };
+    assert!(TranscriptStats::try_from_item(&unknown).is_none());
+    Ok(())
+}
+
+#[test]
 fn run_event_deserialize_rejects_missing_fields() {
     // Missing event_id
     let bad_json = r#"{"run_id":"r","session_id":"s","turn":0,"kind":"run_started","payload":{},"created_at":"t"}"#;

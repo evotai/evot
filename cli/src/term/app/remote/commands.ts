@@ -4,7 +4,7 @@ import { commandSpellings, type SlashHint } from '../../../features/composer/sla
 import { promptInput } from '../../../commands/skill/invocation.js'
 import type { SkillEntry } from '../../../commands/skill/scan.js'
 import { RemoteConflict, type RemoteCommand } from '../../../features/remote/protocol.js'
-import { remoteLocalCommand } from '../../../features/remote/local-commands.js'
+import { remoteCommandPolicy } from '../../../features/remote/local-commands.js'
 import { isSessionIdPrefix, normalizeResumeQuery } from '../../../session/resume-query.js'
 
 const shortcuts = new Map<string, RemoteCommand['shortcut']>([
@@ -61,60 +61,40 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
   const cmd = resolveCommand(text, skills)
   if (cmd.kind === 'ambiguous') throw new RemoteConflict(`Ambiguous command: ${cmd.candidates.join(', ')}`)
   if (cmd.kind === 'unknown') throw new RemoteConflict('Unknown command in this window. Type / to see available commands.')
-  if (cmd.kind === 'resolved') {
-    const kind = remoteLocalCommand(cmd.name)
-    if (kind) {
-      if (steer) throw new RemoteConflict(`Wait for the current run to finish before ${kind === 'share' ? 'sharing' : `running ${cmd.name}`}.`)
-      if (photos) throw new RemoteConflict(`${cmd.name} takes text only. Remove the photos.`)
-      const canonical = cmd.args ? `${cmd.name} ${cmd.args}` : cmd.name
-      switch (kind) {
-        case 'version':
-          if (cmd.args) throw new RemoteConflict('Usage: /version')
-          return { kind }
-        case 'share': {
-          const args = cmd.args.toLowerCase()
-          if (!args || args === 'list') return { kind, mode: 'usage' }
-          const mode = currentSessionShareMode(args)
-          if (mode) return { kind, mode }
-          throw new RemoteConflict(PHONE_SHARE_USAGE)
+  const policy = cmd.kind === 'resolved' ? remoteCommandPolicy(cmd.name) : null
+  if (cmd.kind === 'resolved' && policy) {
+    const { kind } = policy
+    if (steer) throw new RemoteConflict(`Wait for the current run to finish before ${kind === 'share' ? 'sharing' : `running ${cmd.name}`}.`)
+    if (photos) throw new RemoteConflict(`${cmd.name} takes text only. Remove the photos.`)
+    const accepted = policy.args === 'any'
+      || (policy.args === 'none' ? !cmd.args : !cmd.args || policy.args.includes(cmd.args))
+    if (!accepted) throw new RemoteConflict(`Usage: ${policy.usage ?? cmd.name}`)
+    switch (kind) {
+      case 'version':
+        return { kind }
+      case 'share': {
+        const args = cmd.args.toLowerCase()
+        if (!args || args === 'list') return { kind, mode: 'usage' }
+        const mode = currentSessionShareMode(args)
+        if (mode) return { kind, mode }
+        throw new RemoteConflict(PHONE_SHARE_USAGE)
+      }
+      case 'env': {
+        const parts = cmd.args.split(/\s+/).filter(Boolean)
+        if (parts.some(part => part.toLowerCase() === '--reveal' || part.toLowerCase().startsWith('--reveal='))) {
+          throw new RemoteConflict('Revealing secrets with --reveal is only available in the TUI.')
         }
-        case 'mem':
-        case 'done':
-        case 'clear':
-          if (cmd.args) throw new RemoteConflict(`Usage: ${cmd.name}`)
-          return { kind: 'slash', text: cmd.name, foreground: false }
-        case 'update':
-          if (cmd.args) throw new RemoteConflict('Usage: /update')
-          return { kind: 'slash', text: cmd.name, foreground: true }
-        case 'restart':
-          if (cmd.args && cmd.args !== 'now' && cmd.args !== 'cancel') throw new RemoteConflict('Usage: /restart [now | cancel]')
-          return { kind: 'slash', text: canonical, foreground: false }
-        case 'env': {
-          const parts = cmd.args.split(/\s+/).filter(Boolean)
-          if (parts.some(part => part.toLowerCase() === '--reveal' || part.toLowerCase().startsWith('--reveal='))) {
-            throw new RemoteConflict('Revealing secrets with --reveal is only available in the TUI.')
-          }
-          return { kind: 'slash', text: canonical, foreground: true }
+        break
+      }
+      case 'compute': {
+        const arg = cmd.args.trim().toLowerCase()
+        if (!arg || arg === 'list') {
+          throw new RemoteConflict('Run /compute in the TUI to browse machines. On Remote, use /compute <request> or /compute cancel.')
         }
-        case 'compute': {
-          const arg = cmd.args.trim().toLowerCase()
-          if (!arg || arg === 'list') {
-            throw new RemoteConflict('Run /compute in the TUI to browse machines. On Remote, use /compute <request> or /compute cancel.')
-          }
-          return { kind: 'slash', text: canonical, foreground: false }
-        }
-        case 'fork':
-        case 'back':
-        case 'skill':
-        case 'privacy':
-          return { kind: 'slash', text: canonical, foreground: true }
-        case 'log':
-        case 'compact':
-        case 'loop':
-        case 'clip':
-          return { kind: 'slash', text: canonical, foreground: false }
+        break
       }
     }
+    return { kind: 'slash', text: cmd.args ? `${cmd.name} ${cmd.args}` : cmd.name, foreground: policy.foreground }
   }
   if (cmd.kind === 'resolved' && cmd.name === '/resume') {
     const query = normalizeResumeQuery(cmd.args)

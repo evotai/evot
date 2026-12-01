@@ -258,7 +258,7 @@ async fn test_agent_loop_spill_integration() {
     ];
 
     let provider = MockProvider::new(responses);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let cancel = tokio_util::sync::CancellationToken::new();
 
     let config = AgentLoopConfig {
@@ -274,7 +274,6 @@ async fn test_agent_loop_spill_integration() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -323,14 +322,13 @@ async fn test_agent_loop_spill_integration() {
                 }
             }
         }
-        if let AgentEvent::ProgressMessage { text, .. } = event {
-            if text.starts_with("__evot_spill_event__ ") {
+        if let AgentEvent::ToolExecutionUpdate { partial_result, .. } = &event {
+            let spill = &partial_result.details["spill"];
+            if spill.is_object() {
                 found_spill_progress = true;
-                let json = text.trim_start_matches("__evot_spill_event__ ");
-                let payload: serde_json::Value =
-                    serde_json::from_str(json).expect("spill progress should be json");
-                assert_eq!(payload["kind"], "write");
-                assert_eq!(payload["size_bytes"], 200);
+                assert!(partial_result.content.is_empty());
+                assert_eq!(spill["kind"], "write");
+                assert_eq!(spill["size_bytes"], 200);
             }
         }
     }

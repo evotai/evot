@@ -11,11 +11,11 @@ use evotengine::provider::StreamProvider;
 use evotengine::types::AgentContext;
 use evotengine::AgentLoopConfig;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::common::FailThenSucceedProvider;
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 
 #[tokio::test]
 async fn replay_repairs_run_after_custom_conversion_without_mutating_context() {
@@ -75,7 +75,7 @@ async fn replay_repairs_run_after_custom_conversion_without_mutating_context() {
         path_guard: std::sync::Arc::new(PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let output = agent_loop(
         vec![Message::user("continue").into()],
         &mut context,
@@ -84,6 +84,7 @@ async fn replay_repairs_run_after_custom_conversion_without_mutating_context() {
         CancellationToken::new(),
     )
     .await;
+    let events = collect_events(rx).await;
     let requests = captured.lock();
     assert_eq!(requests.len(), 1);
     assert!(matches!(&requests[0].messages[2], Message::ToolResult {
@@ -100,7 +101,6 @@ async fn replay_repairs_run_after_custom_conversion_without_mutating_context() {
     assert!(output
         .iter()
         .all(|m| !matches!(m, AgentMessage::Llm(Message::ToolResult { .. }))));
-    let events = collect_events(rx);
     assert!(events
         .iter()
         .all(|event| !matches!(event, AgentEvent::ToolExecutionStart { .. })));
@@ -139,7 +139,6 @@ async fn test_retry_on_rate_limit_uses_local_backoff_and_succeeds() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -160,14 +159,14 @@ async fn test_retry_on_rate_limit_uses_local_backoff_and_succeeds() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
 
     // Should have succeeded after 2 failures + 1 success
     assert_eq!(new_messages.len(), 2); // user + assistant
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let retry_events: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
@@ -263,7 +262,6 @@ async fn test_quota_limit_uses_bounded_retries_and_terminates_without_waiting() 
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -281,7 +279,7 @@ async fn test_quota_limit_uses_bounded_retries_and_terminates_without_waiting() 
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
         &mut context,
@@ -306,7 +304,7 @@ async fn test_quota_limit_uses_bounded_retries_and_terminates_without_waiting() 
             ..
         })) if error == "Quota limited: Quota exceeded"
     ));
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let retries: Vec<(usize, usize)> = events
         .iter()
         .filter_map(|event| match event {
@@ -352,7 +350,6 @@ async fn test_quota_limit_respects_disabled_retry_policy() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -370,7 +367,7 @@ async fn test_quota_limit_respects_disabled_retry_policy() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
         &mut context,
@@ -393,7 +390,7 @@ async fn test_quota_limit_respects_disabled_retry_policy() {
             ..
         }))
     ));
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     assert!(!events.iter().any(|event| matches!(
         event,
         AgentEvent::LlmCallRetry { .. }
@@ -427,7 +424,6 @@ async fn test_quota_limit_recovers_within_bounded_retry_budget() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -445,7 +441,7 @@ async fn test_quota_limit_recovers_within_bounded_retry_budget() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
         &mut context,
@@ -469,7 +465,7 @@ async fn test_quota_limit_recovers_within_bounded_retry_budget() {
             .load(std::sync::atomic::Ordering::SeqCst),
         3
     );
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     assert_eq!(
         events
             .iter()
@@ -508,7 +504,6 @@ async fn test_rate_limit_exhausts_bounded_retries_and_terminates_without_outage_
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -526,7 +521,7 @@ async fn test_rate_limit_exhausts_bounded_retries_and_terminates_without_outage_
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
         &mut context,
@@ -550,7 +545,7 @@ async fn test_rate_limit_exhausts_bounded_retries_and_terminates_without_outage_
             ..
         })) if error == "Rate limited"
     ));
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     assert_eq!(
         events
             .iter()
@@ -589,7 +584,6 @@ async fn test_provider_declared_transient_error_retries_then_succeeds() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -607,7 +601,7 @@ async fn test_provider_declared_transient_error_retries_then_succeeds() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
@@ -626,6 +620,7 @@ async fn test_provider_declared_transient_error_retries_then_succeeds() {
         2
     );
     let retry_errors = collect_events(rx)
+        .await
         .into_iter()
         .filter_map(|event| match event {
             AgentEvent::LlmCallRetry { error, .. } => Some(error),
@@ -661,7 +656,6 @@ async fn test_retry_exhausted_enters_outage_wait_and_recovers() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -682,7 +676,7 @@ async fn test_retry_exhausted_enters_outage_wait_and_recovers() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -714,7 +708,7 @@ async fn test_retry_exhausted_enters_outage_wait_and_recovers() {
         6
     );
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let outage_waits: Vec<(u64, &str)> = events
         .iter()
         .filter_map(|event| match event {
@@ -768,7 +762,6 @@ async fn test_outage_wait_is_cancellable() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -787,7 +780,7 @@ async fn test_outage_wait_is_cancellable() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let cancel = CancellationToken::new();
     let cancel_on_wait = cancel.clone();
     let watcher = tokio::spawn(async move {
@@ -852,7 +845,6 @@ async fn test_protocol_incomplete_retries_twice_then_fails_without_outage_wait()
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -871,7 +863,7 @@ async fn test_protocol_incomplete_retries_twice_then_fails_without_outage_wait()
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("hi"))],
@@ -898,7 +890,7 @@ async fn test_protocol_incomplete_retries_twice_then_fails_without_outage_wait()
         })) if error.starts_with("Upstream response incomplete:")
     ));
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let retries = events
         .iter()
         .filter_map(|event| match event {
@@ -946,7 +938,6 @@ async fn test_auth_error_not_retried() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -967,7 +958,7 @@ async fn test_auth_error_not_retried() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -1006,7 +997,6 @@ async fn test_retry_none_disables_retries() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -1027,7 +1017,7 @@ async fn test_retry_none_disables_retries() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -1107,7 +1097,6 @@ async fn test_empty_response_retried_then_succeeds() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -1128,7 +1117,7 @@ async fn test_empty_response_retried_then_succeeds() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -1145,7 +1134,7 @@ async fn test_empty_response_retried_then_succeeds() {
         3
     );
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     // Should have LlmCallEnd events with errors for the empty attempts
     let llm_call_errors: Vec<_> = events
@@ -1183,7 +1172,6 @@ async fn test_empty_response_exhausts_bounded_retries_then_recovers() {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),
@@ -1204,7 +1192,7 @@ async fn test_empty_response_exhausts_bounded_retries_then_recovers() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -1236,7 +1224,7 @@ async fn test_empty_response_exhausts_bounded_retries_then_recovers() {
         11
     );
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     assert_eq!(
         events
             .iter()

@@ -3,7 +3,8 @@
 //! - `agent_loop()` starts with new prompt messages
 //! - `agent_loop_continue()` resumes from existing context
 //!
-//! Both return a stream of `AgentEvent`s.
+//! Both deliver `AgentEvent`s through a bounded channel; a closed receiver
+//! cancels the run.
 
 use std::sync::Arc;
 
@@ -53,14 +54,15 @@ pub async fn agent_loop(
     prompts: Vec<AgentMessage>,
     context: &mut AgentContext,
     config: &AgentLoopConfig,
-    tx: mpsc::UnboundedSender<AgentEvent>,
+    tx: mpsc::Sender<AgentEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Vec<AgentMessage> {
+    let sink = EventSink::new(tx, cancel.clone());
     agent_loop_with_state(
         prompts,
         context,
         config,
-        tx.into(),
+        sink,
         cancel,
         LoopProgress::default(),
     )
@@ -106,10 +108,11 @@ pub(crate) async fn agent_loop_with_state(
 pub async fn agent_loop_continue(
     context: &mut AgentContext,
     config: &AgentLoopConfig,
-    tx: mpsc::UnboundedSender<AgentEvent>,
+    tx: mpsc::Sender<AgentEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Vec<AgentMessage> {
-    agent_loop_continue_with_state(context, config, tx.into(), cancel, LoopProgress::default())
+    let sink = EventSink::new(tx, cancel.clone());
+    agent_loop_continue_with_state(context, config, sink, cancel, LoopProgress::default())
         .await
         .messages
 }

@@ -331,11 +331,11 @@ async fn execute_single_tool(
     // If spill is configured, large results are written to disk with a preview.
     // Otherwise, fall back to truncation.
     let (result, spill_event) = process_result(spill, id, name, result, is_error).await;
-    if let Some(event) = spill_event {
-        tx.send(AgentEvent::ProgressMessage {
+    if let Some(progress) = spill_event {
+        tx.send(AgentEvent::ToolExecutionUpdate {
             tool_call_id: id.to_string(),
             tool_name: name.to_string(),
-            text: event.to_progress_text(),
+            partial_result: progress.into_update(),
         })
         .await
         .ok();
@@ -647,22 +647,13 @@ fn build_doom_loop_preview(tool_name: &str, args: &serde_json::Value) -> String 
 
 const PREVIEW_CAP: usize = 4_000;
 
-#[derive(Debug)]
-struct SpillEvent(SpillProgress);
-
-impl SpillEvent {
-    fn to_progress_text(&self) -> String {
-        self.0.to_progress_text()
-    }
-}
-
 async fn process_result(
     spill: &Option<Arc<FsSpill>>,
     tool_call_id: &str,
     tool_name: &str,
     result: ToolResult,
     is_error: bool,
-) -> (ToolResult, Option<SpillEvent>) {
+) -> (ToolResult, Option<SpillProgress>) {
     if is_error {
         return (truncate_result(result), None);
     }
@@ -686,11 +677,11 @@ async fn process_result(
         Ok(Some(spill_ref)) => {
             let mut details = result.details;
             merge_spill_details(&mut details, &spill_ref);
-            let event = SpillEvent(SpillProgress::write(
+            let event = SpillProgress::write(
                 spill_ref.path.to_string_lossy(),
                 spill_ref.size_bytes,
                 spill_ref.preview.len(),
-            ));
+            );
             (
                 build_spilled_result(result.content, details, result.retention, spill_ref),
                 Some(event),

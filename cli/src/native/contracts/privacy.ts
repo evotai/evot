@@ -1,4 +1,4 @@
-import { array, boolean, json, nullable, object, oneOf, optional, text, uint, type Schema } from './schema.js'
+import { array, boolean, nullable, object, oneOf, optional, record, text, uint, type Schema } from './schema.js'
 
 /** `evot::privacy::PrivacySettings` as the addon publishes it. */
 export type PrivacyAction = 'mask' | 'warn' | 'block'
@@ -42,10 +42,11 @@ export interface PrivacyLiveNotice extends PrivacyEvent { seq: number; tags: str
 export interface PrivacyLive { cursor: number; notices: PrivacyLiveNotice[] }
 export interface PrivacyStatus { settings: PrivacySettings; summary: PrivacySummary; kinds: PrivacyKind[]; packs: PrivacyPack[] }
 
-export const privacySettings = object({
+const action = oneOf('mask', 'warn', 'block')
+export const privacySettings: Schema<PrivacySettings> = object({
   schema_version: uint, enabled: boolean, secrets: boolean,
-  actions: json, terms: array(text), terms_any_case: boolean, allow: array(text),
-}) as unknown as Schema<PrivacySettings>
+  actions: record(action), terms: array(text), terms_any_case: boolean, allow: array(text),
+})
 
 const sourceLines = optional(array(uint))
 const blockedFinding = object({ kind: text, rule: text, n: uint, lines: sourceLines })
@@ -58,14 +59,14 @@ const eventFields = {
 }
 const event = object(eventFields)
 
-const summary = object({
-  days: uint, requests: uint, blocked: uint, by_target: json,
+const summary: Schema<PrivacySummary> = object({
+  days: uint, requests: uint, blocked: uint, by_target: record(object({ requests: uint, blocked: uint })),
   kinds: array(object({ kind: text, values: uint, verified: optional(uint), masked: uint, warned: uint, blocked: uint })),
   recent: array(event),
-}) as unknown as Schema<PrivacySummary>
+})
 
 const liveFinding = object({
-  tag: text, kind: text, rule: text, action: oneOf('mask', 'warn', 'block'),
+  tag: text, kind: text, rule: text, action,
   preview: optional(text), at: text, label: optional(text), path: optional(text), line: optional(uint),
 })
 
@@ -80,14 +81,14 @@ export function readSavedPrivacyCard(value: unknown): SavedPrivacyCard | undefin
   return undefined
 }
 
-export const privacyLive = object({
+export const privacyLive: Schema<PrivacyLive> = object({
   cursor: uint,
   notices: array(object({ seq: uint, ...eventFields, tags: array(text), findings: optional(array(liveFinding)) })),
-}) as unknown as Schema<PrivacyLive>
+})
 
 const kinds = array(object({ kind: text, category: oneOf('secret', 'custom') }))
 const packs = array(object({ id: text, rules: uint, source: optional(nullable(text)), license: optional(nullable(text)) }))
 
-export const privacyStatus = object({ settings: privacySettings, summary, kinds, packs }) as unknown as Schema<PrivacyStatus>
+export const privacyStatus: Schema<PrivacyStatus> = object({ settings: privacySettings, summary, kinds, packs })
 
 export const privacyTags: Schema<string[]> = array(text)

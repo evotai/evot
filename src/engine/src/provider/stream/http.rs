@@ -232,6 +232,19 @@ pub async fn send_stream_request_with_deadline(
     }
 }
 
+/// Send a streaming request and accept its response: a non-2xx status
+/// becomes a classified error, a 2xx response comes back with its body kind.
+pub async fn open_stream(
+    builder: reqwest::RequestBuilder,
+    url: &str,
+    body: serde_json::Value,
+) -> Result<(reqwest::Response, StreamResponseKind), ProviderError> {
+    let response = send_json_stream_request(builder, url, body).await?;
+    let response = check_error_status(response).await?;
+    let kind = classify_response(&response);
+    Ok((response, kind))
+}
+
 /// Check the HTTP status code. Non-2xx responses are read and classified.
 ///
 /// The `x-should-retry` gateway hint can mark an otherwise-unknown error as

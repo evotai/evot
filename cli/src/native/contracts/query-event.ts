@@ -1,4 +1,5 @@
 import { isKnownRunKind, validateRunPayload, type RunPayloads } from './run-payload.js'
+import { decode, nonEmptyText, object, oneOf, SchemaError, text, uint, type Schema } from './schema.js'
 
 export interface RunEvent {
   event_id: string
@@ -35,37 +36,29 @@ export function isHostToolEvent(event: QueryEvent): event is HostToolEvent {
   return event.kind === 'host_tool_call'
 }
 
-function invalid(path: string): never {
-  throw new Error(`Invalid query event at ${path}`)
-}
-
-function object(value: unknown, path: string): asserts value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) invalid(path)
-}
-
-function validate(value: unknown): asserts value is QueryEvent {
-  object(value, '$')
-  if (typeof value.kind !== 'string') invalid('$.kind')
-  object(value.payload, '$.payload')
-  if (value.kind === 'host_tool_call') {
-    for (const key of ['tool_name', 'tool_call_id']) {
-      if (typeof value.payload[key] !== 'string' || value.payload[key] === '') invalid(`$.payload.${key}`)
-    }
-    object(value.payload.arguments, '$.payload.arguments')
-    return
-  }
-  for (const key of ['event_id', 'run_id', 'session_id', 'created_at']) {
-    if (typeof value[key] !== 'string') invalid(`$.${key}`)
-  }
-  if (typeof value.turn !== 'number' || !Number.isInteger(value.turn) || value.turn < 0 || value.turn > 0xffff_ffff) invalid('$.turn')
-  validateRunPayload(value.kind, value.payload)
-}
+const hostToolEvent = object({
+  kind: oneOf('host_tool_call'),
+  payload: object({ tool_name: nonEmptyText, tool_call_id: nonEmptyText, arguments: object({}) }),
+})
+// `turn` is a Rust u32.
+const turn: Schema<number> = { read(value, path) {
+  const n = uint.read(value, path)
+  if (n > 0xffff_ffff) throw new SchemaError(path)
+  return n
+} }
+const runEnvelope = object({
+  kind: text, payload: object({}), event_id: text, run_id: text, session_id: text, created_at: text, turn,
+})
+const queryEvent: Schema<QueryEvent> = { read(value, path) {
+  const kind = object({ kind: text, payload: object({}) }).read(value, path).kind
+  if (kind === 'host_tool_call') return hostToolEvent.read(value, path)
+  const event = runEnvelope.read(value, path)
+  validateRunPayload(event.kind, event.payload)
+  return event as RunEvent
+} }
 
 /** Validate known payloads as well as the envelope. Unknown kinds stay
  * forward-readable. Diagnostics never echo tool arguments or credentials. */
 export function decodeQueryEvent(json: string): QueryEvent {
-  let value: unknown
-  try { value = JSON.parse(json) } catch { invalid('$ (JSON)') }
-  validate(value)
-  return value
+  return decode(json, queryEvent, 'query event')
 }

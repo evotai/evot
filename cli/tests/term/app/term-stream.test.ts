@@ -978,7 +978,8 @@ describe('term stream machine', () => {
       payload: {
         tool_call_id: 'call-bash',
         tool_name: 'bash',
-        text: '__evot_spill_event__ {"kind":"write","path":"/tmp/spill.txt","size_bytes":120000,"preview_bytes":4000}',
+        text: '',
+        details: { spill: { kind: 'write', path: '/tmp/spill.txt', size_bytes: 120000, preview_bytes: 4000 } },
       },
     }, { termRows: 24 })
     const text = update.commitLines.map(l => l.text).join('\n')

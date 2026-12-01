@@ -51,7 +51,6 @@ pub struct Agent {
     pub(super) context_config: Option<ContextConfig>,
     /// Optional dedicated summary model.
     pub(super) compaction_context: Option<crate::context::SummarizerContext>,
-    pub(super) compaction_fallback_context: Option<crate::context::SummarizerContext>,
     /// Cross-compaction state restored from a persisted session.
     pub(super) compaction_state: Option<crate::context::CompactionState>,
     pub(super) context_management_disabled: bool,
@@ -113,7 +112,6 @@ impl Agent {
             follow_up_mode: QueueMode::OneAtATime,
             context_config: None,
             compaction_context: None,
-            compaction_fallback_context: None,
             compaction_state: None,
             context_management_disabled: false,
             execution_limits: Some(ExecutionLimits::default()),
@@ -208,14 +206,13 @@ impl Agent {
         self
     }
 
-    /// Use an independent model for compaction summaries.
-    pub fn with_compaction_contexts(
+    /// Use an independent model for compaction summaries; the active model
+    /// takes over when it is unavailable.
+    pub fn with_compaction_context(
         mut self,
-        primary: Option<crate::context::SummarizerContext>,
-        fallback: Option<crate::context::SummarizerContext>,
+        context: Option<crate::context::SummarizerContext>,
     ) -> Self {
-        self.compaction_context = primary;
-        self.compaction_fallback_context = fallback;
+        self.compaction_context = context;
         self
     }
 

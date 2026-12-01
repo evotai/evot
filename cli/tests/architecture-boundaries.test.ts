@@ -77,7 +77,7 @@ describe('module dependency boundaries', () => {
     expect(reducer).toContain('switch (event.kind)')
     expect(reducer).toContain('isKnownRunEvent(event)')
     const decoder = await source('../src/native/contracts/query-event.ts')
-    expect(decoder).toContain('validateRunPayload(value.kind, value.payload)')
+    expect(decoder).toContain('validateRunPayload(event.kind, event.payload)')
   })
 
   test('native result contracts and pure compaction presentation keep their boundary', async () => {

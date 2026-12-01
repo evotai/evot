@@ -166,7 +166,7 @@ pub(super) async fn check_compaction(
     };
     // A dedicated summary model (e.g. the model that produced this history
     // before a switch) is tried first; when it is unavailable the active model
-    // takes over unless an explicit fallback was configured.
+    // takes over.
     let checkpoint = match phase {
         CompactionCheckPhase::RunEnd => Checkpoint::RunEnd,
         CompactionCheckPhase::BeforePrompt
@@ -175,10 +175,7 @@ pub(super) async fn check_compaction(
     };
     let active_ctx = request_shape.summarizer_context(config, thinking_level);
     let llm_ctx = config.compaction_context.as_ref().unwrap_or(&active_ctx);
-    let fallback_ctx = config
-        .compaction_fallback_context
-        .as_ref()
-        .or(config.compaction_context.as_ref().map(|_| &active_ctx));
+    let fallback_ctx = config.compaction_context.as_ref().map(|_| &active_ctx);
     let contexts = SummaryContexts::separate(Some(&active_ctx), Some(llm_ctx), fallback_ctx);
     let response = ctrl
         .after_response_with_contexts(

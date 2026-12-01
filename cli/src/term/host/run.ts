@@ -1,5 +1,5 @@
 import type { ComputeSession } from '../../features/compute/session.js'
-import { HOST_TOOL_SPECS_JSON, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
+import { HOST_TOOL_SPECS, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -220,7 +220,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     let finished = false
     try {
       const stream = prebuiltStream
-        ?? await deps.agent.query(text, st.sessionId ?? undefined, 'interactive', contentJson, hostToolExtension?.specsJson ?? HOST_TOOL_SPECS_JSON)
+        ?? await deps.agent.query(text, st.sessionId ?? undefined, 'interactive', contentJson, JSON.stringify(hostToolExtension?.specs ?? HOST_TOOL_SPECS))
       if (!ownsRun(generation)) {
         stream.abort()
         return

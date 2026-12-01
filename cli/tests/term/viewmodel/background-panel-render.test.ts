@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test'
 import { buildOverlayBlocks } from '../../../src/term/viewmodel/overlays.js'
-import { buildSelectorRegionLines } from '../../../src/term/viewmodel/selector.js'
+import { buildBackgroundOutputRegionLines, buildSelectorRegionLines } from '../../../src/term/viewmodel/selector.js'
 import { blocksToLines } from '../../../src/term/viewmodel/types.js'
 import {
   backgroundOutputRows,
@@ -130,7 +130,7 @@ describe('background panel rendering', () => {
   test('live output uses a bounded full-width tail with a back hint', () => {
     const output = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n')
     const state = createBackgroundOutputState(proc(), output)
-    const lines = buildSelectorRegionLines(state, 100, 24).map(stripAnsi)
+    const lines = buildBackgroundOutputRegionLines(state, 100, 24).map(stripAnsi)
 
     expect(lines).toContain('⌘ Background task · aaaaaaaa')
     expect(lines.some(line => line.trim() === 'line 30')).toBe(true)
@@ -138,7 +138,7 @@ describe('background panel rendering', () => {
     expect(lines.join('\n')).toContain('esc back')
     expect(lines.every(line => line.length <= 100)).toBe(true)
 
-    const short = buildSelectorRegionLines(state, 100, 12).map(stripAnsi)
+    const short = buildBackgroundOutputRegionLines(state, 100, 12).map(stripAnsi)
     expect(short.length).toBeLessThan(lines.length)
     expect(short.some(line => line.trim() === 'line 30')).toBe(true)
   })
@@ -146,7 +146,7 @@ describe('background panel rendering', () => {
   test('output footer only shows navigation and available stop action', () => {
     for (const status of ['running', 'completed'] as const) {
       const state = createBackgroundOutputState(proc({ status }), 'hello')
-      const lines = buildSelectorRegionLines(state, 120, 30).map(stripAnsi)
+      const lines = buildBackgroundOutputRegionLines(state, 120, 30).map(stripAnsi)
       const footer = lines.find(line => line.includes('esc back'))
       expect(footer).toBeDefined()
       expect(footer).toContain('scroll')
@@ -160,7 +160,7 @@ describe('background panel rendering', () => {
   test('detail shows one complete command, not a second clipped summary', () => {
     const command = 'cd /repo && pytest -q tests/ > /tmp/test.log 2>&1; tail -3 /tmp/test.log; git diff --check'
     const state = createBackgroundOutputState(proc({ command, status: 'completed', exit_code: 0 }), '2619 passed\ndiff-ok')
-    const lines = buildSelectorRegionLines(state, 120, 30).map(stripAnsi)
+    const lines = buildBackgroundOutputRegionLines(state, 120, 30).map(stripAnsi)
     const text = lines.join('\n')
     expect(text.split('cd /repo').length - 1).toBe(1)
     expect(text).toContain(command)
@@ -173,7 +173,7 @@ describe('background panel rendering', () => {
   test('live output includes the complete script before output', () => {
     const process = proc({ command: 'printf hello\nprintf world' })
     const state = createBackgroundOutputState(process, 'hello\nworld')
-    const rendered = buildSelectorRegionLines(state, 80, 30)
+    const rendered = buildBackgroundOutputRegionLines(state, 80, 30)
     const plain = rendered.map(stripAnsi)
     expect(plain.filter(text => text.includes('running ·'))).toHaveLength(1)
     expect(plain).toContain('  Command')
@@ -190,13 +190,13 @@ describe('background panel rendering', () => {
     const command = 'echo ' + 'long-argument '.repeat(1200)
     for (const rows of [10, 12, 24, 40]) {
       const state = createBackgroundOutputState(proc({ command }), 'latest output')
-      const lines = buildSelectorRegionLines(state, 60, rows).map(stripAnsi)
+      const lines = buildBackgroundOutputRegionLines(state, 60, rows).map(stripAnsi)
       expect(lines.length).toBeLessThanOrEqual(rows)
       expect(lines.every(text => text.length <= 60)).toBe(true)
       expect(lines).toContain('  latest output')
       expect(lines.join('\n')).toContain('esc')
-      const commandView = { ...state, outputView: { scrollOffset: 0 } }
-      expect(buildSelectorRegionLines(commandView, 60, rows).length).toBeLessThanOrEqual(rows)
+      const commandView = { ...state, scrollOffset: 0 }
+      expect(buildBackgroundOutputRegionLines(commandView, 60, rows).length).toBeLessThanOrEqual(rows)
     }
   })
 
@@ -207,8 +207,8 @@ describe('background panel rendering', () => {
     expect(rows).toContain('chrome')
     expect(rows.join('\n')).toContain('--screenshot=')
     for (let offset = 0; offset < rows.length; offset++) {
-      const view = { ...state, outputView: { scrollOffset: offset } }
-      const lines = buildSelectorRegionLines(view, 40, 12).map(stripAnsi)
+      const view = { ...state, scrollOffset: offset }
+      const lines = buildBackgroundOutputRegionLines(view, 40, 12).map(stripAnsi)
       expect(lines).toContain(`  ${rows[offset]}`)
       expect(lines.length).toBeLessThanOrEqual(12)
       expect(lines.join('\n')).toContain('Background task · aaaaaaaa')
@@ -221,23 +221,23 @@ describe('background panel rendering', () => {
     // shrinks with the scroll position would drag the prompt up and down.
     const output = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join('\n')
     const state = createBackgroundOutputState(proc(), output)
-    const following = buildSelectorRegionLines(state, 100, 24).map(stripAnsi)
+    const following = buildBackgroundOutputRegionLines(state, 100, 24).map(stripAnsi)
     const viewport = backgroundOutputViewport(state, 100, 24)
     expect(viewport.height).toBe(16)
     expect(following.some(line => line.trim() === 'line 60')).toBe(true)
     expect(following.join('\n')).toContain('earlier lines · ↑ to scroll back')
 
     for (const offset of [0, 1, 5, viewport.body.length - viewport.height - 1]) {
-      const lines = buildSelectorRegionLines({ ...state, outputView: { scrollOffset: offset } }, 100, 24).map(stripAnsi)
+      const lines = buildBackgroundOutputRegionLines({ ...state, scrollOffset: offset }, 100, 24).map(stripAnsi)
       expect(lines).toHaveLength(following.length)
       expect(lines.join('\n')).toContain(`Paused · ${offset + 1}–${offset + viewport.height} of ${viewport.body.length}`)
     }
     // The top of the body is the command itself.
-    const top = buildSelectorRegionLines({ ...state, outputView: { scrollOffset: 0 } }, 100, 24).map(stripAnsi)
+    const top = buildBackgroundOutputRegionLines({ ...state, scrollOffset: 0 }, 100, 24).map(stripAnsi)
     expect(top).toContain('  Command')
     expect(top).toContain('  sleep 30')
     // An offset at or past the last window is simply following.
-    const bottom = buildSelectorRegionLines({ ...state, outputView: { scrollOffset: 10_000 } }, 100, 24).map(stripAnsi)
+    const bottom = buildBackgroundOutputRegionLines({ ...state, scrollOffset: 10_000 }, 100, 24).map(stripAnsi)
     expect(bottom).toEqual(following)
   })
 
@@ -247,7 +247,7 @@ describe('background panel rendering', () => {
     expect(scrollBackgroundOutput(viewport, 'up')).toBeUndefined()
     expect(scrollBackgroundOutput(viewport, 'home')).toBeUndefined()
     expect(formatOutputPosition(viewport)).toBe('')
-    const lines = buildSelectorRegionLines(state, 100, 24).map(stripAnsi)
+    const lines = buildBackgroundOutputRegionLines(state, 100, 24).map(stripAnsi)
     expect(lines.join('\n')).not.toContain('Paused')
   })
 
@@ -264,13 +264,13 @@ describe('background panel rendering', () => {
     expect(scrollBackgroundOutput(following, 'command')).toBe(0)
     expect(scrollBackgroundOutput(following, 'down')).toBeUndefined()
 
-    const top = backgroundOutputViewport({ ...state, outputView: { scrollOffset: 0 } }, 100, 24)
+    const top = backgroundOutputViewport({ ...state, scrollOffset: 0 }, 100, 24)
     expect(scrollBackgroundOutput(top, 'up')).toBe(0)
     expect(scrollBackgroundOutput(top, 'page-up')).toBe(0)
     expect(scrollBackgroundOutput(top, 'down')).toBe(1)
     expect(scrollBackgroundOutput(top, 'end')).toBeUndefined()
 
-    const nearBottom = backgroundOutputViewport({ ...state, outputView: { scrollOffset: maxStart - 1 } }, 100, 24)
+    const nearBottom = backgroundOutputViewport({ ...state, scrollOffset: maxStart - 1 }, 100, 24)
     expect(scrollBackgroundOutput(nearBottom, 'down')).toBeUndefined()
     expect(scrollBackgroundOutput(nearBottom, 'page-down')).toBeUndefined()
   })
@@ -278,7 +278,7 @@ describe('background panel rendering', () => {
   test('capped-output warning stays pinned above a noisy tail', () => {
     const output = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n')
     const state = createBackgroundOutputState(proc({ output_file_truncated: true }), output)
-    const lines = buildSelectorRegionLines(state, 100, 12).map(stripAnsi)
+    const lines = buildBackgroundOutputRegionLines(state, 100, 12).map(stripAnsi)
 
     expect(lines.some(line => line.includes('output file was capped'))).toBe(true)
     expect(lines.some(line => line.trim() === 'line 30')).toBe(true)

@@ -4,8 +4,9 @@ import { decideReplControl } from '../../../src/term/app/composer/repl-control.j
 import { createEditorState } from '../../../src/term/input/editor.js'
 import { BackgroundTerminals } from '../../../src/term/app/background/background-terminals.js'
 import { isBackgroundSelector } from '../../../src/ui/selector-identity.js'
-import { backgroundOutputRows } from '../../../src/term/app/background/background-panel.js'
-import { buildSelectorRegionLines } from '../../../src/term/viewmodel/selector.js'
+import { backgroundOutputRows, formatLiveOutputView } from '../../../src/term/app/background/background-panel.js'
+import { backgroundPanel, type BackgroundPanel } from '../../../src/term/app/selector/overlay-state.js'
+import { buildBackgroundOutputRegionLines, buildSelectorRegionLines } from '../../../src/term/viewmodel/selector.js'
 import stripAnsi from 'strip-ansi'
 import type { SelectorState } from '../../../src/ui/selector.js'
 import type { BackgroundProcess } from '../../../src/native/index.js'
@@ -59,7 +60,7 @@ function harness(options: {
   now?: () => number
 } = {}) {
   let processes = options.processes ?? []
-  let panel: SelectorState | null = null
+  let panel: BackgroundPanel | null = null
   const commits: Array<{ slot: string; text: string; card?: {state:string; summary:string} }> = []
   let renders = 0
   let messageDetaches = 0
@@ -133,10 +134,10 @@ function harness(options: {
       if (typeof options.output === 'function') return options.output()
       return options.output ?? ''
     },
-    openPanel: state => { panel = state },
-    updatePanel: state => { panel = state },
-    panelOpen: () => panel !== null && isBackgroundSelector(panel),
-    panelState: () => panel,
+    openPanel: next => { panel = next },
+    updatePanel: next => { panel = next },
+    panelOpen: () => panel !== null && backgroundPanel(panel) !== null,
+    panelState: () => panel && backgroundPanel(panel),
     runInFlight: () => options.runInFlight?.() ?? false,
     queuedMessages: () => options.queuedMessages?.() ?? 0,
     overlayBlocking: () => options.overlayBlocking?.() ?? false,
@@ -151,7 +152,13 @@ function harness(options: {
     controller,
     commits,
     texts: () => commits.map(entry => entry.text),
-    panel: () => panel,
+    /** The open view's state: the task list, or one task's output. */
+    panel: () => panel?.state ?? null,
+    kind: () => panel?.kind ?? null,
+    /** The open output view, if that is what is shown. */
+    output: () => panel?.kind === 'background-output' ? panel.state : null,
+    /** The open output view as plain text lines. */
+    outputLines: () => panel?.kind === 'background-output' ? formatLiveOutputView(panel.state) : undefined,
     renders: () => renders,
     setProcesses: (next: BackgroundProcess[]) => { processes = next },
     processes: () => processes,
@@ -182,19 +189,17 @@ describe('BackgroundTerminals.handlePromptDown', () => {
     if (!list) throw new Error('expected background list')
     list.title = 'Renamed list'
     expect(h.controller.handlePanelKey({ type: 'enter' })).toBe(true)
-    const output = h.panel()
-    if (!output) throw new Error('expected output view')
-    output.title = 'Models'
+    expect(h.kind()).toBe('background-output')
     h.controller.refresh()
-    expect(h.panel()?.presentation).toBe('background-output')
-    expect(h.panel()?.items[0]?.preview?.join('\n')).toContain('latest output')
+    expect(h.kind()).toBe('background-output')
+    expect(h.outputLines()?.join('\n')).toContain('latest output')
     expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
     expect(h.panel()?.presentation).toBe('background-list')
     expect(h.panel()?.items[0]?.id).toBe(proc().task_id)
   })
 
   test('a foreign selector cannot stop tasks even if its title matches', () => {
-    const h = harness({ processes: [proc()] })
+    const h = harness({ processes: [proc(), proc({ task_id: 'second' })] })
     h.controller.togglePanel()
     const panel = h.panel()
     if (!panel) throw new Error('expected panel')
@@ -256,8 +261,8 @@ describe('BackgroundTerminals.togglePanel', () => {
   test('one task opens directly in detail and Esc returns to the prompt', () => {
     const h = harness({ processes: [proc()] })
     h.controller.togglePanel()
-    expect(h.panel()?.presentation).toBe('background-output')
-    expect(h.panel()!.items).toHaveLength(1)
+    expect(h.kind()).toBe('background-output')
+    expect(h.output()?.taskId).toBe(proc().task_id)
     h.controller.handlePanelKey({ type: 'escape' })
     expect(h.panel()).toBeNull()
   })
@@ -320,8 +325,8 @@ describe('BackgroundTerminals panel refresh', () => {
     h.controller.togglePanel()
     h.setProcesses([proc({ elapsed_ms: 61_000 })])
     h.controller.refresh()
-    expect(h.panel()!.items[0]!.detail).toBe('running · 1m 1s')
-    expect(h.panel()?.presentation).toBe('background-output')
+    expect(h.output()?.statusDetail).toBe('running · 1m 1s')
+    expect(h.kind()).toBe('background-output')
   })
 
   test('the management list drops settled tasks while retaining their records', () => {
@@ -385,9 +390,9 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const h = harness({ processes: [proc()], output: 'building…\ndone\n' })
     h.controller.togglePanel()
     expect(h.controller.handlePanelKey({ type: 'enter' })).toBe(true)
-    expect(h.panel()?.presentation).toBe('background-output')
-    expect(h.panel()?.items[0]?.preview).toContain('building…')
-    expect(h.panel()?.items[0]?.preview).toContain('done')
+    expect(h.kind()).toBe('background-output')
+    expect(h.outputLines()).toContain('building…')
+    expect(h.outputLines()).toContain('done')
     expect(h.texts()).toHaveLength(0)
   })
 
@@ -401,9 +406,9 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const reads = h.outputReads()
     h.controller.refresh()
     expect(h.outputReads()).toBe(reads)
-    expect(h.panel()?.items[0]?.preview).not.toContain('done')
+    expect(h.outputLines()).not.toContain('done')
     h.outputChanged()
-    expect(h.panel()?.items[0]?.preview).toContain('done')
+    expect(h.outputLines()).toContain('done')
   })
 
   test('the live view closes by itself when the watched task finishes', () => {
@@ -411,7 +416,7 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     // the prompt comes back, and what was on screen goes into the transcript.
     const h = harness({ processes: [proc()], output: 'building…\ndone\n' })
     h.controller.togglePanel()
-    expect(h.panel()?.presentation).toBe('background-output')
+    expect(h.kind()).toBe('background-output')
     h.setProcesses([proc({ status: 'completed', exit_code: 0, elapsed_ms: 2500 })])
     h.controller.refresh()
 
@@ -437,7 +442,7 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const h = harness({ processes: [proc(), proc({ task_id: 'bbbbbbbb-2222', command: 'make check' })] })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'enter' })
-    expect(h.panel()?.presentation).toBe('background-output')
+    expect(h.kind()).toBe('background-output')
     h.setProcesses([proc({ status: 'failed', exit_code: 2 }), proc({ task_id: 'bbbbbbbb-2222', command: 'make check' })])
     h.controller.refresh()
 
@@ -465,12 +470,12 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const h = harness({ processes: [proc()], output: () => output })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'up' })
-    expect(h.panel()?.outputView?.scrollOffset).toBeDefined()
+    expect(h.output()?.scrollOffset).toBeDefined()
     h.setProcesses([proc({ status: 'completed', exit_code: 0, elapsed_ms: 2500 })])
     h.controller.refresh()
 
-    expect(h.panel()?.presentation).toBe('background-output')
-    expect(h.panel()?.items[0]?.detail).toContain('exit 0')
+    expect(h.kind()).toBe('background-output')
+    expect(h.output()?.statusDetail).toContain('exit 0')
     // The plain notice still lands in the transcript, once.
     expect(h.commits.filter(entry => entry.slot === 'settled')).toHaveLength(1)
     expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
@@ -491,44 +496,44 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const h = harness({ processes: [proc()], output: 'one\ntwo\nthree\n' })
     h.controller.togglePanel()
     expect(h.controller.handlePanelKey({ type: 'up' })).toBe(true)
-    expect(h.panel()?.outputView?.scrollOffset).toBeUndefined()
+    expect(h.output()?.scrollOffset).toBeUndefined()
     expect(h.controller.handlePanelKey({ type: 'page-up' })).toBe(true)
-    expect(h.panel()?.outputView?.scrollOffset).toBeUndefined()
+    expect(h.output()?.scrollOffset).toBeUndefined()
   })
 
   test('scrolling moves a fixed-height window over the body and resumes following at the tail', () => {
     // 24 rows → budget 20, minus 2 header and 2 footer rows = a 16-row body window.
     const h = harness({ processes: [proc()], output: longOutput(40), rows: 24 })
     h.controller.togglePanel()
-    const rendered = () => buildSelectorRegionLines(h.panel()!, 80, 24).map(stripAnsi)
+    const rendered = () => buildBackgroundOutputRegionLines(h.output()!, 80, 24).map(stripAnsi)
     const height = rendered().length
-    const body = backgroundOutputRows(h.panel()!, 80)
+    const body = backgroundOutputRows(h.output()!, 80)
     const maxStart = body.length - 16
 
     h.controller.handlePanelKey({ type: 'up' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(maxStart - 1)
+    expect(h.output()?.scrollOffset).toBe(maxStart - 1)
     expect(rendered()).toHaveLength(height)
     h.controller.handlePanelKey({ type: 'page-up' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(maxStart - 1 - 15)
+    expect(h.output()?.scrollOffset).toBe(maxStart - 1 - 15)
     expect(rendered()).toHaveLength(height)
     h.controller.handlePanelKey({ type: 'home' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(0)
+    expect(h.output()?.scrollOffset).toBe(0)
     expect(rendered()).toHaveLength(height)
     expect(rendered().join('\n')).toContain('Command')
     // Every further ↑ is clamped at the top; the overlay never shrinks.
     h.controller.handlePanelKey({ type: 'up' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(0)
+    expect(h.output()?.scrollOffset).toBe(0)
     expect(rendered()).toHaveLength(height)
 
     h.controller.handlePanelKey({ type: 'char', char: 'c' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(0)
+    expect(h.output()?.scrollOffset).toBe(0)
     h.controller.handlePanelKey({ type: 'page-down' })
-    expect(h.panel()?.outputView?.scrollOffset).toBe(15)
+    expect(h.output()?.scrollOffset).toBe(15)
     // Walking down onto the last window hands control back to the tail.
-    for (let i = 0; i < 40 && h.panel()?.outputView?.scrollOffset !== undefined; i++) {
+    for (let i = 0; i < 40 && h.output()?.scrollOffset !== undefined; i++) {
       h.controller.handlePanelKey({ type: 'down' })
     }
-    expect(h.panel()?.outputView?.scrollOffset).toBeUndefined()
+    expect(h.output()?.scrollOffset).toBeUndefined()
     expect(rendered()).toHaveLength(height)
   })
 
@@ -537,15 +542,15 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const h = harness({ processes: [proc()], output: () => output })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'up' })
-    const offset = h.panel()?.outputView?.scrollOffset
+    const offset = h.output()?.scrollOffset
     expect(offset).toBeDefined()
     output += 'four\n'
     h.outputChanged()
-    expect(h.panel()?.outputView?.scrollOffset).toBe(offset)
-    expect(h.panel()?.items[0]?.preview).not.toContain('four')
+    expect(h.output()?.scrollOffset).toBe(offset)
+    expect(h.outputLines()).not.toContain('four')
     h.controller.handlePanelKey({ type: 'end' })
-    expect(h.panel()?.outputView?.scrollOffset).toBeUndefined()
-    expect(h.panel()?.items[0]?.preview).toContain('four')
+    expect(h.output()?.scrollOffset).toBeUndefined()
+    expect(h.outputLines()).toContain('four')
     h.controller.handlePanelKey({ type: 'escape' })
     const reads = h.outputReads()
     h.outputChanged()
@@ -572,7 +577,7 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     const panel = h.panel()
     if (panel) panel.focusIndex = 1
     h.controller.handlePanelKey({ type: 'enter' })
-    expect(h.panel()?.items[0]?.id).toBe('bbbbbbbb-2222')
+    expect(h.output()?.taskId).toBe('bbbbbbbb-2222')
 
     expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
     expect(h.panel()?.presentation).toBe('background-list')
@@ -594,7 +599,7 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'enter' })
-    expect(h.panel()?.items[0]?.preview?.join('\n')).toContain('could not read output: ENOENT')
+    expect(h.outputLines()?.join('\n')).toContain('could not read output: ENOENT')
     expect(h.texts()).toHaveLength(0)
   })
 

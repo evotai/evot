@@ -197,9 +197,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       }
     }
 
-    let result
+    let action
     try {
-      result = handleSlashCommand(text, {
+      action = handleSlashCommand(text, {
         agent: deps.agent,
         appState: st.appState,
         configInfo: st.configInfo,
@@ -209,10 +209,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       deps.renderer.requestRender()
       return
     }
-    st.appState = result.appState
-    if (result.clearContext || result.newSession) deps.remoteCtl.sessionChanged()
-    if (result.overlay) st.overlay = result.overlay
-    if (result.clearContext) {
+    if (action.kind === 'clear_context' || action.kind === 'new_session') deps.remoteCtl.sessionChanged()
+    if (action.kind === 'overlay') st.overlay = action.overlay
+    if (action.kind === 'clear_context') {
       st.composerRevision++
       st.suggestionContextId++
       deps.suggestionContext.clear()
@@ -237,10 +236,13 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       try { st.preloadedSessions = await deps.agent.listSessions(20) } catch {}
       deps.resumeCache.replace(st.preloadedSessions)
     }
-    if (result.newSession) startNewSession()
-    if (result.exit) { deps.exitAfterCleanup(0); return }
-    if (result.restart) { deps.restartCtl.command(result.restart); return }
-    if (result.systemLines.length > 0) deps.scrollback.commitSystemLines(result.systemLines)
+    if (action.kind === 'new_session') startNewSession()
+    if (action.kind === 'exit') { deps.exitAfterCleanup(0); return }
+    if (action.kind === 'restart') { deps.restartCtl.command(action.mode); return }
+    if (action.kind === 'notice') {
+      if (action.appState) st.appState = action.appState
+      if (action.lines.length > 0) deps.scrollback.commitSystemLines(action.lines)
+    }
 
     // Handle async commands that the simple handleSlashCommand can't do
     const resolved = resolveCommand(text)

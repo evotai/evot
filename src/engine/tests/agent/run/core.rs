@@ -6,10 +6,10 @@ use evotengine::provider::mock::*;
 use evotengine::provider::MockProvider;
 use evotengine::types::AgentContext;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::MockTool;
 use crate::fixtures::agent_harness::TestHarness;
@@ -95,7 +95,7 @@ async fn test_abort_cancels_loop() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("Hi"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
     cancel.cancel();
 
@@ -256,11 +256,11 @@ async fn test_no_convergence_reminder_with_steering() {
         prompt_cache_key: None,
     };
     let prompt = AgentMessage::Llm(Message::user("Read test.txt"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let output = crate::fixtures::agent_harness::TestOutput {
         messages,
         events,

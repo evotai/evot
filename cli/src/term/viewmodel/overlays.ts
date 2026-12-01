@@ -11,5 +11,7 @@ export function buildOverlayBlocks(overlay: OverlayState, columns: number): View
     case 'help': return buildHelpBlocks(columns)
     case 'selector': return buildSelectorBlocks(overlay.state, columns)
     case 'ask-user': return buildAskBlocks(overlay.state, columns)
+    // Rendered in the editor region only (see `buildSelectorRegionLines`).
+    case 'background-output': return []
   }
 }

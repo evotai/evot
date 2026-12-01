@@ -38,14 +38,29 @@ export interface HostToolResponse {
   is_error: boolean
 }
 
+/** A host tool's spec as the engine reads it (`name`, schema, aliases, …). */
+export interface HostToolSpec {
+  name: string
+  /** `[provider family, name]` pairs the model may call the tool by. */
+  name_aliases?: ReadonlyArray<readonly string[]>
+  [field: string]: unknown
+}
+
+/** True when `toolName` is the spec's name or an alias, ignoring case. */
+export function isToolNamed(spec: HostToolSpec, toolName: string): boolean {
+  const lower = toolName.toLowerCase()
+  return lower === spec.name.toLowerCase()
+    || (spec.name_aliases ?? []).some(([, alias]) => alias?.toLowerCase() === lower)
+}
+
 /** A feature's host tools: what to advertise, what to claim, how to run it. */
 export interface HostToolExtension {
-  specsJson: string
+  specs: readonly HostToolSpec[]
   handles: (toolName: string) => boolean
   dispatch: (call: HostToolCall) => Promise<HostToolResponse>
 }
 
-export const ASK_USER_SPEC = {
+export const ASK_USER_SPEC: HostToolSpec = {
   name: 'ask_user',
   label: 'Ask User',
   description: `Ask the user one or more questions when input is required to proceed. Use this tool to clarify requirements, gather preferences, or confirm decisions. Batch related questions into one call.
@@ -95,7 +110,7 @@ When there are no meaningful choices and you only need the user to type somethin
   name_aliases: [['claude', 'AskUser']],
 }
 
-export const HOST_TOOL_SPECS_JSON = JSON.stringify([ASK_USER_SPEC])
+export const HOST_TOOL_SPECS: readonly HostToolSpec[] = [ASK_USER_SPEC]
 
 export function composeExtensions(
   ...extensions: Array<HostToolExtension | undefined>
@@ -104,16 +119,14 @@ export function composeExtensions(
   if (present.length === 0) return undefined
   if (present.length === 1) return present[0]
   const seen = new Set<string>()
-  const specs: unknown[] = []
-  for (const ext of present) {
-    for (const spec of JSON.parse(ext.specsJson) as Array<{ name: string }>) {
-      if (seen.has(spec.name)) continue
-      seen.add(spec.name)
-      specs.push(spec)
-    }
+  const specs: HostToolSpec[] = []
+  for (const spec of present.flatMap(ext => ext.specs)) {
+    if (seen.has(spec.name)) continue
+    seen.add(spec.name)
+    specs.push(spec)
   }
   return {
-    specsJson: JSON.stringify(specs),
+    specs,
     handles: name => present.some(ext => ext.handles(name)),
     dispatch: call => {
       const owner = present.find(ext => ext.handles(call.tool_name))
@@ -122,9 +135,8 @@ export function composeExtensions(
   }
 }
 
-function isAskUserName(name: string): boolean {
-  const lower = name.toLowerCase()
-  return lower === ASK_USER_SPEC.name || lower === 'askuser'
+export function isAskUserName(name: string): boolean {
+  return isToolNamed(ASK_USER_SPEC, name)
 }
 
 export function errorResponse(call: HostToolCall, text: string): HostToolResponse {

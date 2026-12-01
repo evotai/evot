@@ -2,7 +2,7 @@ import { resolveRunInteraction } from '../../../src/term/app/run/run-interaction
 import { expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import { createSpinnerState, setSpinnerPhase, formatSpinnerLine } from '../../../src/term/widgets/spinner.js'
-import { createBackgroundOutputState } from '../../../src/term/app/background/background-panel.js'
+import { createBackgroundOutputState, formatLiveOutputView } from '../../../src/term/app/background/background-panel.js'
 import stringWidth from 'string-width'
 import { clipDisplayText } from '../../../src/ui/format.js'
 
@@ -67,6 +67,6 @@ test('command clipping respects grapheme width and background details retain ful
   expect(stringWidth(clipDisplayText(command, 12))).toBeLessThanOrEqual(12)
   expect(clipDisplayText('👨‍👩‍👧‍👦 hello', 3)).toBe('👨‍👩‍👧‍👦…')
   const state = createBackgroundOutputState({ task_id: 't', command, cwd: '/tmp', output_path: '/tmp/out', status: 'running', elapsed_ms: 10, exit_code: null, output_file_truncated: false, stopped_by_user: false }, 'output')
-  expect(state.items[0]?.preview?.join('\n')).toContain(command)
-  expect(state.items[0]?.preview?.join('\n')).toContain('Command')
+  expect(formatLiveOutputView(state).join('\n')).toContain(command)
+  expect(state.body).toContain('Command')
 })

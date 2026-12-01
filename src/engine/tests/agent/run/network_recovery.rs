@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 
 struct NetworkRecoveryProvider {
@@ -70,7 +71,7 @@ async fn network_returns_after_half_an_hour_and_recovers_without_esc() {
             path_guard: Arc::new(PathGuard::open()),
             prompt_cache_key: None,
         };
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_channel();
         let messages = agent_loop(
             vec![Message::user("continue my work").into()],
             &mut context,
@@ -99,7 +100,7 @@ async fn network_returns_after_half_an_hour_and_recovers_without_esc() {
             Some(AgentMessage::Llm(Message::Assistant { content, stop_reason: StopReason::Stop, .. }))
             if matches!(content.first(), Some(Content::Text { text }) if text == "automatically recovered")
         ));
-        let events = collect_events(rx);
+        let events = collect_events(rx).await;
         let retry_delays: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -145,7 +146,7 @@ async fn server_outages_keep_their_existing_quiet_probe_cadence() {
         path_guard: Arc::new(PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     agent_loop(
         vec![Message::user("hi").into()],
         &mut context,
@@ -155,6 +156,7 @@ async fn server_outages_keep_their_existing_quiet_probe_cadence() {
     )
     .await;
     let delays: Vec<_> = collect_events(rx)
+        .await
         .iter()
         .filter_map(|event| match event {
             AgentEvent::OutageWait { delay_ms, .. } => Some(*delay_ms),

@@ -94,6 +94,8 @@ export function decideReplControl(input: ReplControlInput): ReplControlAction[] 
   }
   if (overlay.kind === 'selector') return actions.concat({ kind: 'selector-key' })
   if (overlay.kind === 'ask-user') return actions.concat({ kind: 'ask-key' })
+  // The output view claims its own keys first; remaining chords are inert.
+  if (overlay.kind === 'background-output') return actions
 
   // ctrl+o toggles expanded view in both loading and idle states
   if (event.type === 'ctrl' && event.key === 'o') return actions.concat({ kind: 'toggle-expanded' })

@@ -275,7 +275,6 @@ impl TestHarness {
             get_follow_up_messages: get_follow_up,
             context_config: self.context_config,
             compaction_context: None,
-            compaction_fallback_context: None,
             initial_compaction_state: None,
             execution_limits: self.execution_limits,
             cache_config: self.cache_config,
@@ -296,11 +295,11 @@ impl TestHarness {
         };
 
         let prompt_msg = AgentMessage::Llm(Message::user(prompt));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_channel();
         let cancel = CancellationToken::new();
 
         let messages = agent_loop(vec![prompt_msg], &mut context, &config, tx, cancel).await;
-        let events = collect_events(rx);
+        let events = collect_events(rx).await;
 
         TestOutput {
             messages,
@@ -325,7 +324,6 @@ impl TestHarness {
             get_follow_up_messages: None,
             context_config: self.context_config,
             compaction_context: None,
-            compaction_fallback_context: None,
             initial_compaction_state: None,
             execution_limits: self.execution_limits,
             cache_config: self.cache_config,
@@ -345,11 +343,11 @@ impl TestHarness {
             prompt_cache_key: None,
         };
 
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_channel();
         let cancel = CancellationToken::new();
 
         let messages = agent_loop_continue(&mut context, &config, tx, cancel).await;
-        let events = collect_events(rx);
+        let events = collect_events(rx).await;
 
         TestOutput {
             messages,
@@ -502,12 +500,26 @@ impl TestOutput {
 // Public helpers for manual tests
 // ---------------------------------------------------------------------------
 
-pub fn collect_events(mut rx: mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent> {
-    let mut events = Vec::new();
-    while let Ok(e) = rx.try_recv() {
-        events.push(e);
-    }
-    events
+/// The loop's event channel, drained concurrently like the real consumer: the
+/// channel is bounded, so a test that read only after the loop returned would
+/// stall it once the buffer filled.
+pub fn event_channel() -> (mpsc::Sender<AgentEvent>, EventCollector) {
+    let (tx, mut rx) = mpsc::channel(64);
+    let drain = tokio::spawn(async move {
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            events.push(event);
+        }
+        events
+    });
+    (tx, EventCollector(drain))
+}
+
+/// Events received on an [`event_channel`], available once every sender is gone.
+pub struct EventCollector(tokio::task::JoinHandle<Vec<AgentEvent>>);
+
+pub async fn collect_events(collector: EventCollector) -> Vec<AgentEvent> {
+    collector.0.await.unwrap_or_default()
 }
 
 pub fn make_config(provider: MockProvider) -> AgentLoopConfig {
@@ -524,7 +536,6 @@ pub fn make_config(provider: MockProvider) -> AgentLoopConfig {
         get_follow_up_messages: None,
         context_config: None,
         compaction_context: None,
-        compaction_fallback_context: None,
         initial_compaction_state: None,
         execution_limits: None,
         cache_config: CacheConfig::default(),

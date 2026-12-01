@@ -36,24 +36,9 @@ impl UsageSummary {
     }
 }
 
-// ---------------------------------------------------------------------------
-// LlmCallMetrics — timing metrics for a single LLM streaming call
-// ---------------------------------------------------------------------------
-
-/// Timing metrics for a single LLM streaming call.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct LlmCallMetrics {
-    /// Total wall-clock time (ms).
-    pub duration_ms: u64,
-    /// Time to first byte — request start to stream start (ms).
-    pub ttfb_ms: u64,
-    /// Time to first token — request start to first text/thinking delta (ms).
-    pub ttft_ms: u64,
-    /// Streaming duration — first delta to completion (ms).
-    pub streaming_ms: u64,
-    /// Number of delta chunks received.
-    pub chunk_count: u64,
-}
+/// Timing metrics for a single LLM streaming call. Same wire shape as the
+/// engine type, so the app persists it directly.
+pub use evot_engine::types::LlmCallMetrics;
 
 // ---------------------------------------------------------------------------
 // ToolAggStats — aggregated stats for a single tool across a run

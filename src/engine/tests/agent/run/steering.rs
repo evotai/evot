@@ -7,6 +7,7 @@ use evotengine::types::AgentContext;
 use evotengine::*;
 
 use super::common::ProgressTool;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::TestHarness;
 
@@ -63,7 +64,7 @@ async fn follow_ups_wait_for_all_tools_and_enter_context_one_at_a_time() {
         path_guard: Arc::new(PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     agent_loop(
         vec![AgentMessage::Llm(Message::user("queue-A"))],
         &mut context,

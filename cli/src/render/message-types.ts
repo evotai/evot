@@ -154,10 +154,42 @@ export interface MessageStats {
 // Verbose events
 // ---------------------------------------------------------------------------
 
-export interface VerboseEvent {
-  kind: 'llm_call' | 'llm_retry' | 'llm_completed' | 'compact_call' | 'compact_done'
+/**
+ * The scrollback card a runtime event becomes, built from the event payload.
+ * `text` on the event stays the log form; cards never parse it back.
+ */
+export type EventCard =
+  | {
+      kind: 'llm'
+      /** `✗` failed call, `↻` retry, `⚠` notice. */
+      mark: '✗' | '↻' | '⚠'
+      /** Headline argument: the model, or `retry`. */
+      title: string
+      meta: string[]
+      /** Raw provider message; cards print a presentation of it, never the text. */
+      error?: string
+    }
+  | {
+      kind: 'compact'
+      /** The token transition, `70k → 63k`, or empty. */
+      arg: string
+      meta: string[]
+      /** Context gauge without the saving the headline states. */
+      context?: string
+      body: string[]
+    }
+
+/** A formatted runtime event: the log text plus the card it may become. */
+export interface EventText {
   text: string
+  card?: EventCard
+}
+
+export interface VerboseEvent extends EventText {
+  kind: 'llm_call' | 'llm_retry' | 'llm_completed' | 'compact_call' | 'compact_done'
   expandedText?: string
+  /** Attempt number of an `llm_call`; above zero for a re-attempt. */
+  attempt?: number
 }
 
 // ---------------------------------------------------------------------------

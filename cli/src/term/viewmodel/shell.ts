@@ -1,11 +1,11 @@
-import type { OverlayState } from '../app/selector/overlay-state.js'
-import { isBackgroundSelector, isCommandSelector } from '../../ui/selector-identity.js'
+import { backgroundPanel, type OverlayState } from '../app/selector/overlay-state.js'
+import { isCommandSelector } from '../../ui/selector-identity.js'
 import type { SelectorState } from '../../ui/selector.js'
 import type { RenderFrame } from '../screen/render-frame.js'
 import type { PreviewViewport } from '../../ui/preview-scroll.js'
 import { buildCommandSelectorRegion } from './command-selector.js'
 import { buildAskRegionLines } from './ask.js'
-import { buildSelectorRegionLines } from './selector.js'
+import { buildBackgroundOutputRegionLines, buildSelectorRegionLines } from './selector.js'
 import { buildHelpPage } from './help.js'
 import { buildPromptBlocks, type PromptVMInput } from './prompt.js'
 import { buildPromptFooterBlocks } from './prompt-footer.js'
@@ -67,11 +67,13 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     return commandFrame(overlay.state, true)
   }
   if (overlay.kind === 'none' && preview?.kind === 'selector') return commandFrame(preview.state, false)
-  if (overlay.kind === 'selector' || overlay.kind === 'ask-user') {
+  if (overlay.kind === 'selector' || overlay.kind === 'ask-user' || overlay.kind === 'background-output') {
     const surfaceLines = overlay.kind === 'selector'
       ? buildSelectorRegionLines(overlay.state, prompt.columns, prompt.rows)
-      : buildAskRegionLines(overlay.state, prompt.columns)
-    const footerPrompt = overlay.kind === 'selector' && isBackgroundSelector(overlay.state)
+      : overlay.kind === 'background-output'
+        ? buildBackgroundOutputRegionLines(overlay.state, prompt.columns, prompt.rows)
+        : buildAskRegionLines(overlay.state, prompt.columns)
+    const footerPrompt = backgroundPanel(overlay)
       ? { ...prompt, backgroundProcessCount: 0 }
       : { ...prompt, backgroundPanelDownAvailable: false }
     return {

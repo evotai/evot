@@ -10,10 +10,10 @@ use evotengine::provider::StreamOutcome;
 use evotengine::provider::StreamProvider;
 use evotengine::types::AgentContext;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::MockTool;
 use crate::fixtures::agent_harness::TestHarness;
@@ -126,7 +126,7 @@ async fn test_aborted_usage_compacts_only_before_next_explicit_prompt() {
         prompt_cache_key: None,
     };
 
-    let (first_tx, first_rx) = mpsc::unbounded_channel();
+    let (first_tx, first_rx) = event_channel();
     agent_loop(
         vec![AgentMessage::Llm(Message::user("first prompt"))],
         &mut context,
@@ -135,12 +135,12 @@ async fn test_aborted_usage_compacts_only_before_next_explicit_prompt() {
         CancellationToken::new(),
     )
     .await;
-    let first_events = collect_events(first_rx);
+    let first_events = collect_events(first_rx).await;
     assert!(first_events
         .iter()
         .all(|event| !matches!(event, AgentEvent::ContextCompactionEnd { .. })));
 
-    let (second_tx, second_rx) = mpsc::unbounded_channel();
+    let (second_tx, second_rx) = event_channel();
     agent_loop(
         vec![AgentMessage::Llm(Message::user("second prompt"))],
         &mut context,
@@ -149,7 +149,7 @@ async fn test_aborted_usage_compacts_only_before_next_explicit_prompt() {
         CancellationToken::new(),
     )
     .await;
-    let second_events = collect_events(second_rx);
+    let second_events = collect_events(second_rx).await;
     let compact_index = second_events
         .iter()
         .position(|event| matches!(event, AgentEvent::ContextCompactionEnd { .. }))
@@ -302,11 +302,11 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("read the file"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     assert!(
         events
             .iter()
@@ -490,11 +490,11 @@ async fn test_non_overflow_error_compacts_from_usage_anchor() {
         "trigger overload {}",
         "x".repeat(1_000)
     )));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     // The previous assistant remains below threshold at prompt time; this
     // compaction comes from the final error plus its anchored trailing estimate.
@@ -615,7 +615,7 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
         prompt_cache_key: None,
     };
     let prompt = AgentMessage::Llm(Message::user("continue"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let new_messages = agent_loop(
         vec![prompt],
@@ -625,7 +625,7 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     assert!(events
@@ -790,7 +790,7 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     agent_loop(
         vec![AgentMessage::Llm(Message::user("next prompt"))],
@@ -800,7 +800,7 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert!(events
         .iter()
@@ -927,7 +927,7 @@ async fn test_sanitized_413_compacts_and_retries_once() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let new_messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("continue"))],
@@ -937,7 +937,7 @@ async fn test_sanitized_413_compacts_and_retries_once() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     let request_chars = provider.request_chars.lock();
@@ -1063,7 +1063,7 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let new_messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("continue"))],
@@ -1073,7 +1073,7 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
     assert!(
@@ -1150,7 +1150,7 @@ async fn test_unrecoverable_overflow_surfaces_visible_error() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     agent_loop(
         vec![AgentMessage::Llm(Message::user("continue"))],
@@ -1160,7 +1160,7 @@ async fn test_unrecoverable_overflow_surfaces_visible_error() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert!(events
@@ -1376,7 +1376,7 @@ async fn test_failed_summarizer_still_sends_the_main_request() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     agent_loop(
         vec![AgentMessage::Llm(Message::user("next prompt"))],
@@ -1386,7 +1386,7 @@ async fn test_failed_summarizer_still_sends_the_main_request() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert!(
         provider
@@ -1638,7 +1638,7 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     agent_loop(
         vec![AgentMessage::Llm(Message::user("dump everything"))],
         &mut context,
@@ -1647,7 +1647,7 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let compaction_ends: Vec<usize> = events
         .iter()
@@ -1743,7 +1743,7 @@ async fn test_tool_turn_compacts_when_real_usage_passes_the_threshold_first() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     agent_loop(
         vec![AgentMessage::Llm(Message::user("dump everything"))],
         &mut context,
@@ -1752,7 +1752,7 @@ async fn test_tool_turn_compacts_when_real_usage_passes_the_threshold_first() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let started = events.iter().position(|event| {
         matches!(event, AgentEvent::ContextCompactionStarted {
@@ -2169,7 +2169,7 @@ async fn test_refusal_compacts_and_retries_once() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     let new_messages = agent_loop(
         vec![AgentMessage::Llm(Message::user("continue"))],
@@ -2179,7 +2179,7 @@ async fn test_refusal_compacts_and_retries_once() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
     assert!(events
@@ -2279,7 +2279,7 @@ async fn test_repeated_refusal_stops_after_one_retry() {
         path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
         prompt_cache_key: None,
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
 
     agent_loop(
         vec![AgentMessage::Llm(Message::user("continue"))],
@@ -2289,7 +2289,7 @@ async fn test_repeated_refusal_stops_after_one_retry() {
         CancellationToken::new(),
     )
     .await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
     assert!(events.iter().any(|event| matches!(

@@ -47,9 +47,9 @@ impl OpenAiResponsesProvider {
             config.model, url
         );
 
-        let response = send(&url, model_config, &config, body).await?;
-        let response = http::check_error_status(response).await?;
-        match http::classify_response(&response) {
+        let (response, kind) =
+            http::open_stream(request(&url, model_config, &config)?, &url, body).await?;
+        match kind {
             http::StreamResponseKind::Streaming => {
                 sse_decode::decode_sse_stream(response, tx, cancel, &config).await
             }
@@ -63,12 +63,11 @@ impl OpenAiResponsesProvider {
     }
 }
 
-async fn send(
+fn request(
     url: &str,
     model_config: &ModelConfig,
     config: &StreamConfig,
-    body: serde_json::Value,
-) -> Result<reqwest::Response, ProviderError> {
+) -> Result<reqwest::RequestBuilder, ProviderError> {
     let client = config.http_client()?;
     let mut builder = client
         .post(url)
@@ -83,5 +82,5 @@ async fn send(
     for (key, value) in model_config.headers() {
         builder = builder.header(key, value);
     }
-    http::send_json_stream_request(builder, url, body).await
+    Ok(builder)
 }

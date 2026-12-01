@@ -66,7 +66,7 @@ test('a blocked LLM request is a privacy card, not "Invalid request"', () => {
   const event = formatLlmCallCompleted({ model: 'claude', turn: 2, duration_ms: 3, error: `Invalid request: ${BLOCKED_LLM}` })
   // Without the record (an older addon, or a block another process made):
   // the kinds the error named, nothing invented about where they sat.
-  const card = buildEventCard(event.text)
+  const card = buildEventCard(event.card!)
   expect(texts(card)).toEqual([
     '⊘ privacy  blocked request',
     '  ✗ · nothing was sent · contains API_KEY · PRIVATE_KEY',
@@ -86,7 +86,7 @@ test('with the record, the blocked card says which model, where the values sat a
     rules: [{ rule: 'secrets.ssh-private-key', values: 1 }],
     origins: [{ at: 'Bash result', label: 'cat ~/.ssh/id_ed25519', n: 1 }],
   }
-  expect(texts(buildEventCard(event.text, () => detail))).toEqual([
+  expect(texts(buildEventCard(event.card!, () => detail))).toEqual([
     '⊘ privacy  blocked request → claude-opus-5.5 · evot-pro-anthropic',
     '  ✗ · nothing was sent · contains PRIVATE_KEY ×1',
     '  SSH private key block',
@@ -101,7 +101,7 @@ test('with the record, the blocked card says which model, where the values sat a
     rules: [{ rule: 'core.file-assignment', values: 87 }, { rule: 'known', values: 9 }, { rule: 'secrets.bare-key-field', values: 1 }, { rule: 'x', values: 1 }],
     origins: [{ at: 'Bash result', label: "ssh db0-aws 'cat ~/perf/config.toml'", n: 224 }, { at: 'user', n: 9 }],
   }
-  const rows = texts(buildEventCard(event.text, () => many))
+  const rows = texts(buildEventCard(event.card!, () => many))
   expect(rows[3]).toBe('  Request findings (not all blocked) in: Bash result "ssh db0-aws \'cat ~/perf/config.toml\'" ×224 · user ×9')
   expect(rows[4]).toBe('  by rule: core.file-assignment 87 · known 9 · secrets.bare-key-field · +1 more')
 })

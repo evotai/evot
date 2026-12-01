@@ -29,7 +29,8 @@ import { closeCompletion, getEditorText, insertText, showCompletions } from '../
 import { buildHelpPage } from '../viewmodel/help.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import type { KeyEvent } from '../../ui/keys.js'
-import { SELECTOR_OWNER, isBackgroundSelector, isCommandSelector } from '../../ui/selector-identity.js'
+import { SELECTOR_OWNER, isCommandSelector } from '../../ui/selector-identity.js'
+import { backgroundPanel } from '../app/selector/overlay-state.js'
 import { selectorClearQuery } from '../../ui/selector.js'
 
 /** What this controller needs from the host. Looked up lazily on every use. */
@@ -159,7 +160,7 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
     // The panel claims its own gestures (enter / x / X / esc) before the
     // generic selector handling, which would otherwise treat them as filter
     // input or a plain selection.
-    if (st.overlay.kind === 'selector' && isBackgroundSelector(st.overlay.state)) {
+    if (backgroundPanel(st.overlay)) {
       if (deps.backgroundTerminals.handlePanelKey(event)) return
     }
 

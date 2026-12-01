@@ -22,7 +22,6 @@ import type { UIToolCall } from '../../../render/message-types.js'
 
 export function backgroundChipLabel(count:number) { return `${count} background ${count === 1 ? 'shell' : 'shells'} running` }
 export const BACKGROUND_PANEL_TITLE = 'Background'
-export const BACKGROUND_OUTPUT_TITLE = 'Background output'
 
 /**
  * Gesture advertised at the prompt while background work is live.
@@ -304,25 +303,36 @@ export function backgroundPanelHints(
 /** Output lines shown in the live tail view. */
 export const OUTPUT_TAIL_LINES = 200
 
+/** The dedicated, full-width live output view of one task. */
+export interface BackgroundOutputState {
+  taskId: string
+  status: BackgroundProcess['status']
+  /** Status row text after the mark: `running · 3s`. */
+  statusDetail: string
+  /** Pinned rows under the status: output path, capped file, hidden lines. */
+  notices: string[]
+  /** `Command` and `Output` sections; frozen while the user reads back. */
+  body: string[]
+  hints: Hint[]
+  /** Opened straight from the prompt, so leaving closes instead of going back. */
+  returnToPrompt: boolean
+  /** First visible body row; undefined follows the tail. */
+  scrollOffset?: number
+}
+
 /** Build the dedicated, full-width live output view for one task. */
 export function createBackgroundOutputState(
   process: BackgroundProcess,
   output: string,
   returnToPrompt = false,
-): SelectorState {
-  const safeOutput = sanitizeTerminalOutput(output)
+): BackgroundOutputState {
   return {
-    ...createAppSelectorState('backgroundOutput', BACKGROUND_OUTPUT_TITLE, [{
-      id: process.task_id,
-      label: formatCommandLabel(process.command),
-      detail: formatStatusDetail(process),
-      preview: formatLiveOutputView(process, safeOutput),
-    }]),
-    presentation: 'background-output',
-    subtitle: process.task_id.slice(0, 8),
-    noFilter: true,
-    outputView: { returnToPrompt },
+    taskId: process.task_id,
+    status: process.status,
+    statusDetail: formatStatusDetail(process),
+    ...liveOutputParts(process, sanitizeTerminalOutput(output)),
     hints: backgroundOutputHints(process, returnToPrompt),
+    returnToPrompt,
   }
 }
 
@@ -343,42 +353,48 @@ export function sanitizeTerminalOutput(output: string): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
 }
 
-/** Pinned metadata, a blank separator, then the tail-following body. */
-export function formatLiveOutputView(process: BackgroundProcess, output: string): string[] {
+function liveOutputParts(process: BackgroundProcess, output: string): Pick<BackgroundOutputState, 'notices' | 'body'> {
   const normalized = output.endsWith('\n') ? output.slice(0, -1) : output
   const all = normalized.length === 0 ? [] : normalized.split('\n')
   const visible = all.slice(-OUTPUT_TAIL_LINES)
   const hidden = all.length - visible.length
-  const body = visible.length === 0 ? ['(no output yet)'] : visible
-  return [
-    `  ${STATUS_MARK[process.status]} · ${formatStatusDetail(process)}`,
-    `  Output: ${sanitizeTerminalOutput(process.output_path)}`,
-    ...(process.output_file_truncated
-      ? ['  ⚠ output file was capped; earlier output was dropped']
-      : []),
-    ...(hidden > 0 ? [`  … ${hidden} earlier ${hidden === 1 ? 'line' : 'lines'}`] : []),
-    '',
-    'Command',
-    ...sanitizeTerminalOutput(process.command).split('\n'),
-    '',
-    'Output',
-    ...body,
-  ]
+  return {
+    notices: [
+      `  Output: ${sanitizeTerminalOutput(process.output_path)}`,
+      ...(process.output_file_truncated ? [OUTPUT_CAPPED_NOTICE] : []),
+      ...(hidden > 0 ? [`  … ${hidden} earlier ${hidden === 1 ? 'line' : 'lines'}`] : []),
+    ],
+    body: [
+      'Command',
+      ...sanitizeTerminalOutput(process.command).split('\n'),
+      '',
+      'Output',
+      ...(visible.length === 0 ? [NO_OUTPUT_YET] : visible),
+    ],
+  }
 }
 
-export function backgroundOutputRows(state: SelectorState, columns: number): string[] {
-  const preview = state.items[0]?.preview ?? ['', '(no output yet)']
-  const split = preview.indexOf('')
-  const body = split < 0 ? preview : preview.slice(split + 1)
+export const NO_OUTPUT_YET = '(no output yet)'
+export const OUTPUT_CAPPED_NOTICE = '  ⚠ output file was capped; earlier output was dropped'
+
+/** The status mark of a task, as its rows show it. */
+export function backgroundStatusMark(status: BackgroundProcess['status']): string {
+  return STATUS_MARK[status]
+}
+
+/** Pinned metadata, a blank separator, then the body, as plain text. */
+export function formatLiveOutputView(state: BackgroundOutputState): string[] {
+  return [`  ${STATUS_MARK[state.status]} · ${state.statusDetail}`, ...state.notices, '', ...state.body]
+}
+
+export function backgroundOutputRows(state: BackgroundOutputState, columns: number): string[] {
   const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80
-  return body.flatMap(entry => wrapTextWithAnsi(entry, Math.max(1, width - 2)))
+  return state.body.flatMap(entry => wrapTextWithAnsi(entry, Math.max(1, width - 2)))
 }
 
-/** Pinned lines above the body: title and status, plus the capped-file warning. */
-export function backgroundOutputHeaderLines(state: SelectorState): string[] {
-  const preview = state.items[0]?.preview ?? []
-  const split = preview.indexOf('')
-  return split < 0 ? [] : preview.slice(0, split)
+/** The capped-file warning, the one notice pinned in the TUI header. */
+export function backgroundOutputWarnings(state: BackgroundOutputState): string[] {
+  return state.notices.filter(text => text === OUTPUT_CAPPED_NOTICE)
 }
 
 /**
@@ -394,9 +410,8 @@ export function backgroundOutputBudget(rows: number): number {
 const OUTPUT_FOOTER_LINES = 2
 
 /** Header rows: title and status, plus one per warning. */
-function outputHeaderHeight(state: SelectorState): number {
-  const warnings = backgroundOutputHeaderLines(state).filter(text => text.includes('output file was capped'))
-  return 2 + warnings.length
+function outputHeaderHeight(state: BackgroundOutputState): number {
+  return 2 + backgroundOutputWarnings(state).length
 }
 
 export interface BackgroundOutputViewport {
@@ -415,20 +430,20 @@ export interface BackgroundOutputViewport {
 /**
  * Body window for the output overlay.
  *
- * `outputView.scrollOffset` is the first visible body row; undefined follows
+ * `scrollOffset` is the first visible body row; undefined follows
  * the tail. The window is always `height` rows when the body is that long, and
  * the whole body otherwise, so scrolling never changes the overlay's height:
  * the composer and footer below it stay exactly where they are.
  */
 export function backgroundOutputViewport(
-  state: SelectorState,
+  state: BackgroundOutputState,
   columns: number,
   rows: number,
 ): BackgroundOutputViewport {
   const body = backgroundOutputRows(state, columns)
   const height = Math.max(1, backgroundOutputBudget(rows) - outputHeaderHeight(state) - OUTPUT_FOOTER_LINES)
   const maxStart = Math.max(0, body.length - height)
-  const offset = state.outputView?.scrollOffset
+  const offset = state.scrollOffset
   const following = offset === undefined || offset >= maxStart
   const start = following ? maxStart : Math.max(0, offset)
   return { body, height, start, end: Math.min(body.length, start + height), following }
@@ -493,22 +508,15 @@ export function formatOutputPosition(viewport: BackgroundOutputViewport): string
 
 /** Replace status and tail while preserving the open output view. */
 export function refreshBackgroundOutputState(
-  state: SelectorState,
+  state: BackgroundOutputState,
   process: BackgroundProcess,
   output: string,
-): SelectorState {
-  const next = createBackgroundOutputState(process, output, state.outputView?.returnToPrompt)
+): BackgroundOutputState {
+  const next = createBackgroundOutputState(process, output, state.returnToPrompt)
   // Freeze the captured body while reading older output. A moving file tail
   // must not move the user's reading position (even when lines repeat).
-  if (state.outputView?.scrollOffset !== undefined) {
-    const previous = state.items[0]?.preview ?? []
-    const preview = next.items[0]?.preview
-    if (preview && previous.includes('')) {
-      const frozenBody = previous.slice(previous.indexOf('') + 1)
-      preview.splice(preview.indexOf('') + 1, Infinity, ...frozenBody)
-    }
-  }
-  return { ...next, query: state.query, outputView: state.outputView }
+  if (state.scrollOffset !== undefined) return { ...next, body: state.body, scrollOffset: state.scrollOffset }
+  return next
 }
 
 const STATUS_MARK: Record<BackgroundProcess['status'], string> = {

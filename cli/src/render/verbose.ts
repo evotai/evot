@@ -7,6 +7,7 @@
 import { formatDuration, humanTokens, renderBar } from '../ui/format.js'
 import { formatCacheHitPercent } from './cache.js'
 import { streamTokenRate } from './stream-rate.js'
+import type { EventCard, EventText } from './message-types.js'
 
 interface MessageStats {
   user_count?: number
@@ -45,11 +46,24 @@ function msgBreakdown(ms: MessageStats | undefined): string {
   return parts.length > 0 ? ` · ${parts.join(' / ')}` : ''
 }
 
-function contextLine(used: number, contextWindow: number, saved?: number): string | undefined {
+function contextGauge(used: number, contextWindow: number): string | undefined {
   if (contextWindow <= 0 || used <= 0) return undefined
   const pct = ((used / contextWindow) * 100).toFixed(0)
+  return `${renderBar(used, contextWindow, 20)}   ${humanTokens(used)} / ${humanTokens(contextWindow)} · ${pct}%`
+}
+
+function contextLine(used: number, contextWindow: number, saved?: number): string | undefined {
+  const gauge = contextGauge(used, contextWindow)
+  if (!gauge) return undefined
   const suffix = saved && saved > 0 ? `  (−${humanTokens(saved)})` : ''
-  return `    context   ${renderBar(used, contextWindow, 20)}   ${humanTokens(used)} / ${humanTokens(contextWindow)} · ${pct}%${suffix}`
+  return `    context   ${gauge}${suffix}`
+}
+
+/** `[LLM] <mark> · a · b` plus the `    error     <msg>` tail the log keeps. */
+function llmEvent(card: Extract<EventCard, { kind: 'llm' }>, head: string[]): EventText {
+  const lines = [`[LLM] ${card.mark} · ${head.join(' · ')}`]
+  if (card.error) lines.push(`    error     ${card.error}`)
+  return { text: lines.join('\n'), card }
 }
 
 function roleTokensLine(parts: string[]): string | undefined {
@@ -180,24 +194,23 @@ export function formatLlmCallStarted(data: Record<string, unknown>): string {
   return lines.join('\n')
 }
 
-export function formatLlmCallRetry(data: Record<string, unknown>): string {
+export function formatLlmCallRetry(data: Record<string, unknown>): EventText {
   const attempt = (data.attempt as number) ?? 0
   const maxRetries = (data.max_retries as number) ?? 0
   const delayMs = (data.retry_delay_ms as number) ?? (data.delay_ms as number) ?? 0
   const error = (data.error as string) ?? ''
   const seconds = Math.max(0, Math.round(delayMs / 1000))
   const unit = seconds === 1 ? 'second' : 'seconds'
-  const attemptStr = maxRetries > 0 ? ` · attempt ${attempt}/${maxRetries}` : ` · attempt ${attempt}`
-  const lines = [`[LLM] ↻ · retrying in ${seconds} ${unit}${attemptStr}`]
-  if (error) lines.push(`    error     ${error}`)
-  return lines.join('\n')
+  const meta = [`retrying in ${seconds} ${unit}`, maxRetries > 0 ? `attempt ${attempt}/${maxRetries}` : `attempt ${attempt}`]
+  return llmEvent({ kind: 'llm', mark: '↻', title: 'retry', meta, ...(error ? { error } : {}) }, meta)
 }
 
-export function formatLongWaitError(model: string, error: string, delayMs: number): string {
+export function formatLongWaitError(model: string, error: string, delayMs: number): EventText {
   const requestedModel = sanitizeProviderText(model, 80) || 'unknown'
   const reason = sanitizeProviderText(error, 400) || 'Rate limit exceeded.'
   const seconds = Math.max(0, Math.ceil(delayMs / 1000))
-  return `[LLM] ⚠ · ${requestedModel} · quota unavailable · retry in ${formatWaitDuration(seconds)}\n    error     ${reason}`
+  const meta = ['quota unavailable', `retry in ${formatWaitDuration(seconds)}`]
+  return llmEvent({ kind: 'llm', mark: '⚠', title: requestedModel, meta, error: reason }, [requestedModel, ...meta])
 }
 
 function sanitizeProviderText(value: string, maxChars: number): string {
@@ -223,7 +236,7 @@ function formatWaitDuration(totalSeconds: number): string {
 // LLM call completed
 // ---------------------------------------------------------------------------
 
-export function formatLlmCallCompleted(data: Record<string, unknown>): { text: string; expandedText?: string } {
+export function formatLlmCallCompleted(data: Record<string, unknown>): EventText & { expandedText?: string } {
   const model = data.model as string | undefined
   // Model that actually served the response (e.g. Anthropic server-side
   // fallback claude-fable-5 → claude-opus-4-8). Only surfaced when it
@@ -237,7 +250,9 @@ export function formatLlmCallCompleted(data: Record<string, unknown>): { text: s
   const durationMs = (data.duration_ms as number) ?? metrics?.duration_ms ?? 0
 
   if (error) {
-    return { text: `[LLM] ✗ · ${model ?? 'unknown'}${turn != null ? ` · turn ${turn}` : ''} · ${formatDuration(durationMs)}\n    error     ${error}` }
+    const title = model ?? 'unknown'
+    const meta = [...(turn != null ? [`turn ${turn}`] : []), formatDuration(durationMs)]
+    return llmEvent({ kind: 'llm', mark: '✗', title, meta, error }, [title, ...meta])
   }
 
   const inputTok = usage?.input ?? (data.input_tokens as number) ?? 0
@@ -302,10 +317,16 @@ export function formatCompactionStarted(data: Record<string, unknown>): string {
 // Context compaction completed
 // ---------------------------------------------------------------------------
 
-export function formatCompactionCompleted(data: Record<string, unknown>): string {
+/** `[COMPACT] ✓ · …` for the log; a card unless compaction was skipped. */
+function compactEvent(head: string[], card?: Omit<Extract<EventCard, { kind: 'compact' }>, 'kind'>, detail: string[] = []): EventText {
+  const text = [`[COMPACT] ✓ · ${head.join(' · ')}`, ...detail].join('\n')
+  return card ? { text, card: { kind: 'compact', ...card } } : { text }
+}
+
+export function formatCompactionCompleted(data: Record<string, unknown>): EventText {
   const result = data.result as Record<string, unknown> | undefined
 
-  if (!result) return '[COMPACT] ✓ · done'
+  if (!result) return compactEvent(['done'], { arg: '', meta: ['done'], body: [] })
 
   const type = (result.type as string) ?? 'done'
 
@@ -315,9 +336,9 @@ export function formatCompactionCompleted(data: Record<string, unknown>): string
       const estTokens = (data.estimated_tokens as number) ?? 0
       if (contextWindow > 0 && estTokens > 0) {
         const pct = ((estTokens / contextWindow) * 100).toFixed(0)
-        return `[COMPACT] ✓ · skipped · within budget · ${humanTokens(estTokens)} / ${humanTokens(contextWindow)} · ${pct}%`
+        return compactEvent(['skipped', 'within budget', `${humanTokens(estTokens)} / ${humanTokens(contextWindow)}`, `${pct}%`])
       }
-      return '[COMPACT] ✓ · skipped · within budget'
+      return compactEvent(['skipped', 'within budget'])
     }
 
     case 'run_once_cleared': {
@@ -326,14 +347,14 @@ export function formatCompactionCompleted(data: Record<string, unknown>): string
       const after = (result.after_estimated_tokens as number) ?? 0
       const savedPct = before > 0 ? ((saved / before) * 100).toFixed(0) : '0'
       const contextWindow = (data.context_window as number) ?? 0
-
-      const lines: string[] = []
-      lines.push(`[COMPACT] ✓ · cleared · ${humanTokens(before)} → ${humanTokens(after)} · saved ${humanTokens(saved)} (${savedPct}%)`)
-
+      const arg = `${humanTokens(before)} → ${humanTokens(after)}`
+      const savedLabel = `saved ${humanTokens(saved)} (${savedPct}%)`
       const ctx = contextLine(after, contextWindow, saved)
-      if (ctx) lines.push(ctx)
-
-      return lines.join('\n')
+      return compactEvent(
+        ['cleared', arg, savedLabel],
+        { arg, meta: ['cleared', savedLabel], context: contextGauge(after, contextWindow), body: [] },
+        ctx ? [ctx] : [],
+      )
     }
 
     case 'compacted': {
@@ -349,8 +370,8 @@ export function formatCompactionCompleted(data: Record<string, unknown>): string
       const method = (result.method as string | undefined) ?? 'local'
       const remoteBlobBytes = (result.remote_blob_bytes as number | undefined) ?? 0
       const blobLabel = remoteBlobBytes > 0
-        ? ` · blob ${remoteBlobBytes >= 1024 ? `${(remoteBlobBytes / 1024).toFixed(1)} KB` : `${remoteBlobBytes} B`}`
-        : ''
+        ? [`blob ${remoteBlobBytes >= 1024 ? `${(remoteBlobBytes / 1024).toFixed(1)} KB` : `${remoteBlobBytes} B`}`]
+        : []
       const reason = (data.reason as string | undefined) ?? 'threshold'
       const reasonLabel = reason === 'overflow'
         ? 'overflow recovery'
@@ -360,31 +381,41 @@ export function formatCompactionCompleted(data: Record<string, unknown>): string
 
       // Preserve the meaning of historical pruning records without an active capability.
       const methodLabel = method === 'prune'
-        ? 'legacy prune · no summary'
+        ? ['legacy prune', 'no summary']
         : method === 'remote'
-          ? 'remote'
+          ? ['remote']
           : method === 'remote_failed_local'
-            ? 'remote failed → local'
-            : 'local'
+            ? ['remote failed → local']
+            : ['local']
       const summary = method === 'prune'
         ? `removed ${evicted} stale tool msgs`
         : `evicted ${evicted} msgs · reclaimed ${reclaimed}`
-
-      const lines: string[] = []
-      lines.push(`[COMPACT] ✓ · ${methodLabel} · ${reasonLabel} · ${beforeMsgs} → ${afterMsgs} msgs · ${humanTokens(before)} → ${humanTokens(after)} · saved ${humanTokens(saved)} (${savedPct}%)${blobLabel}`)
-
-      const ctx = contextLine(after, contextWindow, saved)
-      if (ctx) lines.push(ctx)
+      const arg = `${humanTokens(before)} → ${humanTokens(after)}`
+      const savedLabel = `saved ${humanTokens(saved)} (${savedPct}%)`
       const fallbackReason = typeof result.fallback_reason === 'string'
         ? result.fallback_reason.replace(/\s+/g, ' ').trim().slice(0, 240)
         : ''
-      if (fallbackReason) lines.push(`    fallback  ${fallbackReason}`)
-      lines.push(`    summary   ${summary}`)
 
-      return lines.join('\n')
+      const detail: string[] = []
+      const ctx = contextLine(after, contextWindow, saved)
+      if (ctx) detail.push(ctx)
+      if (fallbackReason) detail.push(`    fallback  ${fallbackReason}`)
+      detail.push(`    summary   ${summary}`)
+
+      // The card drops the message-count transition: the token transition
+      // and the context gauge already say it, and the log keeps it.
+      return compactEvent(
+        [...methodLabel, reasonLabel, `${beforeMsgs} → ${afterMsgs} msgs`, arg, savedLabel, ...blobLabel],
+        {
+          arg, meta: [...methodLabel, reasonLabel, savedLabel, ...blobLabel],
+          context: contextGauge(after, contextWindow),
+          body: [...(fallbackReason ? [fallbackReason] : []), summary],
+        },
+        detail,
+      )
     }
 
     default:
-      return `[COMPACT] ✓ · ${type}`
+      return compactEvent([type], { arg: '', meta: [type], body: [] })
   }
 }

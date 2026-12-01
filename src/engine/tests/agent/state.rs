@@ -376,7 +376,9 @@ async fn test_resume() {
     }));
     agent.append_message(AgentMessage::Llm(Message::user("Please try again")));
 
-    let (_handle, mut rx) = agent.resume().await;
+    let (_handle, mut rx) = agent
+        .resume(tokio_util::sync::CancellationToken::new())
+        .await;
 
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {

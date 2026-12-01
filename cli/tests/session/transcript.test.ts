@@ -5,6 +5,14 @@ import { assistantMessageToOutputLines } from '../../src/render/assistant.js'
 import { buildOutputBlocks } from '../../src/term/viewmodel/output.js'
 import { blocksToLines } from '../../src/term/viewmodel/types.js'
 import stripAnsi from 'strip-ansi'
+import { formatLlmCallCompleted, formatLlmCallRetry } from '../../src/render/verbose.js'
+
+const failedCall = (model: string, turn: number, durationMs: number, error: string) =>
+  ({ kind: 'llm_completed' as const, ...formatLlmCallCompleted({ model, turn, duration_ms: durationMs, error }) })
+const finishedCall = (model: string, turn: number, durationMs: number) =>
+  ({ kind: 'llm_completed' as const, ...formatLlmCallCompleted({ model, turn, duration_ms: durationMs }) })
+const retryCall = (seconds: number, attempt: number, error: string) =>
+  ({ kind: 'llm_retry' as const, ...formatLlmCallRetry({ attempt, max_retries: 10, retry_delay_ms: seconds * 1000, error }) })
 
 describe('transcript conversion', () => {
   test('replays saved privacy cards at their transcript position in either view', () => {
@@ -258,8 +266,8 @@ describe('transcript conversion', () => {
       text: 'recovered',
       timestamp: 0,
       verboseEvents: [1, 2, 3, 4].flatMap(n => ([
-        { kind: 'llm_completed' as const, text: `[LLM] ✗ · claude-opus-5 · turn 27 · 830ms\n    error     ${err}` },
-        { kind: 'llm_retry' as const, text: `[LLM] ↻ · retrying in ${n} seconds · attempt ${n}/10\n    error     ${err}` },
+        failedCall('claude-opus-5', 27, 830, err),
+        retryCall(n, n, err),
       ])),
     }]
 
@@ -281,9 +289,9 @@ describe('transcript conversion', () => {
       text: 'done',
       timestamp: 0,
       verboseEvents: [
-        { kind: 'llm_retry' as const, text: '[LLM] ↻ · retrying in 2 seconds · attempt 1/10\n    error     Overloaded: HTTP 529' },
-        { kind: 'llm_completed' as const, text: '[LLM] ✓ · claude-opus-5 · turn 28 · 900ms · 40 tok/s' },
-        { kind: 'llm_completed' as const, text: '[LLM] ✗ · claude-opus-5 · turn 29 · 120ms\n    error     API error: HTTP 500' },
+        retryCall(2, 1, 'Overloaded: HTTP 529'),
+        finishedCall('claude-opus-5', 28, 900),
+        failedCall('claude-opus-5', 29, 120, 'API error: HTTP 500'),
       ],
     }]
 
@@ -299,10 +307,10 @@ describe('transcript conversion', () => {
     // lands on the next message; the reply itself is the evidence.
     const err = 'Network error: connection reset by peer'
     const events = [
-      { kind: 'llm_call' as const, text: '[LLM] ● · claude-opus-5.5 · turn 33' },
-      { kind: 'llm_completed' as const, text: `[LLM] ✗ · claude-opus-5.5 · turn 33 · 20.1s\n    error     ${err}` },
-      { kind: 'llm_retry' as const, text: `[LLM] ↻ · retrying in 2 seconds · attempt 1/10\n    error     ${err}` },
-      { kind: 'llm_call' as const, text: '[LLM] ● · claude-opus-5.5 · turn 33 · retry 1' },
+      { kind: 'llm_call' as const, text: '[LLM] ● · claude-opus-5.5 · turn 33', attempt: 0 },
+      failedCall('claude-opus-5.5', 33, 20100, err),
+      retryCall(2, 1, err),
+      { kind: 'llm_call' as const, text: '[LLM] ● · claude-opus-5.5 · turn 33 · retry 1', attempt: 1 },
     ]
     const recovered = messagesToOutputLines([{
       id: 'a1', role: 'assistant' as const, text: 'final answer', timestamp: 0, verboseEvents: events,
@@ -315,15 +323,15 @@ describe('transcript conversion', () => {
       id: 'a1', role: 'assistant' as const, text: '', timestamp: 0,
       verboseEvents: [
         ...events,
-        { kind: 'llm_completed' as const, text: `[LLM] ✗ · claude-opus-5.5 · turn 33 · 1.0s\n    error     ${err}` },
-        { kind: 'llm_retry' as const, text: `[LLM] ↻ · retrying in 3 seconds · attempt 2/10\n    error     ${err}` },
+        failedCall('claude-opus-5.5', 33, 1000, err),
+        retryCall(3, 2, err),
       ],
     }
     expect(messagesToOutputLines([failedAgain])).toEqual([])
     expect(messagesToOutputLines([failedAgain], true)).toEqual([])
 
     // A different provider failure still gets its usual card.
-    const gatewayFailure = { kind: 'llm_completed' as const, text: '[LLM] ✗ · claude-opus-5.5 · turn 33 · 1.0s\n    error     API error: HTTP 500' }
+    const gatewayFailure = failedCall('claude-opus-5.5', 33, 1000, 'API error: HTTP 500')
     const mixed = messagesToOutputLines([{ ...failedAgain, verboseEvents: [...failedAgain.verboseEvents, gatewayFailure] }])
       .map(line => line.text).join('\n')
     expect(mixed).toContain('Gateway error, not the model provider')

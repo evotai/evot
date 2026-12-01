@@ -2,7 +2,7 @@ import { describe, test, expect, beforeAll } from 'bun:test'
 import { HistoryRenderCache, advancePrevKind } from '../../../src/term/viewmodel/history-cache.js'
 import { buildOutputBlocks } from '../../../src/term/viewmodel/output.js'
 import { blocksToLines } from '../../../src/term/viewmodel/types.js'
-import { buildThinkingLines, type OutputLine } from '../../../src/render/output.js'
+import { buildThinkingLines, cardHeadline, cardStatus, type OutputLine } from '../../../src/render/output.js'
 import chalk from 'chalk'
 
 beforeAll(() => {
@@ -22,7 +22,6 @@ function u(id: string, text: string): OutputLine { return { id, kind: 'user', te
 function a(id: string, text: string): OutputLine { return { id, kind: 'assistant', text } }
 function spacer(id: string): OutputLine { return { id, kind: 'assistant', text: '', isContinuationSpacer: true } }
 function blank(id: string): OutputLine { return { id, kind: 'assistant', text: '' } }
-function tool(id: string, text: string): OutputLine { return { id, kind: 'tool', text } }
 function sys(id: string, text: string): OutputLine { return { id, kind: 'system', text } }
 
 describe('HistoryRenderCache', () => {
@@ -35,7 +34,7 @@ describe('HistoryRenderCache', () => {
     const commits: OutputLine[][] = [
       [u('u1', 'first question that is long enough to exercise the wrap path across the terminal width here')],
       [a('a1a', 'assistant line one'), a('a1b', 'assistant line two')],
-      [tool('t1', '⌘ Bash  some-command --flag value'), tool('t1s', '  ✓ · 0.6s · 12 lines')],
+      [cardHeadline('t1', '⌘', 'Bash', 'some-command --flag value'), cardStatus('t1s', '✓', ' · 0.6s · 12 lines')],
       [spacer('sp1'), a('a1c', 'continued assistant after a tool')],
       [u('u2', 'second question')],
       [a('a2a', 'answer two')],

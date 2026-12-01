@@ -8,6 +8,7 @@ import { createSkillSelectorState } from '../../../src/term/app/selector/skill-w
 import { createBackgroundPanelState, createBackgroundOutputState, refreshBackgroundPanelState, refreshBackgroundOutputState } from '../../../src/term/app/background/background-panel.js'
 import { createSelectorState, selectorClearQuery, selectorExpandItems, selectorRemoveItem, selectorType } from '../../../src/ui/selector.js'
 import { buildOverlayBlocks } from '../../../src/term/viewmodel/overlays.js'
+import { backgroundPanel } from '../../../src/term/app/selector/overlay-state.js'
 import { blocksToLines } from '../../../src/term/viewmodel/types.js'
 import type { BackgroundProcess } from '../../../src/native/index.js'
 
@@ -66,7 +67,6 @@ describe('selector ownership boundary', () => {
     for (const state of [
       createSkillSelectorState([{ name: 'review', dir: '/skills/review' }]),
       createBackgroundPanelState([process]),
-      createBackgroundOutputState(process, 'hello'),
     ]) {
       const renamed = { ...state, title: 'Resume session' }
       expect(handleSelectorControl(renamed, enter)).toEqual({ kind: 'none' })
@@ -90,12 +90,15 @@ describe('selector ownership boundary', () => {
 
   test('background list and output remain distinct after refresh', () => {
     const list = refreshBackgroundPanelState({ ...createBackgroundPanelState([process]), title: 'Renamed' }, [process])
-    const output = refreshBackgroundOutputState({ ...createBackgroundOutputState(process, ''), title: 'Renamed' }, process, 'new tail')
+    const output = refreshBackgroundOutputState(createBackgroundOutputState(process, ''), process, 'new tail')
     expect(list.owner).toBe(SELECTOR_OWNER.background)
-    expect(output.owner).toBe(SELECTOR_OWNER.backgroundOutput)
     expect(isBackgroundSelector(list)).toBe(true)
-    expect(isBackgroundSelector(output)).toBe(true)
-    expect(isCommandSelector(output)).toBe(false)
+    expect(isCommandSelector(list)).toBe(false)
+    // The output view is its own overlay, never a selector a key could dispatch.
+    expect(backgroundPanel({ kind: 'background-output', state: output })?.kind).toBe('background-output')
+    expect(backgroundPanel({ kind: 'selector', state: list })?.kind).toBe('selector')
+    expect(backgroundPanel({ kind: 'selector', state: createSelectorState('Background', []) })).toBeNull()
+    expect(output.body).toContain('new tail')
   })
 
   test('empty unowned lists fail closed while owned actionable lists can close', () => {

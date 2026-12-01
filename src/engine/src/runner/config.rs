@@ -54,7 +54,6 @@ pub struct AgentLoopConfig {
     /// Dedicated model for local compaction summaries. `None` follows the
     /// active model.
     pub compaction_context: Option<crate::context::SummarizerContext>,
-    pub compaction_fallback_context: Option<crate::context::SummarizerContext>,
 
     /// Cross-compaction state restored from a persisted session (previous
     /// summary, cumulative file ops). Lets in-run auto-compaction update the

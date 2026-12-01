@@ -4,7 +4,8 @@ import { watchOutputFile } from './app/run/output-watch.js'
 import { readOutputTail } from './app/run/output-tail.js'
 import { TerminalInputBuffer } from './input/buffer.js'
 import { forkNotice } from './app/session/fork-nav.js'
-import { isBackgroundSelector, SELECTOR_OWNER } from '../ui/selector-identity.js'
+import { SELECTOR_OWNER } from '../ui/selector-identity.js'
+import { backgroundPanel } from './app/selector/overlay-state.js'
 import { type AskQuestion } from '../ui/ask.js'
 import { buildPrivacyCard, type OutputLine } from '../render/output.js'
 import { createHyperlink } from '../ui/hyperlink.js'
@@ -787,20 +788,19 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     paintError: text => renderErrorNotice(text.trimStart()),
     readOutput: path => readOutputTail(path),
     watchOutput: watchOutputFile,
-    openPanel: state => {
-      st.overlay = { kind: 'selector', state }
+    openPanel: panel => {
+      st.overlay = panel
       renderer.requestRender()
     },
-    updatePanel: state => {
+    updatePanel: panel => {
       // Only ever touch the overlay while the panel owns it: an async stop
       // landing after the user moved on must not close a different overlay.
-      if (st.overlay.kind !== 'selector' || !isBackgroundSelector(st.overlay.state)) return
-      st.overlay = state ? { kind: 'selector', state } : { kind: 'none' }
+      if (!backgroundPanel(st.overlay)) return
+      st.overlay = panel ?? { kind: 'none' }
       renderer.requestRender()
     },
-    panelOpen: () => st.overlay.kind === 'selector' && isBackgroundSelector(st.overlay.state),
-    panelState: () =>
-      st.overlay.kind === 'selector' && isBackgroundSelector(st.overlay.state) ? st.overlay.state : null,
+    panelOpen: () => backgroundPanel(st.overlay) !== null,
+    panelState: () => backgroundPanel(st.overlay),
     // A run drains the notification queue itself between turns, so waking is
     // only for the idle case.
     runInFlight: () => st.isLoading,

@@ -1,6 +1,7 @@
-import { backgroundOutputHeaderLines, backgroundOutputViewport, formatOutputPosition } from '../app/background/background-panel.js'
+import { backgroundOutputViewport, backgroundOutputWarnings, backgroundStatusMark, formatOutputPosition, NO_OUTPUT_YET, type BackgroundOutputState } from '../app/background/background-panel.js'
 import { buildSessionRenameLines } from './session-rename.js'
 import { buildOutputBlocks } from './output.js'
+import { cardHeadline, cardStatus, type OutputLine } from '../../render/output.js'
 import { clipDisplayText } from '../../ui/format.js'
 import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
@@ -64,49 +65,49 @@ export function buildSelectorRegionLines(
       ...selectorHints(selected?.hints ?? state.hints ?? [], width).map(styledLineToAnsi), border,
     ].map(text => wrapTextWithAnsi(text, width)[0] ?? '')
   }
-  if (state.presentation === 'background-output') {
-    return ['', border, ...buildBackgroundOutputRegionLines(state, width, rows), border]
-  }
-
   return ['', border, ...blocksToLines(buildSelectorBlocks(state, width, active, rows)), border]
 }
 
 /**
+ * The live output view of one background task, in the editor region.
+ *
  * Bounded detail: pinned header, a fixed-height body window, one position
  * line, one hint line. The body window is sized from the terminal, not from
  * the scroll position, so paging through earlier output never resizes the
  * overlay or moves the composer beneath it.
  */
-function buildBackgroundOutputRegionLines(state: SelectorState, width: number, rows: number): string[] {
-  const item = state.items[0]
-  const metadata = backgroundOutputHeaderLines(state)
+export function buildBackgroundOutputRegionLines(state: BackgroundOutputState, columns: number, rows = 24): string[] {
+  const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80
+  const border = styledLineToAnsi(line(dim('─'.repeat(width))))
   // List rows summarize commands; detail views show the full command in the
   // scrollable body exactly once. Keep task identity pinned instead.
-  const taskId = item?.id?.slice(0, 8)
-  const status = metadata.find(text => /^  [●✓✗■]/u.test(text)) ?? item?.detail ?? ''
-  const warnings = metadata.filter(text => text.includes('output file was capped'))
+  const mark = backgroundStatusMark(state.status)
+  const tail = ` · ${state.statusDetail}`
+  const status: OutputLine = mark === '●' || mark === '✓' || mark === '✗'
+    ? cardStatus('background-status', mark, tail)
+    : { id: 'background-status', kind: 'tool', text: `  ${mark}${tail}` }
   const header = [
     ...buildOutputBlocks([
-      { id: 'background-title', kind: 'tool', text: `⌘ Background task${taskId ? ` · ${taskId}` : ''}` },
-      { id: 'background-status', kind: 'tool', text: status },
+      cardHeadline('background-title', '⌘', `Background task · ${state.taskId.slice(0, 8)}`),
+      status,
     ], { columns: width }).flatMap(block => block.lines).map(styledLineToAnsi),
-    ...warnings.map(text => styledLineToAnsi(line(colored(clipDisplayText(text, width), 'yellow')))),
+    ...backgroundOutputWarnings(state).map(text => styledLineToAnsi(line(colored(clipDisplayText(text, width), 'yellow')))),
   ]
   const viewport = backgroundOutputViewport(state, width, rows)
   const indent = width > 2 ? '  ' : ''
   const visible = viewport.body.slice(viewport.start, viewport.end)
-  const hints = state.hints ?? [{ keys: 'escape', action: 'back' }]
-  return [
+  const lines = [
     ...header,
     ...visible.map(text => {
-      if (text.trim() === '(no output yet)') {
+      if (text.trim() === NO_OUTPUT_YET) {
         return styledLineToAnsi(line(dim('  ↳ No stdout/stderr received yet')))
       }
       return styledLineToAnsi(line(plain(`${indent}${text}`)))
     }),
     styledLineToAnsi(line(dim(formatOutputPosition(viewport)))),
-    ...selectorHints(hints, width).map(styledLineToAnsi),
+    ...selectorHints(state.hints, width).map(styledLineToAnsi),
   ].map(text => wrapTextWithAnsi(text, width)[0] ?? '')
+  return ['', border, ...lines, border]
 }
 
 /** Mirrors pi's ModelSelectorComponent hierarchy and line geometry. */

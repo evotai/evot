@@ -97,7 +97,7 @@ pub(super) fn build_engine(
         .with_path_guard(options.path_guard)
         .with_thinking(options.thinking_level)
         .with_compaction_state_opt(options.compaction_state)
-        .with_compaction_contexts(compaction_context, None)
+        .with_compaction_context(compaction_context)
         .with_prompt_cache_key_opt(options.prompt_cache_key)
         .with_spill_opt(
             options

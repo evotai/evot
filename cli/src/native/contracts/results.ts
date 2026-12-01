@@ -1,4 +1,4 @@
-import { array, boolean, nullable, object, oneOf, optional, tagged, text, uint, type Schema } from './schema.js'
+import { array, boolean, decode, integer, nullable, object, oneOf, optional, tagged, text, uint, type Schema } from './schema.js'
 
 /** Published addon results. Optional legacy fields remain absent; opaque
  * transcript/queue content and unknown extension keys are never rewritten. */
@@ -83,10 +83,6 @@ export interface AuthRefreshResult { status: AuthRefreshStatus; user: CloudUser 
 export interface CloudNotice { id: string; kind: string; priority?: number; title: string; body_md?: string }
 
 const record: Schema<Record<string, unknown>> = object({})
-const integer: Schema<number> = { read(value, path) {
-  if (typeof value !== 'number' || !Number.isInteger(value)) throw new Error(`Invalid native result at ${path}`)
-  return value
-} }
 export const cloudSync: Schema<CloudSync> = object({
   visibility: oneOf('private', 'public'), synced_seq: uint, synced_at: text,
   origin_host: optional(text), public_url: optional(nullable(text)),
@@ -146,7 +142,5 @@ export const cloudNotices: Schema<CloudNotice[]> = array(object({ id: text, kind
 
 /** Do not include JSON parser messages: they can quote private payload bytes. */
 export function decodeResult<T>(raw: string, schema: Schema<T>): T {
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { throw new Error('Invalid native result at $') }
-  return schema.read(value, '$')
+  return decode(raw, schema, 'native result')
 }

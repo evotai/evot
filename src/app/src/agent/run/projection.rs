@@ -431,13 +431,7 @@ pub fn map_agent_event(event: &evot_engine::AgentEvent) -> Vec<RuntimeEvent> {
                 cache_read: usage.cache_read,
                 cache_write: usage.cache_write,
             };
-            let llm_metrics = LlmCallMetrics {
-                duration_ms: metrics.duration_ms,
-                ttfb_ms: metrics.ttfb_ms,
-                ttft_ms: metrics.ttft_ms,
-                streaming_ms: metrics.streaming_ms,
-                chunk_count: metrics.chunk_count,
-            };
+            let llm_metrics: LlmCallMetrics = metrics.clone();
             // Extract tool call summaries for the public event
             let tool_calls: Vec<LlmToolCallSummary> = content
                 .iter()

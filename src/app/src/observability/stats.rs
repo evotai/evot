@@ -164,7 +164,9 @@ pub struct ContextPrunedStats {
 // TranscriptStats — aggregating enum
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+/// Adjacently tagged to match the storage pair `TranscriptItem::Stats { kind, data }`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum TranscriptStats {
     LlmCallStarted(LlmCallStartedStats),
     LlmCallRetry(LlmCallRetryStats),
@@ -193,55 +195,23 @@ impl TranscriptStats {
 
     /// Convert to a flat `TranscriptItem::Stats` for persistence.
     pub fn to_item(&self) -> TranscriptItem {
-        let kind = self.kind_str().to_string();
-        let data = match self {
-            Self::LlmCallStarted(s) => serde_json::to_value(s),
-            Self::LlmCallRetry(s) => serde_json::to_value(s),
-            Self::LlmCallCompleted(s) => serde_json::to_value(s),
-            Self::ToolFinished(s) => serde_json::to_value(s),
-            Self::ContextCompactionStarted(s) => serde_json::to_value(s),
-            Self::ContextCompactionCompleted(s) => serde_json::to_value(s),
-            Self::ContextPruned(s) => serde_json::to_value(s),
-            Self::RunFinished(s) => serde_json::to_value(s),
+        let data = match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(mut tagged)) => tagged.remove("data").unwrap_or_default(),
+            _ => serde_json::Value::Null,
+        };
+        TranscriptItem::Stats {
+            kind: self.kind_str().to_string(),
+            data,
         }
-        .unwrap_or_default();
-        TranscriptItem::Stats { kind, data }
     }
 
     /// Try to decode a `TranscriptItem::Stats` back into a strong type.
     ///
     /// Returns `None` for non-Stats items, unknown kinds, or schema mismatches.
     pub fn try_from_item(item: &TranscriptItem) -> Option<Self> {
-        let (kind, data) = match item {
-            TranscriptItem::Stats { kind, data } => (kind.as_str(), data),
-            _ => return None,
+        let TranscriptItem::Stats { kind, data } = item else {
+            return None;
         };
-        match kind {
-            "llm_call_started" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::LlmCallStarted),
-            "llm_call_retry" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::LlmCallRetry),
-            "llm_call_completed" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::LlmCallCompleted),
-            "tool_finished" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::ToolFinished),
-            "context_compaction_started" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::ContextCompactionStarted),
-            "context_compaction_completed" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::ContextCompactionCompleted),
-            "context_pruned" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::ContextPruned),
-            "run_finished" => serde_json::from_value(data.clone())
-                .ok()
-                .map(Self::RunFinished),
-            _ => None,
-        }
+        serde_json::from_value(serde_json::json!({ "kind": kind, "data": data })).ok()
     }
 }

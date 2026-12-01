@@ -306,7 +306,7 @@ impl AgentTool for ReadFileTool {
                     .as_ref()
                     .is_some_and(|spill| spill.contains_path(&path))
                 {
-                    if let Some(progress) = &ctx.on_progress {
+                    if let Some(on_update) = &ctx.on_update {
                         let actual_bytes = res
                             .content
                             .iter()
@@ -315,13 +315,13 @@ impl AgentTool for ReadFileTool {
                                 _ => 0,
                             })
                             .sum::<usize>();
-                        progress(
+                        on_update(
                             SpillProgress::read(
                                 path.to_string_lossy(),
                                 actual_bytes,
                                 read_start.elapsed().as_millis() as u64,
                             )
-                            .to_progress_text(),
+                            .into_update(),
                         );
                     }
                 }

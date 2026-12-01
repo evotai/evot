@@ -94,12 +94,8 @@ impl AnthropicProvider {
             }
         }
 
-        // Send request (gzipped where the endpoint has said it accepts it) and check HTTP status
-        let response = http::send_json_stream_request(builder, &url, body).await?;
-        let response = http::check_error_status(response).await?;
-
-        // Classify response by content-type
-        let kind = http::classify_response(&response);
+        // Gzipped where the endpoint has said it accepts it; non-2xx is an error.
+        let (response, kind) = http::open_stream(builder, &url, body).await?;
         debug!("Anthropic response kind: {kind:?}");
 
         match kind {

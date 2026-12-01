@@ -689,7 +689,7 @@ describe('buildVerboseEvent', () => {
   })
 
   test('formats llm retry with wait time and attempt', () => {
-    const text = formatLlmCallRetry({
+    const { text } = formatLlmCallRetry({
       attempt: 2,
       max_retries: 3,
       retry_delay_ms: 2100,
@@ -700,7 +700,7 @@ describe('buildVerboseEvent', () => {
   })
 
   test('formats long quota reset without synthetic retry attempts', () => {
-    const text = formatLongWaitError(
+    const { text } = formatLongWaitError(
       'claude-fable-5',
       'HTTP 429: rate_limit_error: Rate limit exceeded. Please retry later.',
       1_800_000,
@@ -711,7 +711,7 @@ describe('buildVerboseEvent', () => {
   })
 
   test('strips terminal controls from long-wait provider text', () => {
-    const text = formatLongWaitError(
+    const { text } = formatLongWaitError(
       '\x1b[31mclaude-fable-5',
       '\x1b]8;;https://evil.example\x07HTTP 429: rate_limit_error\x1b]8;;\x07',
       60_000,
@@ -787,7 +787,7 @@ describe('buildVerboseEvent', () => {
   })
 
   test('formats and renders provider-native compaction as a visible card', () => {
-    const completed = formatCompactionCompleted({
+    const { text: completed, card: completedCard } = formatCompactionCompleted({
       context_window: 200000,
       result: {
         type: 'compacted',
@@ -806,9 +806,9 @@ describe('buildVerboseEvent', () => {
     expect(completed).toContain('    summary   evicted 36 msgs · reclaimed 0')
     expect(completed).toContain('168k → 24k')
     expect(completed).toContain('blob 1.5 KB')
-    expect(isVisibleEvent(completed)).toBe(true)
+    expect(isVisibleEvent({ text: completed, card: completedCard })).toBe(true)
 
-    const card = buildEventCard(completed)
+    const card = buildEventCard(completedCard!)
     expect(card[0]!.text).toBe('✦ compact  168k → 24k')
     expect(card[0]!.toolCard).toEqual({ state: 'success', first: true, last: false })
     expect(card[1]!.text).toContain('✓ · remote')
@@ -817,7 +817,7 @@ describe('buildVerboseEvent', () => {
   })
 
   test('shows remote fallback but keeps skipped compaction log-only', () => {
-    const fallback = formatCompactionCompleted({
+    const fallbackEvent = formatCompactionCompleted({
       result: {
         type: 'compacted',
         method: 'remote_failed_local',
@@ -829,10 +829,14 @@ describe('buildVerboseEvent', () => {
         messages_evicted: 12,
       },
     })
+    const fallback = fallbackEvent.text
     expect(fallback).toContain('remote failed → local')
     expect(fallback).toContain('fallback  Upstream error 400: Store must be set to false')
-    expect(isVisibleEvent(fallback)).toBe(true)
-    expect(isVisibleEvent('[COMPACT] ✓ · skipped · within budget')).toBe(false)
+    expect(isVisibleEvent(fallbackEvent)).toBe(true)
+    expect(fallbackEvent.card).toMatchObject({ arg: '50k → 20k', body: ['Upstream error 400: Store must be set to false', 'evicted 12 msgs · reclaimed 0'] })
+    const skipped = formatCompactionCompleted({ result: { type: 'no_op' } })
+    expect(skipped.text).toBe('[COMPACT] ✓ · skipped · within budget')
+    expect(isVisibleEvent(skipped)).toBe(false)
   })
 
   test('formats compaction started without a level and a prune compaction as a lossless cut', () => {
@@ -847,7 +851,7 @@ describe('buildVerboseEvent', () => {
     expect(started).toContain('    context   ')
     expect(started).toContain('    tokens    sys 8k · user 24k · asst 18k · tool 118k')
 
-    const pruned = formatCompactionCompleted({
+    const { text: pruned, card: prunedCard } = formatCompactionCompleted({
       reason: 'threshold',
       context_window: 200000,
       result: {
@@ -866,7 +870,7 @@ describe('buildVerboseEvent', () => {
     expect(pruned).not.toContain('L3')
     expect(pruned).not.toContain('reclaimed')
     expect(lines.at(-1)).toBe('    summary   removed 86 stale tool msgs')
-    const card = buildEventCard(pruned)
+    const card = buildEventCard(prunedCard!)
     expect(card[0]!.text).toBe('✦ compact  74k → 32k')
     expect(card[1]!.text).toContain('legacy prune · no summary')
   })

@@ -19,7 +19,7 @@ import { stripTaskSetup } from './task-label.js'
 import { formatCompactionCompleted } from './verbose.js'
 import { earlyWakeFromResult } from './loop-early-wake.js'
 import { countPlan, formatPlanCounts, formatPlanRows, parsePlanRecord, planProgressFromResult } from './loop-plan.js'
-import type { UICompaction, UIMessage, UIToolCall, VerboseEvent } from './message-types.js'
+import type { EventCard, EventText, UICompaction, UIMessage, UIToolCall, VerboseEvent } from './message-types.js'
 
 // ---------------------------------------------------------------------------
 // Tool presentation — icon + primary argument per tool, followed by a stable
@@ -167,17 +167,15 @@ function toolPrimaryArg(
 
 /** Tool call line text: `<glyph> <name>  <primary-arg>`. The viewmodel paints
  *  the glyph and parts; status (✓/✗) lives on the subordinate result line. */
-function toolCallText(
+function toolCallHeadline(
   name: string,
   args: Record<string, unknown>,
   previewCommand?: string,
   expanded?: boolean,
   options?: { failed?: boolean },
-): string {
-  const glyph = toolGlyph(name).icon
-  const displayName = toolDisplayName(name)
+): OutputLine {
   const primary = toolPrimaryArg(name, args, previewCommand, expanded, options)
-  return primary ? `${glyph} ${displayName}  ${primary}` : `${glyph} ${displayName}`
+  return cardHeadline(genId('tool'), toolGlyph(name).icon, toolDisplayName(name), primary)
 }
 
 function toolDraftText(args: Record<string, unknown>, keys: string[]): string {
@@ -259,11 +257,7 @@ function toolDraftSummary(call: UIToolCall): string {
 
 function toolStatusLine(mark: '○' | '●' | '✓' | '✗', parts: string[], hint = ''): OutputLine {
   const detail = parts.filter(Boolean).join(' · ')
-  return {
-    id: genId('tool-status'),
-    kind: 'tool',
-    text: `  ${mark}${detail ? ` · ${detail}` : ''}${hint ? ` ${hint}` : ''}`,
-  }
+  return cardStatus(genId('tool-status'), mark, `${detail ? ` · ${detail}` : ''}${hint ? ` ${hint}` : ''}`)
 }
 
 /** A collapsed/expand hint row under a card. */
@@ -345,11 +339,37 @@ export interface OutputLine {
    * the card's edges, where the padded rows go.
    */
   toolCard?: ToolCardMembership
+  /** Structure of a card's headline or status row, so the viewmodel styles
+   * it without parsing glyphs back out of `text`. */
+  cardRow?: CardRow
   /** Display-only events persisted for sharing, independent of rendered copy. */
   shareEvents?: Array<
     | { kind: 'thinking_level_change'; data: { thinking_level: string } }
     | { kind: 'model_change'; data: { provider: string; model: string } }
   >
+}
+
+/** A lifecycle mark on a card's status row. */
+export type CardMark = '○' | '●' | '✓' | '✗' | '↻' | '⚠'
+
+export type CardRow =
+  /** `<glyph> <name>  <arg>` */
+  | { role: 'headline'; glyph: string; name: string; arg: string }
+  /** `  <mark><tail>` */
+  | { role: 'status'; mark: CardMark; tail: string }
+
+/** A card headline, `<glyph> <name>  <arg>`. */
+export function cardHeadline(id: string, glyph: string, name: string, arg = ''): OutputLine {
+  return {
+    id, kind: 'tool',
+    text: arg ? `${glyph} ${name}  ${arg}` : `${glyph} ${name}`,
+    cardRow: { role: 'headline', glyph, name, arg },
+  }
+}
+
+/** A card status row, `  <mark><tail>`; `tail` keeps its own separator. */
+export function cardStatus(id: string, mark: CardMark, tail: string): OutputLine {
+  return { id, kind: 'tool', text: `  ${mark}${tail}`, cardRow: { role: 'status', mark, tail } }
 }
 
 /** Compact reasoning scrolls in a tail window, then keeps that window. */
@@ -478,9 +498,7 @@ export function buildToolCall(
   // Keep the operation headline first so every lifecycle state has the same
   // stable card geometry: headline → status → optional reason/output details.
   const lines: OutputLine[] = [{
-    id: genId('tool'),
-    kind: 'tool',
-    text: toolCallText(name, args, previewCommand, expanded, options),
+    ...toolCallHeadline(name, args, previewCommand, expanded, options),
     commandMaxRows: name.toLowerCase() === 'bash' || isTaskTool(name) ? (expanded ? undefined : 2) : undefined,
   }]
   for (const reason of formatReasonLines(args)) {
@@ -641,7 +659,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
  * A single row shows inline; expanded mode shows everything.
  */
 function liveProgress(call: UIToolCall, expanded?: boolean): { parts: string[]; hint: string; rows: string[] } {
-  if (!call.progress || call.progress.startsWith('__evot_spill_event__ ')) return { parts: [], hint: '', rows: [] }
+  if (!call.progress) return { parts: [], hint: '', rows: [] }
   const rows = toolResultLines(formatToolResultContent(call.progress), false, call.name, true)
   if (expanded || rows.length <= 1) return { parts: [], hint: '', rows }
   return { parts: [plural(rows.length, 'line')], hint: EXPAND_HINT, rows: [] }
@@ -702,7 +720,7 @@ export function buildToolResult(
   if (privacy) {
     const [statusRow, ...rows] = privacyCard(privacy).rows
     return [
-      { id: genId('tool-status'), kind: 'tool', text: `  ${statusRow?.text ?? '✗ · blocked by privacy'}` },
+      cardStatus(genId('tool-status'), '✗', statusRow?.text ?? ' · blocked by privacy'),
       ...rows.map((row): OutputLine => ({ id: genId('tool-res'), kind: row.tone === 'error' ? 'error' : 'tool_result', text: `  ${row.text}` })),
     ]
   }
@@ -807,107 +825,56 @@ export function buildVerboseEvent(eventText: string): OutputLine[] {
   }))
 }
 
-/** Whether an event can become a scrollback card. Connection attempts belong
+/** Whether an event becomes a scrollback card. Connection attempts belong
  * to live status and diagnostics, not the conversation. */
-export function isVisibleEvent(text: string): boolean {
-  if (/^\[LLM\]\s+[↻✗]/u.test(text)) return classifyProviderFailure(errorTailOf(text) ?? '') !== 'connection'
-  return /^\[LLM\]\s+⚠/u.test(text) || /^\[COMPACT\]\s+✓\s+·\s+(?!skipped\b)/u.test(text)
+export function isVisibleEvent(event: EventText): boolean {
+  const card = event.card
+  if (!card) return false
+  if (card.kind === 'llm' && card.mark !== '⚠') return classifyProviderFailure(card.error?.trim() ?? '') !== 'connection'
+  return true
 }
 
 /**
- * Render a visible LLM event (error / retry / cache-miss notice) as a
- * tool-style card so it reads like any other tool in the stream:
- *   ✦ llm  <model|retry|cache miss …>
+ * Render an LLM event (error / retry / quota notice) as a tool-style card so
+ * it reads like any other tool in the stream:
+ *   ✦ llm  <model|retry>
  *     ✗|↻|⚠ · <meta>
- *     <error message>
- * Falls back to plain verbose lines if the text isn't in the expected shape.
+ *     <error presentation>
  */
-export function buildLlmCard(text: string, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
-  const rawLines = text.split('\n')
-  const head = (rawLines[0] ?? '').match(/^\[LLM\]\s+([↻✗⚠])\s*·?\s*(.*)$/u)
-  if (!head) return buildVerboseEvent(text)
-  const mark = head[1]!
-  const rest = (head[2] ?? '').trim()
-  const isRetry = mark === '↻'
-  // Body: drop the `    error     ` label, keep the message text.
-  const body = rawLines.slice(1)
-    .map((l) => l.replace(/^\s*error\s+/u, '').trim())
-    .filter((l) => l.length > 0)
-
+function buildLlmCard(card: Extract<EventCard, { kind: 'llm' }>, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
+  const body = (card.error ?? '').split('\n').map(line => line.trim()).filter(line => line.length > 0)
   // Privacy stopped the request before it left: say that, not "invalid request".
-  const privacy = mark === '✗' ? parsePrivacyStop(body.join(' ')) : null
+  const privacy = card.mark === '✗' ? parsePrivacyStop(body.join(' ')) : null
   if (privacy) return buildPrivacyCard(privacy, privacyDetail?.())
 
-  const lines: OutputLine[] = []
-  if (isRetry) {
-    lines.push({ id: genId('tool'), kind: 'tool', text: '✦ llm  retry' })
-    lines.push({ id: genId('tool'), kind: 'tool', text: `  ${mark} · ${rest}` })
-  } else {
-    const parts = rest.split(' · ')
-    const model = parts[0] ?? 'unknown'
-    const meta = parts.slice(1).join(' · ')
-    lines.push({ id: genId('tool'), kind: 'tool', text: `✦ llm  ${model}` })
-    lines.push({ id: genId('tool'), kind: 'tool', text: `  ${mark}${meta ? ` · ${meta}` : ''}` })
-  }
+  const lines: OutputLine[] = [eventHeadline('✦', 'llm', card.title), eventStatus(card.mark, card.meta)]
   for (const b of body) {
     const failure = providerFailurePresentation({ error: b })
     lines.push({ id: genId('tool-res'), kind: 'error', text: `  ${failure.label}` })
   }
-  return stampToolCard(lines, mark === '✗' ? 'error' : isRetry ? 'pending' : 'success')
+  return stampToolCard(lines, card.mark === '✗' ? 'error' : card.mark === '↻' ? 'pending' : 'success')
 }
 
 /**
- * Split a runtime event summary into the one figure that belongs on the
- * headline and the metadata that belongs on the status row below it.
- *
- * Every runtime card (`compact`, `llm`) takes the same shape as a
- * tool card: `<glyph> <name>  <arg>` then `  ✓ · <meta>`. For context work the
- * arg is the token transition (`70k → 63k`), the number the user scans for;
- * the counts and the trigger are detail and go on the status row. The
- * message-count transition and the parenthesised saving are dropped from the
- * card: both repeat what the token transition and the context bar already
- * say, and both remain in the verbose log.
+ * Every runtime card (`compact`, `llm`) takes the same shape as a tool card:
+ * `<glyph> <name>  <arg>` then `  ✓ · <meta>`. For context work the arg is the
+ * token transition (`70k → 63k`), the number the user scans for.
  */
-function splitEventSummary(head: string): { arg: string; meta: string[] } {
-  const parts = head.split(' · ').map(part => part.trim()).filter(part => part.length > 0)
-  const tokensIndex = parts.findIndex(part => /^\S+ → \S+(?: \(−\S+\))?$/u.test(part) && !part.endsWith('msgs'))
-  if (tokensIndex < 0) return { arg: '', meta: parts }
-  const arg = parts[tokensIndex]!.replace(/\s*\(−\S+\)$/u, '')
-  const meta = parts.filter((part, index) => index !== tokensIndex && !part.endsWith(' msgs'))
-  return { arg, meta }
-}
-
 function eventHeadline(glyph: string, name: string, arg: string): OutputLine {
-  return { id: genId('tool'), kind: 'tool', text: arg ? `${glyph} ${name}  ${arg}` : `${glyph} ${name}` }
+  return cardHeadline(genId('tool'), glyph, name, arg)
 }
 
-function eventStatus(mark: string, meta: string[]): OutputLine {
-  return { id: genId('tool'), kind: 'tool', text: meta.length > 0 ? `  ${mark} · ${meta.join(' · ')}` : `  ${mark}` }
+function eventStatus(mark: CardMark, meta: string[]): OutputLine {
+  return cardStatus(genId('tool'), mark, meta.length > 0 ? ` · ${meta.join(' · ')}` : '')
 }
 
-/** The context gauge row without the saving the headline already states. */
-function eventContextRow(line: string): OutputLine {
-  const body = line.replace(/^\s*context\s*/u, '').replace(/\s*\(−\S+\)\s*$/u, '').trim()
-  return { id: genId('tool-res'), kind: 'tool_result', text: `  ${body}` }
-}
-
-export function buildEventCard(text: string, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
-  if (text.startsWith('[COMPACT]')) {
-    const rawLines = text.split('\n')
-    const head = (rawLines[0] ?? '').replace(/^\[COMPACT\]\s+✓\s*·?\s*/u, '').trim()
-    const { arg, meta } = splitEventSummary(head)
-    const lines: OutputLine[] = [eventHeadline('✦', 'compact', arg), eventStatus('✓', meta)]
-    for (const line of rawLines.slice(1)) {
-      if (/^\s*context\s/u.test(line)) {
-        lines.push(eventContextRow(line))
-        continue
-      }
-      const body = line.replace(/^\s*(summary|fallback)\s*/u, '').trim()
-      if (body) lines.push({ id: genId('tool-res'), kind: 'tool_result', text: `  ${body}` })
-    }
-    return stampToolCard(lines, 'success')
+export function buildEventCard(card: EventCard, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
+  if (card.kind === 'llm') return buildLlmCard(card, privacyDetail)
+  const lines: OutputLine[] = [eventHeadline('✦', 'compact', card.arg), eventStatus('✓', card.meta)]
+  for (const body of [...(card.context ? [card.context] : []), ...card.body]) {
+    lines.push({ id: genId('tool-res'), kind: 'tool_result', text: `  ${body}` })
   }
-  return buildLlmCard(text, privacyDetail)
+  return stampToolCard(lines, 'success')
 }
 
 /**
@@ -921,10 +888,13 @@ export function buildPrivacyCard(stop: PrivacyStop, detail?: PrivacyDetail): Out
 }
 
 function renderPrivacyCard(card: PrivacyCard, state: ToolCardState): OutputLine[] {
-  const lines: OutputLine[] = [{ id: genId('tool'), kind: 'tool', text: `⊘ privacy  ${card.title}` }]
+  const lines: OutputLine[] = [cardHeadline(genId('tool'), '⊘', 'privacy', card.title)]
   for (const row of card.rows) {
-    const kind = row.tone === 'status' ? 'tool' : row.tone === 'error' ? 'error' : 'tool_result'
-    lines.push({ id: genId(row.tone === 'status' ? 'tool' : 'tool-res'), kind, text: `  ${row.text}` })
+    if (row.tone === 'status') {
+      lines.push(cardStatus(genId('tool'), '✗', row.text))
+      continue
+    }
+    lines.push({ id: genId('tool-res'), kind: row.tone === 'error' ? 'error' : 'tool_result', text: `  ${row.text}` })
   }
   return stampPrivacyCard(lines, state)
 }
@@ -998,7 +968,7 @@ function buildCompactionLines(compaction: UICompaction, expanded: boolean): Outp
       fallback_reason: compaction.fallbackReason,
     },
   })
-  const lines = buildEventCard(details)
+  const lines = details.card ? buildEventCard(details.card) : []
   if (!compaction.summary.trim()) return lines
   if (expanded) return [...lines, ...buildAssistantLines(compaction.summary)]
   return [
@@ -1007,24 +977,24 @@ function buildCompactionLines(compaction: UICompaction, expanded: boolean): Outp
   ]
 }
 
-/** The `    error     <msg>` tail an LLM event card carries, if any. */
-export function errorTailOf(text: string): string | null {
-  const m = text.match(/\n\s*error\s+([\s\S]+)$/u)
-  return m ? m[1]!.trim() : null
+/** The provider message an LLM event carries, if any. */
+export function errorTailOf(event: EventText): string | null {
+  const error = event.card?.kind === 'llm' ? event.card.error?.trim() : undefined
+  return error || null
 }
 
 /**
- * Drop an event's error tail when the card above already printed that sentence.
+ * Drop an event's error when the card above already printed that sentence.
  *
  * A failed attempt and the retry that follows it carry the same provider
  * message, so the pair said one thing twice. The retry line keeps the part only
  * it knows — the countdown and the attempt counter.
  */
-export function withoutRedundantErrorTail(text: string, known: string | null): string {
-  if (!known) return text
-  const tail = errorTailOf(text)
-  if (tail === null || tail !== known) return text
-  return text.replace(/\n\s*error\s+[\s\S]+$/u, '')
+export function withoutRedundantErrorTail<T extends EventText>(event: T, known: string | null): T {
+  const card = event.card
+  if (!known || card?.kind !== 'llm' || errorTailOf(event) !== known) return event
+  const { error: _error, ...rest } = card
+  return { ...event, text: event.text.replace(/\n\s*error\s+[\s\S]+$/u, ''), card: rest }
 }
 
 export function messagesToOutputLines(messages: UIMessage[], expanded: boolean = false): OutputLine[] {
@@ -1068,9 +1038,10 @@ export function messagesToOutputLines(messages: UIMessage[], expanded: boolean =
       let held: VerboseEvent[] = []
       let heldRetry = false
       const show = (evt: VerboseEvent) => {
-        if (!isVisibleEvent(evt.text)) return
-        lines.push(...buildEventCard(withoutRedundantErrorTail(evt.text, lastErrorShown)))
-        lastErrorShown = errorTailOf(evt.text) ?? lastErrorShown
+        if (!isVisibleEvent(evt)) return
+        const card = withoutRedundantErrorTail(evt, lastErrorShown).card
+        if (card) lines.push(...buildEventCard(card))
+        lastErrorShown = errorTailOf(evt) ?? lastErrorShown
       }
       const release = () => {
         for (const evt of held) show(evt)
@@ -1079,13 +1050,14 @@ export function messagesToOutputLines(messages: UIMessage[], expanded: boolean =
       }
       for (const evt of msg.verboseEvents) {
         // A re-attempt's start belongs to the storm it retries.
-        if (evt.kind === 'llm_call' && /· retry \d+/u.test(evt.text)) continue
+        if (evt.kind === 'llm_call' && (evt.attempt ?? 0) > 0) continue
         const isRetry = evt.kind === 'llm_retry'
-        const isFailedCall = evt.kind === 'llm_completed' && /^\[LLM\]\s+✗/u.test(evt.text)
+        const isFailedCall = evt.kind === 'llm_completed' && evt.card?.kind === 'llm' && evt.card.mark === '✗'
+
         if (isRetry || isFailedCall) {
           // Spinner-only attempts never claim the visible retry slot. A
           // failed completion can still settle an earlier, unrelated retry.
-          if (!isVisibleEvent(evt.text)) {
+          if (!isVisibleEvent(evt)) {
             if (isFailedCall) release()
             continue
           }
@@ -1103,7 +1075,7 @@ export function messagesToOutputLines(messages: UIMessage[], expanded: boolean =
         }
         // Anything else — a successful call, a compaction — ends the storm,
         // so a later independent failure is announced rather than swallowed.
-        if (heldRetry && evt.kind === 'llm_completed' && /^\[LLM\]\s+✓/u.test(evt.text)) held = []
+        if (heldRetry && evt.kind === 'llm_completed' && !evt.card) held = []
         release()
         retryCardShown = false
         lastErrorShown = null
@@ -1313,11 +1285,9 @@ function buildLoopCard(call: UIToolCall, now: number): OutputLine[] {
 function buildModelSwitchCard(call: UIToolCall): OutputLine[] {
   const route = modelSwitchRoute(call)
   const target = modelSwitchText(modelSwitchTarget(call.args).model) || 'the new model'
-  const lines: OutputLine[] = [{
-    id: genId('model-switch'), kind: 'tool', text: `⇄ Switch model${route ? `  ${route}` : ''}`,
-  }]
+  const lines: OutputLine[] = [cardHeadline(genId('model-switch'), '⇄', 'Switch model', route)]
   const status = (mark: '●' | '✓' | '✗', text: string, state: ToolCardState, reason?: string) => {
-    lines.push({ id: genId('model-switch-status'), kind: 'tool', text: `  ${mark} ${text}` })
+    lines.push(cardStatus(genId('model-switch-status'), mark, ` ${text}`))
     if (reason) lines.push({ id: genId('model-switch-error'), kind: 'error', text: `  ${reason}` })
     return stampToolCard(lines, state)
   }

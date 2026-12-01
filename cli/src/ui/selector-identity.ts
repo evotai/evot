@@ -9,7 +9,6 @@ export const SELECTOR_OWNER = {
   skill: Symbol('skill'),
   queue: Symbol('queue'),
   background: Symbol('background'),
-  backgroundOutput: Symbol('background-output'),
   task: Symbol('task'),
   compute: Symbol('compute'),
 } as const
@@ -25,7 +24,7 @@ export function createAppSelectorState(
 }
 
 export function isBackgroundSelector(state: SelectorState): boolean {
-  return state.owner === SELECTOR_OWNER.background || state.owner === SELECTOR_OWNER.backgroundOutput
+  return state.owner === SELECTOR_OWNER.background
 }
 
 /** A selector that a slash command can mount under the composer and an arrow

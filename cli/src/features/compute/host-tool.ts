@@ -137,7 +137,7 @@ export function createComputeExtension(context: ComputeToolContext): HostToolExt
   const tools = flow.mode === 'create' ? CREATE_TOOLS : UPDATE_TOOLS
   const names = new Set(tools.map(tool => tool.name))
   return {
-    specsJson: JSON.stringify(tools),
+    specs: tools,
     // ask_user is claimed too, so the flow learns what the user picked.
     handles: name => names.has(name) || /^askuser$/i.test(name),
     dispatch: call => dispatchComputeToolCall(call, context),

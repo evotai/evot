@@ -152,7 +152,6 @@ test('write progress stays below the stable body and result metadata is not lost
   // Without an engine diff the streamed body stays, still diff-shaped.
   expect(done.some(line => line.diffText?.includes('+one'))).toBe(true)
   expect(done.map(line => line.text).join('\n')).toContain('Saved')
-  expect(buildToolCard({ ...base, progress: '__evot_spill_event__ secret' }).some(line => line.text.includes('__evot_spill_event__'))).toBe(false)
 })
 
 test('write without retained content still shows its authoritative diff', () => {

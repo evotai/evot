@@ -34,7 +34,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
   if (event.kind === 'api_retry') {
     return {
       ...state,
-      verboseEvents: [...state.verboseEvents, { kind: 'llm_retry', text: formatLlmCallRetry(rawPayload) }],
+      verboseEvents: [...state.verboseEvents, { kind: 'llm_retry', ...formatLlmCallRetry(rawPayload) }],
     }
   }
   if (!isKnownRunEvent(event)) return state
@@ -294,16 +294,15 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
           contextTokens: p.estimated_context_tokens ?? state.sessionTokens.contextTokens,
           contextWindow: p.context_window ?? state.sessionTokens.contextWindow,
         },
-        verboseEvents: [...state.verboseEvents, { kind: 'llm_call', text }],
+        verboseEvents: [...state.verboseEvents, { kind: 'llm_call', text, attempt: p.attempt }],
       }
     }
 
     case 'llm_call_retry': {
       const p = event.payload
-      const text = formatLlmCallRetry(p)
       return {
         ...state,
-        verboseEvents: [...state.verboseEvents, { kind: 'llm_retry', text }],
+        verboseEvents: [...state.verboseEvents, { kind: 'llm_retry', ...formatLlmCallRetry(p) }],
       }
     }
 
@@ -380,11 +379,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
           contextTokens: stats.contextTokens,
           contextWindow: stats.contextWindow,
         },
-        verboseEvents: [...state.verboseEvents, {
-          kind: 'llm_completed',
-          text: result.text,
-          expandedText: result.expandedText,
-        }],
+        verboseEvents: [...state.verboseEvents, { kind: 'llm_completed', ...result }],
       }
     }
 
@@ -410,7 +405,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
         ...p,
         context_window: state.currentRunStats.contextWindow,
       }
-      const text = formatCompactionCompleted(data)
+      const completed = formatCompactionCompleted(data)
       const compactRecord = compactRecordFromResult(p.result, state.currentRunStats.contextTokens)
 
       // Auto compaction rewrote the model's context: the footer must drop to
@@ -434,7 +429,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
         sessionTokens: afterTokens > 0
           ? { ...state.sessionTokens, contextTokens: afterTokens, contextWindow }
           : state.sessionTokens,
-        verboseEvents: [...state.verboseEvents, { kind: 'compact_done', text }],
+        verboseEvents: [...state.verboseEvents, { kind: 'compact_done', ...completed }],
       }
     }
 

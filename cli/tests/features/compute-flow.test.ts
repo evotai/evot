@@ -56,7 +56,7 @@ const text = (response: { content: Array<{ text: string }> }) => response.conten
 describe('compute create flow', () => {
   test('advertises only create tools, including ask_user', () => {
     const { extension } = harness('create')
-    const names = (JSON.parse(extension.specsJson) as Array<{ name: string }>).map(spec => spec.name)
+    const names = extension.specs.map(spec => spec.name)
     expect(names).toEqual(['ask_user', 'compute_discover', 'compute_probe', 'compute_create'])
     expect(extension.handles('ask_user')).toBe(true)
     expect(extension.handles('compute_update')).toBe(false)
@@ -191,7 +191,7 @@ describe('compute edit flow', () => {
   test('confirms only the changed fields, with the description as a diff', async () => {
     const current = machine()
     const h = harness('update', { current, answers: ['Confirm'] })
-    const names = (JSON.parse(h.extension.specsJson) as Array<{ name: string }>).map(spec => spec.name)
+    const names = h.extension.specs.map(spec => spec.name)
     expect(names).toEqual(['ask_user', 'compute_update'])
     const response = await h.extension.dispatch(call('compute_update', {
       machine_id: 'm1', description: 'Rust builds, tests and benchmarks', name: 'build-1',

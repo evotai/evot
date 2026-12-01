@@ -15,6 +15,7 @@ import {
   type HostToolCall,
   type HostToolExtension,
   type HostToolResponse,
+  type HostToolSpec,
 } from '../host-tools.js'
 import { commitTaskChange, type TaskCommitContext } from './commit.js'
 import { BROADCAST_TARGET } from './types.js'
@@ -83,11 +84,11 @@ export const TASK_UPDATE_SPEC = {
   },
 }
 
-export const TASK_HOST_TOOL_SPECS_JSON = JSON.stringify([
+export const TASK_HOST_TOOL_SPECS: readonly HostToolSpec[] = [
   ASK_USER_SPEC,
   TASK_CREATE_SPEC,
   TASK_UPDATE_SPEC,
-])
+]
 
 export type TaskToolContext = TaskCommitContext
 
@@ -97,7 +98,7 @@ export { normalizeTaskArguments } from './commit.js'
 /** Register the task tools with the generic host-tool dispatcher. */
 export function createTaskExtension(context: TaskToolContext): HostToolExtension {
   return {
-    specsJson: TASK_HOST_TOOL_SPECS_JSON,
+    specs: TASK_HOST_TOOL_SPECS,
     handles: name => name === TASK_CREATE_SPEC.name || name === TASK_UPDATE_SPEC.name,
     dispatch: call => dispatchTaskToolCall(call, context),
   }

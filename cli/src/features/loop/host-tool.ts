@@ -1,10 +1,12 @@
 import {
   ASK_USER_SPEC,
   errorResponse,
+  isToolNamed,
   textResponse,
   type HostToolCall,
   type HostToolExtension,
   type HostToolResponse,
+  type HostToolSpec,
 } from '../host-tools.js'
 import type { LoopController } from './controller.js'
 import { MIN_DELAY_SECONDS, MAX_DELAY_SECONDS } from './controller.js'
@@ -83,16 +85,14 @@ export const SCHEDULE_WAKEUP_SPEC = {
   ends_turn: true,
 }
 
-export const LOOP_HOST_TOOL_SPECS_JSON = JSON.stringify([ASK_USER_SPEC, LOOP_PLAN_SPEC, SCHEDULE_WAKEUP_SPEC])
+export const LOOP_HOST_TOOL_SPECS: readonly HostToolSpec[] = [ASK_USER_SPEC, LOOP_PLAN_SPEC, SCHEDULE_WAKEUP_SPEC]
 
 export function isScheduleWakeupName(name: string): boolean {
-  const lower = name.toLowerCase()
-  return lower === SCHEDULE_WAKEUP_SPEC.name || lower === 'schedulewakeup'
+  return isToolNamed(SCHEDULE_WAKEUP_SPEC, name)
 }
 
 export function isLoopPlanName(name: string): boolean {
-  const lower = name.toLowerCase()
-  return lower === LOOP_PLAN_SPEC.name || lower === 'loopplan'
+  return isToolNamed(LOOP_PLAN_SPEC, name)
 }
 
 /** `backgroundTasks` is read at scheduling time so the result can tell the
@@ -102,7 +102,7 @@ export function createLoopExtension(
   backgroundTasks: () => readonly RunningBackgroundTask[] = () => [],
 ): HostToolExtension {
   return {
-    specsJson: LOOP_HOST_TOOL_SPECS_JSON,
+    specs: LOOP_HOST_TOOL_SPECS,
     handles: name => isScheduleWakeupName(name) || isLoopPlanName(name),
     dispatch: call => Promise.resolve(
       isLoopPlanName(call.tool_name)

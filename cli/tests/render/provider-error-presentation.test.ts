@@ -1,7 +1,10 @@
 import { expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import { providerFailurePresentation } from '../../src/render/provider-error.js'
-import { buildLlmCard } from '../../src/render/output.js'
+import { buildEventCard } from '../../src/render/output.js'
+
+const buildLlmCard = (mark: '✗' | '↻', error: string) =>
+  buildEventCard({ kind: 'llm', mark, title: mark === '↻' ? 'retry' : 'model', meta: [], error })
 import { createSpinnerState, formatSpinnerLine, setLongWait, setRetryWait } from '../../src/term/widgets/spinner.js'
 
 test('provider failure vocabulary is reusable without terminal-specific output', () => {
@@ -65,7 +68,7 @@ test('cyber policy refusals have specific copy across codes and code-less protoc
     const copy = providerFailurePresentation({ error })
     expect(copy.kind).toBe('cyber-policy')
     expect(copy.label).toBe(label)
-    const text = buildLlmCard(`[LLM] ✗ · gpt-6-astra · turn 3 · 19.1s\n    error     ${error}`).map(l => l.text).join('\n')
+    const text = buildLlmCard('✗', error).map(l => l.text).join('\n')
     expect(text).toContain(label)
     expect(text).not.toContain('Model provider unavailable')
     expect(text).not.toContain('PRIVATE_BACKEND')
@@ -80,19 +83,19 @@ test('cyber policy refusals have specific copy across codes and code-less protoc
 test('permanent request prefixes win over historical redaction fallback text', () => {
   const error = 'Invalid request: The model provider failed to process this request.'
   expect(providerFailurePresentation({ error }).kind).toBe('invalid-request')
-  expect(buildLlmCard(`[LLM] ✗ · model\n    error     ${error}`).map(l => l.text).join('\n')).toContain('Invalid request')
+  expect(buildLlmCard('✗', error).map(l => l.text).join('\n')).toContain('Invalid request')
   expect(providerFailurePresentation({ error: 'The model provider failed to process this request.' }).kind).toBe('busy')
 })
 
 test('final failure and retry cards show only the error fact', () => {
-  const failed = buildLlmCard('[LLM] ✗ · gpt-5.6-sol · turn 20 · 40.5s\n    error     HTTP 500: gateway_error: PRIVATE').map(l => l.text).join('\n')
+  const failed = buildLlmCard('✗', 'HTTP 500: gateway_error: PRIVATE').map(l => l.text).join('\n')
   expect(failed).toContain('Gateway error, not the model provider')
   expect(failed).not.toContain('The gateway failed to process this request.')
   expect(failed).not.toContain('Contact the gateway operator.')
   expect(failed).not.toContain('PRIVATE')
-  expect(buildLlmCard('[LLM] ✗ · model\n    error     PRIVATE').map(l => l.text).join('\n')).toContain('Request failed')
-  expect(buildLlmCard('[LLM] ✗ · model\n    error     PRIVATE').map(l => l.text).join('\n')).not.toContain('PRIVATE')
-  const retry = buildLlmCard('[LLM] ↻ · retrying in 2 seconds · attempt 1/10\n    error     HTTP 503: provider_overloaded').map(l => l.text).join('\n')
+  expect(buildLlmCard('✗', 'PRIVATE').map(l => l.text).join('\n')).toContain('Request failed')
+  expect(buildLlmCard('✗', 'PRIVATE').map(l => l.text).join('\n')).not.toContain('PRIVATE')
+  const retry = buildLlmCard('↻', 'HTTP 503: provider_overloaded').map(l => l.text).join('\n')
   expect(retry).toContain('Model provider overloaded')
   expect(retry).not.toContain('The model provider is having trouble processing this request.')
 })
@@ -149,7 +152,7 @@ test('standard overload errors have fixed copy without provider details', () => 
     const copy = providerFailurePresentation({ error })
     expect(copy.kind).toBe('overloaded')
     expect(copy.label).toBe('Model provider overloaded')
-    const card = buildLlmCard(`[LLM] ✗ · model · turn 3 · 1.4s\n    error     ${error}`)
+    const card = buildLlmCard('✗', error)
     const text = card.map(line => line.text).join('\n')
     expect(text).toContain(copy.label)
     expect(text).not.toContain('PRIVATE_BACKEND')

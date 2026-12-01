@@ -7,12 +7,12 @@ use evotengine::provider::MockProvider;
 use evotengine::provider::ProviderError;
 use evotengine::types::AgentContext;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::common::FailThenSucceedProvider;
 use super::common::ProgressTool;
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::TestHarness;
 
@@ -60,7 +60,7 @@ async fn test_before_turn_can_abort() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -105,7 +105,7 @@ async fn test_after_turn_receives_messages() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
@@ -140,12 +140,12 @@ async fn test_error_event_fires_on_provider_error() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("hi"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
     let error_events: Vec<_> = events
         .iter()
         .filter_map(|e| match e {

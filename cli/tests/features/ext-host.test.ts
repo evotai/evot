@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import {
   dispatchHostToolCall,
-  HOST_TOOL_SPECS_JSON,
+  HOST_TOOL_SPECS,
   type AskUserAnswer,
   type AskUserParams,
   type HostToolCall,
@@ -13,7 +13,7 @@ import { createTaskFlowState, type TaskFlowState } from '../../src/features/task
 import {
   createTaskExtension,
   normalizeTaskArguments,
-  TASK_HOST_TOOL_SPECS_JSON,
+  TASK_HOST_TOOL_SPECS,
 } from '../../src/features/task/host-tool.js'
 import {
   matchModelHint,
@@ -162,8 +162,8 @@ describe('host tools', () => {
     expect((await dispatchHostToolCall(call, collect, extension)).content[0]?.text).toContain('already attempted')
   })
   test('publishes task tools only in task flows with human-facing model schema', () => {
-    expect(JSON.parse(HOST_TOOL_SPECS_JSON).map((spec: { name: string }) => spec.name)).toEqual(['ask_user'])
-    const specs = JSON.parse(TASK_HOST_TOOL_SPECS_JSON)
+    expect(HOST_TOOL_SPECS.map(spec => spec.name)).toEqual(['ask_user'])
+    const specs = TASK_HOST_TOOL_SPECS
     expect(specs.map((spec: { name: string }) => spec.name)).toEqual([
       'ask_user',
       'automation_task_create',

@@ -193,7 +193,9 @@ async fn deliver_progressive(
                 }
             }
 
-            RunEventPayload::ToolProgress { text, .. } if config.show_tool_progress => {
+            RunEventPayload::ToolProgress { text, .. }
+                if config.show_tool_progress && !text.is_empty() =>
+            {
                 tool_status = format!("\u{23f3} {text}");
                 if msg_id.is_some() {
                     let visible = &text_buf[text_offset..];

@@ -138,20 +138,15 @@ export interface SelectorState {
   title: string
   /** Optional secondary context displayed below the title. */
   subtitle?: string
-  /** Model selection and live background output use dedicated editor-replacement
+  /** Model selection and the background list use dedicated editor-replacement
    * presentations instead of the generic titled selector. */
-  presentation?: 'model' | 'skill' | 'background-list' | 'background-output' | 'browser'
+  presentation?: 'model' | 'skill' | 'background-list' | 'browser'
   /** Browser rows drawn as one line each, `<full id>  <label>`, with no
    *  details pane. Session lists use it; absent keeps two-line entries. */
   rowLayout?: 'session-line'
   /** Lines a `session-line` label may wrap onto; absent means one. Search
    *  results give their summaries two. */
   labelLines?: number
-  /** Ephemeral state for an output detail: undefined offset follows the tail. */
-  outputView?: {
-    scrollOffset?: number
-    returnToPrompt?: boolean
-  }
   /** Wraps up/down navigation between the first and last focusable items. */
   circularNavigation?: boolean
   /** Session id armed for deletion, awaiting a confirming second keypress.

@@ -6,11 +6,11 @@ use evotengine::provider::mock::*;
 use evotengine::provider::MockProvider;
 use evotengine::types::AgentContext;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::common::ProgressTool;
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::MockTool;
 use crate::fixtures::agent_harness::TestHarness;
@@ -161,14 +161,14 @@ async fn test_parallel_tool_execution_faster_than_sequential() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("Run all tools"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let start = std::time::Instant::now();
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
     let _elapsed = start.elapsed();
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     // All 3 tool results should be present
     let tool_results: Vec<_> = new_messages
@@ -232,7 +232,7 @@ async fn test_sequential_tool_execution_is_slower() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("Run tools"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let start = std::time::Instant::now();
@@ -302,12 +302,12 @@ async fn test_batched_tool_execution() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("Run all tools"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     // All 4 results present
     let tool_results: Vec<_> = new_messages
@@ -371,12 +371,12 @@ async fn test_tool_execution_update_events_emitted() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
 
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let updates: Vec<String> = events
         .iter()
@@ -454,11 +454,11 @@ async fn test_progress_message_event_emitted() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let progress_msgs: Vec<_> = events
         .iter()
@@ -531,11 +531,11 @@ async fn test_tool_ignoring_progress_no_panic() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     // No ProgressMessage events
     let progress_count = events
@@ -664,11 +664,11 @@ async fn test_parallel_tools_progress_distinguishable() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let progress_msgs: Vec<_> = events
         .iter()
@@ -708,11 +708,11 @@ async fn test_on_update_still_works_after_refactor() {
     };
 
     let prompt = AgentMessage::Llm(Message::user("go"));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     let cancel = CancellationToken::new();
 
     agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
-    let events = collect_events(rx);
+    let events = collect_events(rx).await;
 
     let updates: Vec<String> = events
         .iter()
@@ -1009,7 +1009,7 @@ async fn calls_after_a_cancel_in_a_sequential_batch_are_answered_without_running
     };
 
     let prompt = AgentMessage::Llm(Message::user("Run tools"));
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = event_channel();
     let new_messages = agent_loop(vec![prompt], &mut context, &config, tx, cancel).await;
 
     assert!(first_ran.load(std::sync::atomic::Ordering::SeqCst));

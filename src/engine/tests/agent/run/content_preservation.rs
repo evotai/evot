@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 
 struct ChunkedTextProvider {
@@ -102,7 +103,7 @@ async fn assistant_content_preservation_across_stream_finalization_and_context()
             path_guard: std::sync::Arc::new(PathGuard::open()),
             prompt_cache_key: None,
         };
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_channel();
         let messages = agent_loop(
             vec![AgentMessage::Llm(Message::user("Explain the example."))],
             &mut context,
@@ -111,7 +112,7 @@ async fn assistant_content_preservation_across_stream_finalization_and_context()
             CancellationToken::new(),
         )
         .await;
-        let events = collect_events(rx);
+        let events = collect_events(rx).await;
         let streamed: String = events
             .iter()
             .filter_map(|event| match event {

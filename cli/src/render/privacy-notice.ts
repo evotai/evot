@@ -23,7 +23,8 @@ export function parsePrivacyStop(text: string | null | undefined): PrivacyStop |
   return null
 }
 
-/** One row of the card: `error` rows are the cause, `hint` rows what to do. */
+/** One row of the card: `error` rows are the cause, `hint` rows what to do.
+ * A `status` row is the tail after the card's `✗` mark (` · nothing was sent`). */
 export interface PrivacyCardRow { tone: 'status' | 'error' | 'hint'; text: string }
 
 export interface PrivacyCard { title: string; rows: PrivacyCardRow[] }
@@ -153,7 +154,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
     return {
       title: 'unavailable',
       rows: [
-        { tone: 'status', text: '✗ · nothing was sent' },
+        { tone: 'status', text: ' · nothing was sent' },
         { tone: 'error', text: stop.reason },
         { tone: 'hint', text: 'Repair ~/.evotai/privacy/settings.json or rules/*.json, then retry /privacy. /privacy off only disables request masking after configuration loads; uploads stay protected.' },
       ],
@@ -165,7 +166,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
     // `contains PRIVATE_KEY ×1`: the record's clause when there is one, else
     // the kinds the error named.
     const contains = detail?.reason && detail.reason.startsWith('contains') ? detail.reason : `contains ${stop.kinds.join(' · ')}`
-    const rows: PrivacyCardRow[] = [{ tone: 'status', text: `✗ · nothing was sent · ${contains}` }]
+    const rows: PrivacyCardRow[] = [{ tone: 'status', text: ` · nothing was sent · ${contains}` }]
     const blocked = privacyBlockedRows(detail)
     for (const cause of blocked) rows.push({ tone: 'error', text: cause })
     if (blocked.length === 0) {
@@ -189,7 +190,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
     return {
       title: 'blocked share',
       rows: [
-        { tone: 'status', text: `✗ · nothing was uploaded · ${kinds}` },
+        { tone: 'status', text: ` · nothing was uploaded · ${kinds}` },
         { tone: 'hint', text: `Uploads scrub masked kinds for good. Mask ${them} instead: ${mask}, then /share again` },
       ],
     }
@@ -198,7 +199,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
     return {
       title: 'blocked task',
       rows: [
-        { tone: 'status', text: `✗ · the task was not saved · ${kinds}` },
+        { tone: 'status', text: ` · the task was not saved · ${kinds}` },
         { tone: 'error', text: 'A task runs later from the copy on the server, so its instruction may hold no secret.' },
         { tone: 'hint', text: 'Put secrets in the task\'s env file and name the variable in the instruction instead' },
       ],
@@ -208,7 +209,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
     return {
       title: `blocked ${stop.target}`,
       rows: [
-        { tone: 'status', text: `✗ · nothing was sent · ${kinds}` },
+        { tone: 'status', text: ` · nothing was sent · ${kinds}` },
         { tone: 'hint', text: `Mask ${them} instead: ${mask}` },
       ],
     }
@@ -216,7 +217,7 @@ export function privacyCard(stop: PrivacyStop, detail?: PrivacyDetail): PrivacyC
   return {
     title: 'blocked sync',
     rows: [
-      { tone: 'status', text: `✗ · not synced · the cloud copy stays as it was · ${kinds}` },
+      { tone: 'status', text: ` · not synced · the cloud copy stays as it was · ${kinds}` },
       { tone: 'hint', text: `Mask ${them} instead: ${mask} · sync tries again after the next run` },
     ],
   }

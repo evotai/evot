@@ -5,10 +5,10 @@ use std::sync::Arc;
 use evotengine::provider::MockProvider;
 use evotengine::types::AgentContext;
 use evotengine::*;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixtures::agent_harness::collect_events;
+use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
 use crate::fixtures::agent_harness::MockTool;
 use crate::fixtures::recording_provider::RecordingProvider;
@@ -88,7 +88,7 @@ async fn stopping_and_restarting_loop_updates_the_actual_model_request() {
                 .tools
                 .push(Box::new(MockTool::ok("ScheduleWakeup", "ok")));
         }
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_channel();
         let output = agent_loop(
             vec![Message::user("Continue my current task.").into()],
             &mut context,
@@ -97,7 +97,7 @@ async fn stopping_and_restarting_loop_updates_the_actual_model_request() {
             CancellationToken::new(),
         )
         .await;
-        let events = collect_events(rx);
+        let events = collect_events(rx).await;
         let requests = captured.lock();
         let Some(request) = requests.last() else {
             panic!("missing model request");
@@ -142,8 +142,9 @@ async fn continuing_after_a_tool_result_still_retires_withdrawn_tools() {
     config.provider = provider;
     let mut context = context();
     let original = context.messages.clone();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     agent_loop_continue(&mut context, &config, tx, CancellationToken::new()).await;
+    let events = collect_events(rx).await;
 
     let requests = captured.lock();
     assert_eq!(requests.len(), 1);
@@ -159,7 +160,7 @@ async fn continuing_after_a_tool_result_still_retires_withdrawn_tools() {
         if matches!(content.as_slice(), [Content::Text { text }]
             if text.contains("ScheduleWakeup") && text.contains("not declared in this run"))));
     assert_eq!(requests[0].tools.len(), 1);
-    assert!(!collect_events(rx)
+    assert!(!events
         .iter()
         .any(|event| matches!(event, AgentEvent::ToolExecutionStart { .. })));
     assert_eq!(&context.messages[..original.len()], original.as_slice());
@@ -179,7 +180,7 @@ async fn custom_history_conversion_cannot_bypass_tool_availability_sync() {
     }));
     let mut context = context();
     context.messages.clear();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = event_channel();
     agent_loop(
         vec![Message::user("Continue.").into()],
         &mut context,
@@ -188,6 +189,7 @@ async fn custom_history_conversion_cannot_bypass_tool_availability_sync() {
         CancellationToken::new(),
     )
     .await;
+    let events = collect_events(rx).await;
     let requests = captured.lock();
     assert_eq!(requests.len(), 1);
     assert_eq!(availability_messages(&requests[0].messages), 1);
@@ -196,7 +198,7 @@ async fn custom_history_conversion_cannot_bypass_tool_availability_sync() {
         if matches!(content.as_slice(), [Content::Text { text }]
             if text.contains("ScheduleWakeup") && text.contains("no longer active")))
     );
-    assert!(!collect_events(rx)
+    assert!(!events
         .iter()
         .any(|event| matches!(event, AgentEvent::ToolExecutionStart { .. })));
 }

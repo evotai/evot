@@ -8,7 +8,7 @@ use evotengine::Message;
 async fn bounded_run_preserves_completion_and_context() -> Result<(), Box<dyn std::error::Error>> {
     let mut agent = Agent::new(MockProvider::text("answer"));
     let (_control, mut rx) = agent
-        .submit_bounded(vec![AgentMessage::Llm(Message::user("hello"))])
+        .submit(vec![AgentMessage::Llm(Message::user("hello"))])
         .await;
     assert_eq!(rx.max_capacity(), 64);
     let mut ended = false;
@@ -25,7 +25,7 @@ async fn dropped_bounded_consumer_cancels_and_allows_finish(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut agent = Agent::new(MockProvider::text("answer"));
     let (control, rx) = agent
-        .submit_bounded(vec![AgentMessage::Llm(Message::user("hello"))])
+        .submit(vec![AgentMessage::Llm(Message::user("hello"))])
         .await;
     drop(rx);
     tokio::time::timeout(std::time::Duration::from_secs(3), agent.finish()).await?;

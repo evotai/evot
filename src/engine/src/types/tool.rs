@@ -70,8 +70,14 @@ impl SpillProgress {
         }
     }
 
-    pub fn to_progress_text(&self) -> String {
-        format!("__evot_spill_event__ {}", json!(self))
+    /// A partial result that announces this spill to the UI as structured
+    /// `details.spill`. It carries no content, so nothing reaches the model.
+    pub fn into_update(self) -> ToolResult {
+        ToolResult {
+            content: Vec::new(),
+            details: json!({ "spill": self }),
+            retention: Retention::Normal,
+        }
     }
 }
 

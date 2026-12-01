@@ -1,8 +1,8 @@
 import { BackgroundVisibility } from './background-visibility.js'
-import { SELECTOR_OWNER, isBackgroundSelector } from '../../../ui/selector-identity.js'
 import type { BackgroundProcess } from '../../../native/index.js'
 import type { KeyEvent } from '../../../ui/keys.js'
 import type { SelectorState } from '../../../ui/selector.js'
+import type { BackgroundPanel } from '../selector/overlay-state.js'
 import { selectorFocusOn } from '../../../ui/selector.js'
 import {
   backgroundProcessFingerprint,
@@ -22,6 +22,8 @@ import {
   scrollBackgroundOutput,
   type OutputScrollKey,
   createBackgroundOutputState,
+  formatLiveOutputView,
+  type BackgroundOutputState,
   createBackgroundPanelState,
   decideBackgroundPanelAction,
   focusedPanelTarget,
@@ -68,14 +70,14 @@ export interface BackgroundTerminalsDeps {
   rows?: () => number
   /** Output-file notifications, independent of the process-status poll. */
   watchOutput?: (path: string, changed: () => void, failed: (error: Error) => void) => () => void
-  /** Opens the panel as a selector overlay. */
-  openPanel: (state: SelectorState) => void
-  /** Replaces the open panel's state, or closes it when null. */
-  updatePanel: (state: SelectorState | null) => void
+  /** Opens the panel as an overlay. */
+  openPanel: (panel: BackgroundPanel) => void
+  /** Replaces the open panel, or closes it when null. */
+  updatePanel: (panel: BackgroundPanel | null) => void
   /** True while the panel is the active overlay. */
   panelOpen: () => boolean
-  /** The panel's current state, or null when it is closed. */
-  panelState: () => SelectorState | null
+  /** The panel's current view, or null when it is closed. */
+  panelState: () => BackgroundPanel | null
   /**
    * Opens a turn to deliver queued completion notices, if the host wants that.
    *
@@ -97,11 +99,20 @@ export interface BackgroundTerminalsDeps {
   now?: () => number
 }
 
+const listPanel = (state: SelectorState): BackgroundPanel => ({ kind: 'selector', state })
+const outputPanel = (state: BackgroundOutputState): BackgroundPanel => ({ kind: 'background-output', state })
+
 export class BackgroundTerminals {
   private processes: BackgroundProcess[] = []
   private readonly visibility = new BackgroundVisibility()
   private visibleSession: string | null = null
   private returnPanel: SelectorState | null = null
+
+  /** The open live output view, if that is what the panel shows. */
+  private outputState(): BackgroundOutputState | null {
+    const panel = this.deps.panelState()
+    return panel?.kind === 'background-output' ? panel.state : null
+  }
   private stopOutputWatch: (() => void) | null = null
   private watchedTask: string | null = null
   private latestOutput = ''
@@ -120,15 +131,14 @@ export class BackgroundTerminals {
     const session = this.deps.sessionId()
     const generation = this.outputGeneration
     const active = () => generation === this.outputGeneration && session === this.deps.sessionId()
-      && this.deps.panelState()?.owner === SELECTOR_OWNER.backgroundOutput
-      && this.deps.panelState()?.items[0]?.id === process.task_id
+      && this.outputState()?.taskId === process.task_id
     const changed = () => {
       if (!active()) {
         if (generation === this.outputGeneration) this.dispose()
         return
       }
       this.latestOutput = this.readOutput(process)
-      const state = this.deps.panelState()
+      const state = this.outputState()
       if (state) this.refreshOutputView(state, this.processes)
     }
     const failed = (error: Error) => {
@@ -285,8 +295,7 @@ export class BackgroundTerminals {
     const list=view==='list' ? this.withActivity(panel) : panel
     const tasks=list.items.slice(0,64).map(i=>({id:i.id!,title:i.label,detail:i.detail?.slice(0,512),status:i.status?.text,activity:i.activity?.slice(-256)}))
     const selected=processes.find(p=>p.task_id===view)
-    const preview=selected ? createBackgroundOutputState(selected,this.readOutput(selected)).items[0]?.preview : undefined
-    const output=preview?.join('\n')
+    const output=selected ? formatLiveOutputView(createBackgroundOutputState(selected,this.readOutput(selected))).join('\n') : undefined
     return {chip:count ? backgroundChipLabel(count) : '',subtitle:panel.subtitle,tasks,
       output:selected && output ? {id:selected.task_id,text:output.length<16384 ? output : output.slice(0,1024)+'\n…\n'+output.slice(-15350)} : undefined}
   }
@@ -417,7 +426,7 @@ export class BackgroundTerminals {
    * alone never forces a repaint.
    */
   refresh(allowWake = true): void {
-    if (this.watchedTask && (!this.deps.panelOpen() || this.deps.panelState()?.owner !== SELECTOR_OWNER.backgroundOutput)) this.dispose()
+    if (this.watchedTask && (!this.deps.panelOpen() || !this.outputState())) this.dispose()
     const previous = this.processes
     const previousWaits = this.blockingWaits
     const sessionId = this.deps.sessionId()
@@ -455,13 +464,11 @@ export class BackgroundTerminals {
       // Open list and output views are live: the list tracks status changes,
       // while the output view also re-reads the captured tail on every poll.
       if (this.deps.panelOpen()) {
-        const state = this.deps.panelState()
-        if (state) {
-          if (state.owner === SELECTOR_OWNER.backgroundOutput) {
-            this.refreshOutputView(state, next, sessionChanged ? [] : previous)
-          } else {
-            this.showListOrClose(this.withActivity(refreshBackgroundPanelState(state, this.panelProcesses(), this.awaited())))
-          }
+        const panel = this.deps.panelState()
+        if (panel?.kind === 'background-output') {
+          this.refreshOutputView(panel.state, next, sessionChanged ? [] : previous)
+        } else if (panel) {
+          this.showListOrClose(this.withActivity(refreshBackgroundPanelState(panel.state, this.panelProcesses(), this.awaited())))
         }
       }
       this.announceSettled(sessionChanged ? [] : previous, next)
@@ -509,10 +516,10 @@ export class BackgroundTerminals {
     }
     if (processes.length === 1) {
       const process = processes[0]!
-      this.deps.openPanel(createBackgroundOutputState(process, this.readOutput(process), true))
+      this.deps.openPanel(outputPanel(createBackgroundOutputState(process, this.readOutput(process), true)))
       this.subscribeOutput(process)
     } else {
-      this.deps.openPanel(this.withActivity(createBackgroundPanelState(processes, this.awaited())))
+      this.deps.openPanel(listPanel(this.withActivity(createBackgroundPanelState(processes, this.awaited()))))
     }
   }
 
@@ -527,7 +534,7 @@ export class BackgroundTerminals {
       this.deps.updatePanel(null)
       return
     }
-    this.deps.updatePanel(panel)
+    this.deps.updatePanel(listPanel(panel))
   }
 
   /**
@@ -556,16 +563,17 @@ export class BackgroundTerminals {
    * generic selector handling; only the panel's own gestures are claimed here.
    */
   handlePanelKey(event: KeyEvent): boolean {
-    const state = this.deps.panelState()
-    if (!state || !isBackgroundSelector(state)) return false
-    if (state.owner === SELECTOR_OWNER.backgroundOutput) {
+    const panel = this.deps.panelState()
+    if (!panel) return false
+    if (panel.kind === 'background-output') {
+      const state = panel.state
       if (event.type === 'escape') {
         this.leaveOutputView(state)
         return true
       }
       if (event.type === 'char' && event.char === 'x') {
-        const target = focusedPanelTarget(state, this.processes)
-        if (target?.live) this.track(this.stopFromPanel(target.id))
+        const process = this.processes.find(candidate => candidate.task_id === state.taskId)
+        if (process && isLiveStatus(process.status)) this.track(this.stopFromPanel(state.taskId))
         return true
       }
       const scrollKey = outputScrollKey(event)
@@ -577,7 +585,7 @@ export class BackgroundTerminals {
       // control chords (Ctrl+C, Ctrl+B, Ctrl+O, …) retain their REPL meaning.
       return event.type !== 'ctrl'
     }
-    const action = decideBackgroundPanelAction(event, focusedPanelTarget(state, this.processes))
+    const action = decideBackgroundPanelAction(event, focusedPanelTarget(panel.state, this.processes))
     switch (action.kind) {
       case 'none':
         return false
@@ -609,14 +617,14 @@ export class BackgroundTerminals {
    * `refreshBackgroundOutputState`); reaching it again resumes following and
    * pulls in whatever arrived while the user was reading.
    */
-  private scrollOutputView(state: SelectorState, key: OutputScrollKey): void {
+  private scrollOutputView(state: BackgroundOutputState, key: OutputScrollKey): void {
     const viewport = backgroundOutputViewport(state, this.deps.columns?.() ?? 80, this.deps.rows?.() ?? 24)
     const scrollOffset = scrollBackgroundOutput(viewport, key)
-    const wasFollowing = state.outputView?.scrollOffset === undefined
+    const wasFollowing = state.scrollOffset === undefined
     const following = scrollOffset === undefined
     if (wasFollowing && following) return
-    const next = { ...state, outputView: { ...state.outputView, scrollOffset } }
-    this.deps.updatePanel(next)
+    const next = { ...state, scrollOffset }
+    this.deps.updatePanel(outputPanel(next))
     if (following) this.refreshOutputView(next, this.processes)
   }
 
@@ -624,8 +632,9 @@ export class BackgroundTerminals {
   private openOutputView(taskId: string): void {
     const process = this.processes.find(candidate => candidate.task_id === taskId)
     if (!process) return
-    this.returnPanel = this.deps.panelState()
-    this.deps.updatePanel(createBackgroundOutputState(process, this.readOutput(process)))
+    const panel = this.deps.panelState()
+    this.returnPanel = panel?.kind === 'selector' ? panel.state : null
+    this.deps.updatePanel(outputPanel(createBackgroundOutputState(process, this.readOutput(process))))
     this.subscribeOutput(process)
   }
 
@@ -633,13 +642,13 @@ export class BackgroundTerminals {
    * Leave the live tail the way the user came in: back to the prompt when the
    * view was opened directly, otherwise back to the list with the task focused.
    */
-  private leaveOutputView(state: SelectorState): void {
+  private leaveOutputView(state: BackgroundOutputState): void {
     this.dispose()
-    if (state.outputView?.returnToPrompt) {
+    if (state.returnToPrompt) {
       this.deps.updatePanel(null)
       return
     }
-    const taskId = state.items[0]?.id
+    const taskId = state.taskId
     const panel = this.withActivity(this.returnPanel
       ? refreshBackgroundPanelState(this.returnPanel, this.panelProcesses(), this.awaited())
       : createBackgroundPanelState(this.panelProcesses(), this.awaited()))
@@ -656,7 +665,7 @@ export class BackgroundTerminals {
    * view returns to the list while other tasks are still running, otherwise all
    * the way to the prompt (an empty list has nothing left to manage).
    */
-  private settleOutputView(state: SelectorState, process: BackgroundProcess): void {
+  private settleOutputView(state: BackgroundOutputState, process: BackgroundProcess): void {
     if (!this.announced.has(process.task_id)) {
       this.announced.add(process.task_id)
       this.deps.commit('settled', settledOutputSnapshot(process, this.readOutput(process)), settledNoticeCard(process))
@@ -683,11 +692,11 @@ export class BackgroundTerminals {
    * still updates its status line so they can leave when they are done.
    */
   private refreshOutputView(
-    state: SelectorState,
+    state: BackgroundOutputState,
     processes: BackgroundProcess[],
     previous: BackgroundProcess[] = [],
   ): void {
-    const taskId = state.items[0]?.id
+    const taskId = state.taskId
     const process = processes.find(candidate => candidate.task_id === taskId)
     if (!process) {
       this.dispose()
@@ -695,18 +704,16 @@ export class BackgroundTerminals {
       return
     }
     const wasLive = previous.some(candidate => candidate.task_id === taskId && isLiveStatus(candidate.status))
-    if (wasLive && !isLiveStatus(process.status) && state.outputView?.scrollOffset === undefined) {
+    if (wasLive && !isLiveStatus(process.status) && state.scrollOffset === undefined) {
       this.settleOutputView(state, process)
       return
     }
     const next = refreshBackgroundOutputState(state, process, this.latestOutput)
-    const currentItem = state.items[0]
-    const nextItem = next.items[0]
-    const unchanged = state.subtitle === next.subtitle
-      && currentItem?.detail === nextItem?.detail
-      && currentItem?.preview?.length === nextItem?.preview?.length
-      && currentItem?.preview?.every((line, index) => line === nextItem?.preview?.[index])
-    if (!unchanged) this.deps.updatePanel(next)
+    const previousText = formatLiveOutputView(state), nextText = formatLiveOutputView(next)
+    const unchanged = state.hints.length === next.hints.length
+      && previousText.length === nextText.length
+      && previousText.every((line, index) => line === nextText[index])
+    if (!unchanged) this.deps.updatePanel(outputPanel(next))
   }
 
   private readOutput(process: BackgroundProcess): string {
