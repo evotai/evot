@@ -21,9 +21,7 @@ export interface AppState {
   isLoading: boolean
   sessionId: string | null
   model: string
-  /** First request's identity, pinned even if the user changes the selection. */
-  firstCallModel?: Pick<CallModel, 'model' | 'provider'>
-  /** Active call model, retained after a run only when it ended on a different route. */
+  /** Active call model during a running turn; cleared when the run settles. */
   lastCallModel?: CallModel
   cwd: string
   error: string | null
@@ -45,15 +43,6 @@ export interface AppState {
   forkTrail: string[]
   /** `☁` while this session syncs to the cloud, `🌐` when it also has a public page. */
   cloudBadge: string
-}
-
-/** Drop the transient call identity unless the run ended on a different route. */
-export function settleRunCallModel(state: AppState): AppState {
-  const { firstCallModel: first, lastCallModel: last } = state
-  if (!first) return state
-  const changedRoute = last && (first.model !== last.model
-    || (first.provider && last.provider && first.provider !== last.provider))
-  return { ...state, firstCallModel: undefined, lastCallModel: changedRoute ? last : undefined }
 }
 
 export interface SessionTokenStats {

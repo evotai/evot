@@ -36,40 +36,24 @@ describe('prompt snapshot projection', () => {
     expect(output.lines).toBe(input.editor.lines)
   })
 
-  test('shows the receiving model while busy and distinguishes it from the next model when idle', () => {
+  test('shows the receiving model while busy and the live selection with its own effort when idle', () => {
     const input = snapshot()
     input.columns = 140
     input.session.lastCallModel = { model: 'target', provider: 'first', thinkingLevel: 'medium' }
     const running = promptFromSnapshot({ ...input, busy: true })
     expect(running).toMatchObject({ model: 'target', provider: 'first', thinkingLevel: 'medium' })
-    expect(running.nextModel).toBeUndefined()
+    const idle = promptFromSnapshot({ ...input, busy: false })
+    expect(idle).toMatchObject({ model: 'shared', provider: 'second', thinkingLevel: 'high', thinkingLevels: ['off', 'low', 'high'] })
     const footer = footerText({ ...input, busy: false })
-    expect(footer).toContain('last: target')
-    expect(footer).toContain('next: shared')
-    const narrow = footerText({ ...input, busy: false, columns: 20 })
-    expect(narrow).not.toContain('last:')
-    expect(narrow).toContain('next: shared')
-  })
-
-  test('shows the selected handoff target without a next-model hint', () => {
-    const input = { ...snapshot(), columns: 140 }
-    input.session = { ...input.session, model: 'target', lastCallModel: { model: 'target', provider: 'first', thinkingLevel: 'medium' } }
-    input.config = { ...input.config!, provider: 'first', thinkingLevel: 'medium' }
-    expect(promptFromSnapshot(input)).toMatchObject({ model: 'target', provider: 'first', thinkingLevel: 'medium' })
-    const footer = footerText(input)
     expect(footer).not.toContain('last:')
     expect(footer).not.toContain('next:')
+    expect(footer).toContain('shared • ')
+    expect(footer).toContain(' high')
+    input.config!.thinkingLevel = 'low'
+    expect(footerText({ ...input, busy: false })).toContain(' low')
   })
 
-  test('qualifies same-ID handoffs and does not shadow an idle manual effort change', () => {
-    const input = snapshot()
-    input.session.lastCallModel = { model: 'shared', provider: 'first', thinkingLevel: 'medium' }
-    expect(promptFromSnapshot(input)).toMatchObject({ model: 'first:shared', nextModel: 'second:shared' })
-    input.session.lastCallModel = { model: 'shared', provider: 'second', thinkingLevel: 'medium' }
-    expect(promptFromSnapshot(input).thinkingLevel).toBe('high')
-  })
-
-  test('manual selection after an ordinary run shows the newly selected model and effort', () => {
+  test('manual selection after a run shows the newly selected model and effort without last/next', () => {
     const input = snapshot()
     input.columns = 140
     const event = { event_id: 'e', run_id: 'r', session_id: 's', turn: 1, created_at: '' }
@@ -79,18 +63,25 @@ describe('prompt snapshot projection', () => {
         message_count: 1, message_bytes: 10, system_prompt_tokens: 0, tool_count: 0,
       },
     })
-    const finished = applyEvent(started, {
-      ...event, kind: 'run_finished', payload: {
-        text: '', usage: { input: 0, output: 0 }, turn_count: 1, duration_ms: 1, transcript_count: 0,
+    const switched = applyEvent(started, {
+      ...event, kind: 'llm_call_started', payload: {
+        turn: 2, attempt: 0, injected_count: 0, model: 'target', provider: 'first', thinking_level: 'medium',
+        message_count: 2, message_bytes: 20, system_prompt_tokens: 0, tool_count: 0,
       },
     })
-    input.session = { ...finished, model: 'target' }
-    input.config = { ...input.config!, provider: 'first' }
-    expect(promptFromSnapshot(input)).toMatchObject({ model: 'target', thinkingLevel: 'high' })
+    const finished = applyEvent(switched, {
+      ...event, kind: 'run_finished', payload: {
+        text: '', usage: { input: 0, output: 0 }, turn_count: 2, duration_ms: 1, transcript_count: 0,
+      },
+    })
+    input.session = { ...finished, model: 'shared' }
+    input.config = { ...input.config!, provider: 'second', thinkingLevel: 'high' }
+    expect(promptFromSnapshot(input)).toMatchObject({ model: 'shared', thinkingLevel: 'high', thinkingLevels: ['off', 'low', 'high'] })
     const footer = footerText(input)
     expect(footer).not.toContain('last:')
     expect(footer).not.toContain('next:')
-    expect(footer).toContain('high')
+    expect(footer).toContain('shared • ')
+    expect(footer).toContain(' high')
   })
 
   test('shows the changed effort immediately while an older request is streaming', () => {
@@ -128,7 +119,8 @@ describe('prompt snapshot projection', () => {
     expect(footerText({ ...input, busy: true })).toContain('context: 8.9% (88.6k/1M)')
     expect(footerText({ ...input, logMode: true })).toContain('context: 8.9% (88.6k/1M)')
     input.session.lastCallModel = { model: 'shared', provider: 'first' }
-    expect(promptFromSnapshot(input).contextWindow).toBe(1_000_000)
+    expect(promptFromSnapshot(input).contextWindow).toBe(500_000)
+    expect(promptFromSnapshot({ ...input, busy: true }).contextWindow).toBe(1_000_000)
   })
 
   test('context uses session stats and missing configuration stays explicit', () => {

@@ -153,7 +153,7 @@ describe('typed run reducer', () => {
     expect(text).toContain('120k / 1M')
   })
 
-  test('handoffs retain the final model only when its route differs from the first call', () => {
+  test('tracks the active call model during a run and clears it when the run settles', () => {
     const initial = createInitialState('original', '/tmp')
     const call = {
       turn: 1, attempt: 0, injected_count: 0, model: 'original', provider: 'original-provider', thinking_level: 'medium',
@@ -165,11 +165,9 @@ describe('typed run reducer', () => {
       const target = apply(first, 'llm_call_started', { ...call, ...route, turn: 2 })
       expect(target.model).toBe('original')
       expect(target.lastCallModel).toEqual({ ...route, thinkingLevel: 'medium' })
-      const finished = apply(target, 'run_finished', finish)
-      expect(finished.lastCallModel).toEqual(target.lastCallModel)
-      expect(apply(finished, 'run_started', {}).lastCallModel).toBeUndefined()
-      const returned = apply(target, 'llm_call_started', { ...call, turn: 3 })
-      expect(apply(returned, 'run_finished', { ...finish, turn_count: 3 }).lastCallModel).toBeUndefined()
+      expect(apply(target, 'run_finished', finish).lastCallModel).toBeUndefined()
+      expect(apply(target, 'error', { message: 'boom' }).lastCallModel).toBeUndefined()
+      expect(apply(target, 'run_started', {}).lastCallModel).toBeUndefined()
     }
   })
 

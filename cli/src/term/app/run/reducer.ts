@@ -4,7 +4,7 @@
 
 import { isKnownRunEvent, type RunEvent } from '../../../native/contracts/query-event.js'
 import { formatLlmCallStarted, formatLlmCallRetry, formatLlmCallCompleted, formatCompactionStarted, formatCompactionCompleted } from '../../../render/verbose.js'
-import { emptyRunStats, settleRunCallModel, type AppState } from './state.js'
+import { emptyRunStats, type AppState } from './state.js'
 import { streamTokenRate } from '../../../render/stream-rate.js'
 import type { MessageStats, UIAssistantBlock, UIMessage, UIToolCall } from '../../../render/message-types.js'
 import { appendAssistantDelta, assistantToolCalls, completedAssistantContent, findAssistantToolCall, updateAssistantToolCall, updateToolCallInMessages, upsertAssistantToolCall } from './assistant-content.js'
@@ -45,7 +45,6 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
         ...state,
         isLoading: true,
         sessionId: event.session_id,
-        firstCallModel: undefined,
         lastCallModel: undefined,
         error: null,
         currentAssistantContent: [],
@@ -279,7 +278,6 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
 
       return {
         ...state,
-        firstCallModel: state.firstCallModel ?? { model, provider: p.provider },
         lastCallModel: { model, provider: p.provider, thinkingLevel: p.thinking_level },
         currentRunStats: {
           ...state.currentRunStats,
@@ -443,7 +441,8 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
       }
 
       return {
-        ...settleRunCallModel(state),
+        ...state,
+        lastCallModel: undefined,
         isLoading: false,
         currentRunStats: stats,
       }
@@ -452,6 +451,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
     case 'error':
       return {
         ...state,
+        lastCallModel: undefined,
         isLoading: false,
         error: event.payload.message ?? 'Unknown error',
       }

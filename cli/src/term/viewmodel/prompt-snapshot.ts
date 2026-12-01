@@ -48,11 +48,13 @@ export interface PromptSnapshot {
 export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
   const { editor, session, config } = input
   const empty = isEditorEmpty(editor)
-  const call = session.lastCallModel
+  const shownCall = input.busy ? session.lastCallModel : undefined
   const selectedProvider = config?.provider ?? ''
-  const providerChanged = call?.provider && selectedProvider && call.provider !== selectedProvider
-  const differentModel = call && (call.model !== session.model || providerChanged)
-  const shownCall = input.busy || differentModel ? call : undefined
+  const differentModel = Boolean(
+    shownCall
+    && (shownCall.model !== session.model
+      || (shownCall.provider && selectedProvider && shownCall.provider !== selectedProvider)),
+  )
   const model = shownCall?.model ?? session.model
   const provider = shownCall?.provider ?? (differentModel ? '' : selectedProvider)
   const active = config?.availableModels.find(option => option.model === model && option.provider === provider)
@@ -60,23 +62,18 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
   const thinkingLevels = active?.thinking_levels
   const selectedThinkingLevel = config?.thinkingLevel ?? ''
   // For the selected route the badge is the setting for the next request,
-  // even while an older request is streaming. A different route (or a readonly
-  // log fork) still reports the effort of the call it is showing.
+  // even while an older request is streaming. A different in-flight route (or
+  // a readonly log fork) still reports the effort of the call it is showing.
   let thinkingLevel = selectedThinkingLevel
   if (shownCall && (differentModel || input.logMode)) {
     thinkingLevel = thinkingLevels?.length ? shownCall.thinkingLevel ?? (differentModel ? '' : selectedThinkingLevel) : ''
   }
-  // Compare provider-qualified names only when the two providers serve the same model ID.
-  const qualify = providerChanged && model === session.model
-  const modelLabel = qualify ? `${provider}:${model}` : model
-  const nextModel = qualify ? `${selectedProvider}:${session.model}` : session.model
-  // Availability belongs to the model the next prompt will use, not to the
-  // one a finished run happened to call.
+  // Availability belongs to the selected model that the next prompt will use.
   const selected = config?.availableModels.find(option => option.model === session.model && option.provider === selectedProvider)
   const modelAvailability = modelAvailabilityLabel(selected)
-  // A running turn or a different displayed route owns its pinned window.
+  // A running turn or readonly log fork owns its pinned window.
   // At idle use the live capacity with the most recent token estimate.
-  const contextWindow = !input.busy && !input.logMode && !differentModel
+  const contextWindow = !input.busy && !input.logMode
     ? config?.contextWindow ?? session.sessionTokens.contextWindow
     : session.sessionTokens.contextWindow
   return {
@@ -84,8 +81,7 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
     cursorLine: editor.cursorLine,
     cursorCol: editor.cursorCol,
     active: input.active,
-    model: modelLabel,
-    nextModel: differentModel && !input.busy ? nextModel : undefined,
+    model,
     provider: providerDisplayName(active, provider),
     logMode: input.logMode,
     dashboardUrl: input.dashboardUrl,

@@ -194,7 +194,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       deps.sessionHook.state('idle')
       deps.rendererTrace.bind(session.session_id)
       deps.refreshConfigInfo()
-      st.appState = { ...st.appState, sessionId: session.session_id, model: deps.agent.model, firstCallModel: undefined, lastCallModel: undefined }
+      st.appState = { ...st.appState, sessionId: session.session_id, model: deps.agent.model, lastCallModel: undefined }
       deps.suggestionContext.restore(transcript)
       // The history was masked in earlier processes; its placeholders are not
       // news. Best effort: without them the first card over-reports once.
