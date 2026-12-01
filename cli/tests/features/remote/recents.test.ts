@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta, SessionWithText } from '../../../src/native/index.js'
 import { startFixtureRelay } from '../../helpers/remote-relay.js'
 import { phoneCatalog } from '../../../src/features/remote/catalog.js'
-import { directoryGroups, hasOpenWindow, openPlace, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
+import { createSearchObserver, directoryGroups, hasOpenWindow, openPlace, searchSection, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
 import { profileKey, registerTerminal, type SessionBadge } from '../../../src/features/remote/discovery.js'
 import { phoneWorkspace } from '../../../src/features/remote/workspace.js'
 import legacyCatalog from '../../fixtures/contracts/remote-session-list-legacy.json'
@@ -274,4 +274,61 @@ test('profile gateway discovers a new live window; another profile and an opted-
     expect(JSON.stringify(await ws.list(true))).not.toContain('private-')
     expect((await gateway.request(window.id,'/state')).status).toBe(403)
   } finally { release(); gateway.close(); window.close() }
+})
+
+test('semantic search section merges live window status, deduplicates literal groups, and clears on query change', () => {
+  const now = new Date(2026, 9, 29, 15, 0).getTime(), day = 86400000
+  const runningId = '019ecf98-a948-7ee1-b28a-e352da2aee40'
+  const savedId = '019ecff1-0ee9-76d1-9edf-a8e10b8794b7'
+  const parkedId = '019ed000-1111-7222-8333-444455556666'
+  const data = {
+    online: [
+      { session: runningId, terminal: 't-run', phase: 'working', runState: 'retrying', tmux: true, title: 'Live auth debug', workspace: 'evot', updatedAt: now },
+      { session: parkedId, terminal: 't-parked', phase: 'idle', phoneCreated: true, tmux: true, completed: true, title: 'Parked fix', workspace: 'evot', updatedAt: now - 3600000 },
+    ],
+    rows: [
+      { session: savedId, title: 'Saved login session', workspace: 'evot', updatedAt: now - day },
+      { session: 'other-literal', title: 'Other login note', workspace: 'docs', updatedAt: now - day },
+    ],
+  }
+  const searching = { id: 2, query: 'login bug', phase: 'searching' as const, results: [] }
+  // Searching shows in an empty drawer AND under the matching query, never under a different filter.
+  expect(searchSection(searching, data, '', { now })).toEqual({ phase: 'searching', query: 'login bug', rows: [] })
+  expect(searchSection(searching, data, '"LOGIN BUG"', { now })?.phase).toBe('searching')
+  expect(searchSection(searching, data, 'unrelated', { now })).toBeNull()
+
+  const settled = {
+    id: 2,
+    query: 'login bug',
+    phase: 'done' as const,
+    results: [
+      { session: savedId, title: 'Saved login session', summary: 'Traced OAuth token expiry', workspace: 'evot', updatedAt: now - day },
+      { session: runningId, title: 'Old saved title', summary: 'Investigating retry storm', workspace: 'evot', updatedAt: now - 7200000 },
+      { session: parkedId, title: 'Parked fix', summary: 'Patched cookie flags', workspace: 'evot', updatedAt: now - 7200000 },
+    ],
+  }
+  // Empty filter returns to the normal chronological drawer once settled; matching query shows ranked hits.
+  expect(searchSection(settled, data, '', { now })).toBeNull()
+  const active = searchSection(settled, data, 'Login Bug', { now })!
+  expect(active.rows.map(r => [r.session, r.title, r.summary, windowStatusLabel(r), openPlace(r), r.terminal])).toEqual([
+    [savedId, 'Saved login session', 'Traced OAuth token expiry', 'Saved', null, undefined],
+    [runningId, 'Live auth debug', 'Investigating retry storm', 'Retrying', 'tmux', 't-run'],
+    [parkedId, 'Parked fix', 'Patched cookie flags', 'Completed', null, 't-parked'],
+  ])
+  const exclude = new Set(active.rows.map(r => r.session))
+  expect(directoryGroups(data, 'login bug', { now, exclude }).flatMap(g => g.rows.map(r => r.session))).toEqual(['other-literal'])
+})
+
+test('search observer auto-opens only for searches completed while watching the current window', () => {
+  const observer = createSearchObserver()
+  // Attaching to a window that already finished a search earlier does not auto-open the drawer.
+  expect(observer.observe('term-1', { id: 3, query: 'old', phase: 'done', results: [] })).toBe('none')
+  expect(observer.observe('term-1', { id: 3, query: 'old', phase: 'done', results: [] })).toBe('settled')
+  // A new search started while watching triggers 'completed' exactly once when done, even if polling skipped 'searching'.
+  expect(observer.observe('term-1', { id: 4, query: 'fast', phase: 'done', results: [] })).toBe('completed')
+  expect(observer.observe('term-1', { id: 4, query: 'fast', phase: 'done', results: [] })).toBe('settled')
+  // Attaching mid-search still reports 'completed' when that search settles.
+  expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'searching', results: [] })).toBe('searching')
+  expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'done', results: [] })).toBe('completed')
+  expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'done', results: [] })).toBe('settled')
 })

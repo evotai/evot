@@ -1,5 +1,7 @@
 import chalk from 'chalk'
+import { basename } from 'node:path'
 import type { ComputeSession } from '../../features/compute/session.js'
+import type { RemoteSessionSearchHit } from '../../features/remote/protocol.js'
 import type { HostToolExtension } from '../../features/host-tools.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems } from '../../features/models/options.js'
@@ -10,7 +12,8 @@ import { messagesToOutputLines, type OutputLine } from '../../render/output.js'
 import { transcriptToMessages } from '../../session/transcript.js'
 import { type CloudSessionSync, cloudBadge, mergeRemoteSessions } from '../../session/cloud-sessions.js'
 import type { SessionHook } from '../../session/hook.js'
-import { formatRankedSessionItems, formatSessionItems, isInteractiveSession, shortenSessionCwd } from '../../session/resume.js'
+import { formatRankedSessionItems, formatSessionItems, isInteractiveSession, normalizeResumeQuery, sessionLineTitle, shortenSessionCwd } from '../../session/resume.js'
+import { lastAssistantText, parseSessionSearchResults } from '../../session/session-search.js'
 import { reloadResumeModel, resumeElidedLine, selectResumeMessages, type StartupSelection } from '../../session/session-view.js'
 import type { SuggestionTrigger } from '../app/composer/composer-guidance.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
@@ -18,7 +21,6 @@ import { createModelWindow } from '../app/selector/selector-windows.js'
 import { backNotice, forkNotice, resolveBackTarget } from '../app/session/fork-nav.js'
 import { prepareResume } from '../app/session/prepare-resume.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
-import { lastAssistantText, parseSessionSearchResults } from '../app/session/session-search.js'
 import { ShareSelector } from '../app/session/share-selector.js'
 import type { SuggestionContext } from '../app/suggestion/context.js'
 import type { PromptSuggestion } from '../app/suggestion/index.js'
@@ -58,7 +60,7 @@ export interface SessionDeps {
   readonly resumeCache: ResumeSessionCache
   readonly runCtl: RunController
   readonly queueLifecycle: QueueLifecycle
-  readonly runQuery: (text: string, contentJson?: string | undefined, prebuiltStream?: QueryStream | undefined, hostToolExtension?: HostToolExtension | undefined) => Promise<void>
+  readonly runQuery: (text: string, contentJson?: string | undefined, prebuiltStream?: QueryStream | undefined, hostToolExtension?: HostToolExtension | undefined) => Promise<boolean | void>
   readonly scrollback: ScrollbackController
   readonly sessionCloudLabel: (session: SessionMeta) => string
   readonly sessionHook: SessionHook
@@ -70,7 +72,7 @@ export interface SessionDeps {
 export interface SessionController {
   readonly handleBackCommand: (levels: string) => Promise<void>
   readonly handleForkCommand: (title: string) => Promise<void>
-  readonly handleSessionSearch: (args: string) => Promise<void>
+  readonly handleSessionSearch: (args: string, options?: { openOverlay?: boolean }) => Promise<void>
   invalidateExplicitResumeSelector(): void
   invalidateResumeSessionCache(): void
   openModelSelector(): void
@@ -321,21 +323,51 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
 
   /**
    * `/sessions <query>`: a normal agent turn with a prepared search task.
-   * When the answer lists sessions, open the resume selector on them in the
-   * agent's order so Enter resumes straight away.
+   * Publishes structured hits for Remote's drawer, and when initiated locally
+   * opens the resume selector on them in the agent's order so Enter resumes
+   * straight away. Phone-initiated searches skip the local selector so the
+   * followed TUI never parks on an invisible modal overlay.
    */
-  async function handleSessionSearch(args: string) {
-    await deps.runQuery(`/sessions ${args.trim()}`)
-    const results = parseSessionSearchResults(lastAssistantText(st.appState.messages))
-    if (results.length === 0) return
-    const allSessions = await deps.resumeCache.all()
+  async function handleSessionSearch(args: string, options: { openOverlay?: boolean } = {}) {
+    const query = normalizeResumeQuery(args) || args.trim()
+    const previousLast = st.appState.messages.at(-1)
+    const id = ++st.nextSessionSearchId
+    st.remoteSessionSearch = { id, query, phase: 'searching', results: [] }
+    let completed = false
+    try {
+      completed = (await deps.runQuery(`/sessions ${args.trim()}`)) !== false
+    } finally {
+      if (!completed && st.remoteSessionSearch?.id === id) st.remoteSessionSearch = null
+    }
+    if (!completed || st.remoteSessionSearch?.id !== id) return
+    const last = st.appState.messages.at(-1)
+    const answer = last && last !== previousLast && last.role === 'assistant' ? lastAssistantText([last]) : ''
+    const results = parseSessionSearchResults(answer)
+    if (results.length === 0) {
+      st.remoteSessionSearch = { id, query, phase: 'done', results: [] }
+      return
+    }
+    const allSessions = mergeRemoteSessions(await deps.resumeCache.all(), deps.cloudSessions.remoteSessions)
+    if (st.remoteSessionSearch?.id !== id) return
     const ranked = results
       .map(result => allSessions.find(s => s.session_id === result.sessionId))
       .filter((s): s is SessionMeta => s !== undefined && isInteractiveSession(s))
-    if (ranked.length === 0) return
     // Each row shows the summary the search model wrote for that session.
     const summaries = new Map(results.map(result => [result.sessionId, result.summary]))
-    const items = formatRankedSessionItems(ranked, id => deps.resumeCache.sessionText(id), st.sessionId, deps.sessionCloudLabel, summaries)
+    const remoteHits: RemoteSessionSearchHit[] = ranked.map(meta => {
+      const updatedAt = Date.parse(meta.updated_at) || 0
+      const title = sessionLineTitle(meta)
+      return {
+        session: meta.session_id,
+        title,
+        summary: summaries.get(meta.session_id) ?? title,
+        workspace: basename(meta.cwd) || '/',
+        ...(updatedAt ? { updatedAt, updated: new Date(updatedAt).toISOString() } : {}),
+      }
+    })
+    st.remoteSessionSearch = { id, query, phase: 'done', results: remoteHits }
+    if (ranked.length === 0 || options.openOverlay === false) return
+    const items = formatRankedSessionItems(ranked, sid => deps.resumeCache.sessionText(sid), st.sessionId, deps.sessionCloudLabel, summaries)
     invalidateExplicitResumeSelector()
     st.overlay = {
       kind: 'selector',

@@ -62,9 +62,26 @@ export interface RemoteSlashHints {
   forked: boolean
   inventory: CommandInventory
 }
+export interface RemoteSessionSearchHit {
+  session: string
+  title: string
+  summary: string
+  workspace?: string
+  updatedAt?: number
+  updated?: string
+}
+export interface RemoteSessionSearch {
+  /** Monotonic search id within this window, so the phone distinguishes a fresh run from a replayed snapshot. */
+  id: number
+  query: string
+  phase: 'searching' | 'done'
+  results: readonly RemoteSessionSearchHit[]
+}
 export interface RemoteSnapshot {
   /** Net changes inside this window's cwd. Missing on older peers or when Git status is unknown. */
   worktreeChanged?: boolean
+  /** Latest `/sessions <query>` search in this window; older windows omit it. */
+  sessionSearch?: RemoteSessionSearch
   /** Legacy runnable catalog, also describes phone-native shortcuts. */
   commands?: readonly RemoteCommand[]
   /** The followed window's TUI hints. May include commands that only run locally. */

@@ -229,6 +229,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       active: !!activity || !!ask,
       statusDetail: description?.detail,
       expanded: st.expanded,
+      ...(st.remoteSessionSearch ? { sessionSearch: st.remoteSessionSearch } : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
       promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.version === 1 && e.phoneDraftId ? {draftId:e.phoneDraftId} : {}) })),
       pendingDrafts: pending.map(e => e.phoneDraftId!),
@@ -802,6 +803,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     identityChanged: () => close(),
     sessionChanged: () => {
       st.remoteEpoch++
+      st.remoteSessionSearch = null
     },
     register,
     handoff,

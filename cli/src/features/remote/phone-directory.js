@@ -1,3 +1,5 @@
+import { normalizeResumeQuery } from '../../session/resume-query.js';
+
 // Same-origin, paired computer only. The gateway ranks windows and sessions before pagination.
 function calendarStamp(now) {
   const clock = Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
@@ -22,16 +24,100 @@ function directoryPhase(r) {
   return r.completed === true && (phase === 'idle' || phase === 'history') ? 'completed' : phase;
 }
 /** Keep the gateway's chronological order; status badges don't affect rank. */
-export function directoryGroups(data, query, {now = Date.now()} = {}) {
+export function directoryGroups(data, query, {now = Date.now(), exclude} = {}) {
   if (!data) return [];
   const stamp = calendarStamp(now);
   const groups = { today:[], yesterday:[], earlier:[], other:[] };
   for (const row of data.rows ?? []) {
+    if (exclude && row.session && exclude.has(row.session)) continue;
     const { day, text } = stamp(row.updatedAt || Date.parse(row.updated));
     const timeLabel = day === 'today' || day === 'yesterday' ? `${groupTitles[day]} · ${text}` : text;
     groups[day].push({ ...row, age:text, timeLabel });
   }
   return Object.entries(groups).filter(([,rows]) => rows.length).map(([key, rows]) => ({ key, title:groupTitles[key], rows }));
+}
+
+const livePhaseRank = { input:0, working:1, busy:2, idle:3 };
+function preferredOnlineWindow(online, session) {
+  if (!session || !online?.length) return null;
+  const matches = online.filter(w => w.session === session);
+  if (!matches.length) return null;
+  matches.sort((a, b) => (livePhaseRank[a.phase] ?? 3) - (livePhaseRank[b.phase] ?? 3)
+    || Number(!!a.phoneCreated) - Number(!!b.phoneCreated)
+    || String(a.terminal ?? '').localeCompare(String(b.terminal ?? '')));
+  return matches[0];
+}
+
+/** Project `/sessions <query>` hits onto drawer rows, enriched with live window state. */
+export function searchSection(sessionSearch, data, query, {now = Date.now()} = {}) {
+  if (!sessionSearch) return null;
+  const q = normalizeResumeQuery(query || '').toLowerCase();
+  const target = normalizeResumeQuery(sessionSearch.query || '').toLowerCase();
+  if (!target) return null;
+  if (q ? q !== target : sessionSearch.phase !== 'searching') return null;
+  if (sessionSearch.phase === 'searching') {
+    return { phase:'searching', query:sessionSearch.query, rows:[] };
+  }
+  const stamp = calendarStamp(now);
+  const online = data?.online ?? [];
+  const gateway = online.find(w => w.gateway === true);
+  const rows = (sessionSearch.results ?? []).map(hit => {
+    const live = preferredOnlineWindow(online, hit.session);
+    const catalogRow = data?.rows?.find(x => x.session === hit.session);
+    const hostsRemote = !!gateway && !!live && (gateway.terminal === live.terminal || (!!gateway.session && gateway.session === hit.session));
+    const parked = !hostsRemote && !!live?.phoneCreated && live.phase === 'idle';
+    const unshared = !live && !!catalogRow?.unshared;
+    const savedAt = hit.updatedAt || Date.parse(hit.updated) || 0;
+    const liveAt = live && !parked ? live.updatedAt || 0 : 0;
+    const updatedAt = Math.max(savedAt, liveAt);
+    const { day, text } = stamp(updatedAt);
+    const timeLabel = day === 'today' || day === 'yesterday' ? `${groupTitles[day]} · ${text}` : text;
+    return {
+      session: hit.session,
+      title: live?.title || hit.title || 'New conversation',
+      summary: hit.summary || '',
+      workspace: hit.workspace || live?.workspace,
+      updatedAt,
+      age: text,
+      timeLabel,
+      ...(live ? {
+        terminal: live.terminal,
+        phase: parked ? undefined : live.phase,
+        runState: live.runState,
+        completed: live.completed,
+        ...(live.tmux && !parked ? { tmux:true } : {}),
+        ...(hostsRemote ? { gateway:true } : {}),
+        ...(parked ? { parked:true } : {}),
+      } : {}),
+      ...(unshared ? { unshared:true } : {}),
+    };
+  });
+  return { phase:'done', query:sessionSearch.query, rows };
+}
+
+/** Track whether a `/sessions <query>` run completed while this page watched the window. */
+export function createSearchObserver() {
+  let currentTerminal = null, baselineId = 0, openedId = 0;
+  return {
+    reset() { currentTerminal = null; baselineId = 0; openedId = 0; },
+    observe(terminal, sessionSearch) {
+      if (!terminal) { currentTerminal = null; baselineId = 0; openedId = 0; return 'none'; }
+      if (terminal !== currentTerminal) {
+        currentTerminal = terminal;
+        openedId = 0;
+        // A search already running on attach may still open on completion; an older settled one stays quiet.
+        baselineId = sessionSearch ? (sessionSearch.phase === 'searching' ? sessionSearch.id - 1 : sessionSearch.id) : 0;
+        return sessionSearch?.phase === 'searching' ? 'searching' : 'none';
+      }
+      if (!sessionSearch) return 'none';
+      if (sessionSearch.phase === 'searching') return 'searching';
+      if (sessionSearch.id > baselineId && sessionSearch.id !== openedId) {
+        openedId = sessionSearch.id;
+        return 'completed';
+      }
+      return 'settled';
+    },
+  };
 }
 // This is state, not an action: a window can be running even while it is
 // being viewed, and an unshared window can still be waiting for input.
@@ -55,15 +141,17 @@ const placeIcons = {
 export function openPlace(r) {
   return hasOpenWindow(r) ? (r.tmux ? 'tmux' : 'desktop') : null;
 }
-export function sessionDrawer({ api, selected, choose, create, createIn, host, ask }) {
+export function sessionDrawer({ api, selected, selectedSession, choose, create, createIn, host, ask }) {
   const el = id => document.getElementById(id), dialog = el('sessionsDrawer');
+  const observer = createSearchObserver();
   let timer, version = 0, data = null, limit = 40, locked = false, painted = '', error = '', loadingMore = false;
+  let latestSearch = null, pendingQuery = '';
   function row(r) {
     const live = !!r.terminal, statusOnly = r.kind === 'private' || !!r.unshared;
     const button = document.createElement(statusOnly ? 'div' : 'button');
     if (!statusOnly) { button.type = 'button'; button.disabled = locked; }
     button.className = 'terminal-row';
-    const current = !statusOnly && live && r.terminal === selected();
+    const current = !statusOnly && ((live && r.terminal === selected()) || (!!r.session && r.session === selectedSession?.()));
     if (current) button.setAttribute('aria-current', 'page');
     // Older windows can report a phase without sharing a session to open.
     const phase = directoryPhase(r), label = windowStatusLabel(r);
@@ -103,10 +191,16 @@ export function sessionDrawer({ api, selected, choose, create, createIn, host, a
       heading.append(icon);
     }
     const note = r.unshared ? 'Not shared · run /remote in that window' : r.kind === 'private' ? 'Update evot there' : '';
+    let summary = null;
+    if (r.summary && r.summary !== title.textContent) {
+      summary = document.createElement('span');
+      summary.className = 'terminal-summary';
+      summary.textContent = r.summary;
+    }
     meta.textContent = [r.age, r.workspace, note].filter(Boolean).join(' · ');
     const status = r.unshared ? 'Not shared' : place && phase === 'idle' ? '' : label;
-    button.setAttribute('aria-label', [title.textContent, r.gateway && 'Hosts the Remote gateway', place && placeIcons[place][0], status, r.workspace, r.timeLabel].filter(Boolean).join(', '));
-    button.append(heading, meta);
+    button.setAttribute('aria-label', [title.textContent, summary?.textContent, r.gateway && 'Hosts the Remote gateway', place && placeIcons[place][0], status, r.workspace, r.timeLabel].filter(Boolean).join(', '));
+    button.append(heading, ...(summary ? [summary] : []), meta);
     if (!statusOnly) button.onclick = () => current ? dialog.close() : choose(r.terminal || null, r.session || null);
     // Saved sessions and idle windows the phone opened can be deleted; the computer closes such a window first.
     return (live && !r.parked) || current || statusOnly || !r.session ? button : deletable(button, r);
@@ -154,23 +248,59 @@ export function sessionDrawer({ api, selected, choose, create, createIn, host, a
     section.append(heading, ...rows.map(row));
     return section;
   }
+  function matchedGroup(active) {
+    if (!active) return null;
+    if (active.phase === 'searching') {
+      const section = document.createElement('section'), heading = document.createElement('h3'), status = document.createElement('div');
+      section.className = 'session-group session-search-group';
+      heading.id = 'session-group-matched'; heading.textContent = 'Matched by evot';
+      section.setAttribute('aria-labelledby', heading.id);
+      status.className = 'search-status-row'; status.setAttribute('role', 'status');
+      const glyph = document.createElement('evot-activity'), text = document.createElement('span');
+      glyph.setAttribute('data-running', ''); glyph.setAttribute('aria-hidden', 'true');
+      text.textContent = `Searching for “${active.query}”…`;
+      status.append(glyph, text);
+      if (ask?.canStop?.()) {
+        const stop = document.createElement('button');
+        stop.type = 'button'; stop.className = 'search-cancel'; stop.textContent = 'Stop';
+        stop.onclick = () => ask.stop();
+        status.append(stop);
+      }
+      section.append(heading, status);
+      return section;
+    }
+    if (!active.rows.length) return null;
+    return group({ key:'matched', title:'Matched by evot', rows:active.rows });
+  }
   function paint() {
-    const q = el('sessionSearch').value.trim().toLowerCase();
-    const groups = directoryGroups(data, q);
+    const rawQuery = el('sessionSearch').value.trim();
+    const q = rawQuery.toLowerCase();
+    const effectiveSearch = pendingQuery
+      ? { id:0, query:pendingQuery, phase:'searching', results:[] }
+      : latestSearch;
+    const activeSearch = searchSection(effectiveSearch, data, rawQuery);
+    const exclude = activeSearch?.rows?.length ? new Set(activeSearch.rows.map(r => r.session)) : undefined;
+    const groups = directoryGroups(data, q, { exclude });
     el('drawerHost').textContent = host() ?? '';
     el('moreSessions').hidden = !data || !data.more;
     el('moreSessions').disabled = loadingMore; el('moreSessions').textContent = loadingMore ? 'Loading…' : 'Load more';
     // The computer's semantic search (/sessions <request>) runs as an agent turn in the followed window.
-    const askable = q && ask?.available();
+    const askable = !!q && !activeSearch && ask?.available();
     el('askSearch').hidden = !askable;
-    if (askable) el('askSearch').textContent = `Ask evot: /sessions ${q}`;
+    if (askable) el('askSearch').textContent = `Ask evot: /sessions ${rawQuery}`;
     el('directoryMessage').textContent = error || (data?.unavailable ? 'A terminal is not responding; saved sessions are temporarily hidden.'
       : data?.failed ? 'Saved sessions unavailable. Retrying…' : '');
-    el('archived').textContent = groups.length || error || data?.unavailable || data?.failed || !data ? ''
+    const hasSearchContent = activeSearch?.phase === 'searching' || !!activeSearch?.rows?.length;
+    el('archived').textContent = groups.length || hasSearchContent || error || data?.unavailable || data?.failed || !data ? ''
       : q ? 'No matching sessions.' : 'No sessions yet.';
-    const loading = !data && !error;
-    const renderKey = JSON.stringify([groups, selected(), locked, loading]);
-    if (renderKey !== painted) { painted = renderKey; el('terminals').replaceChildren(...(loading ? skeleton() : groups.map(group))); }
+    const loading = !data && !error && !hasSearchContent;
+    const canStopSearch = activeSearch?.phase === 'searching' && !!ask?.canStop?.();
+    const renderKey = JSON.stringify([activeSearch, canStopSearch, groups, selected(), locked, loading]);
+    if (renderKey !== painted) {
+      painted = renderKey;
+      const top = matchedGroup(activeSearch);
+      el('terminals').replaceChildren(...(top ? [top] : []), ...(loading ? skeleton() : groups.map(group)));
+    }
   }
   const current = mine => mine === version && dialog.open && !document.hidden;
   async function load(mine) {
@@ -208,7 +338,11 @@ export function sessionDrawer({ api, selected, choose, create, createIn, host, a
   }
   el('sessionSearch').oninput = resetFilter;
   el('moreSessions').onclick = () => { limit += 40; loadingMore = true; paint(); reload(); };
-  el('askSearch').onclick = () => { const q = el('sessionSearch').value.trim(); if (q) { dialog.close(); ask.submit(`/sessions ${q}`); } };
+  el('askSearch').onclick = () => {
+    const q = el('sessionSearch').value.trim();
+    if (!q) return;
+    if (ask.submit(q) !== false) { pendingQuery = q; painted = ''; paint(); }
+  };
   // Only the unusual case needs a word: a local test page served over plain HTTP.
   el('transport').textContent = location.protocol === 'https:' ? '' : 'Not encrypted';
   el('openSessions').onclick = open;
@@ -240,9 +374,33 @@ export function sessionDrawer({ api, selected, choose, create, createIn, host, a
   el('newSession').onclick = create;
   return {
     open,
+    observe(snapshot, currentTerminal, canAutoOpen = true) {
+      latestSearch = snapshot?.sessionSearch ?? null;
+      if (latestSearch || !snapshot?.active) pendingQuery = '';
+      const transition = observer.observe(currentTerminal, latestSearch);
+      if (transition === 'completed' && latestSearch) {
+        if (dialog.open) {
+          const currentQuery = normalizeResumeQuery(el('sessionSearch').value).toLowerCase();
+          const targetQuery = normalizeResumeQuery(latestSearch.query).toLowerCase();
+          if (!currentQuery || currentQuery === targetQuery) {
+            el('sessionSearch').value = latestSearch.query;
+            resetFilter();
+            return;
+          }
+          paint();
+          return;
+        }
+        if (canAutoOpen && latestSearch.results?.length > 0 && !document.querySelector('dialog[open]')) {
+          open('', latestSearch.query);
+        }
+        return;
+      }
+      if (dialog.open) paint();
+    },
     lock(value) { if (value !== locked) { locked = value; if (dialog.open) paint(); } },
     reset() {
       ++version; clearTimeout(timer); data = null; locked = false; error = ''; painted = '';
+      latestSearch = null; pendingQuery = ''; observer.reset();
       if (dialog.open) dialog.close();
       paint();
     },

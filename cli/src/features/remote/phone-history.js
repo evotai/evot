@@ -1,4 +1,5 @@
 import { paintCommandNotice } from './phone-notice.js';
+import { hasSessionSearchId, parseSessionSearchItem } from '../../session/session-search.js';
 
 // A window from before the computer sent rendered Markdown: show its text as written.
 function plainHtml(text) {
@@ -6,9 +7,43 @@ function plainHtml(text) {
   return esc.split(/\n{2,}/).map(p => '<p>' + p.replace(/\n/g, '<br>') + '</p>').join('');
 }
 
+export function upgradeSessionHits(node, s) {
+  const doc = node.ownerDocument ?? document;
+  const byId = new Map((s?.sessionSearch?.results ?? []).map(r => [r.session, r]));
+  for (const li of node.querySelectorAll('li')) {
+    const parsed = parseSessionSearchItem(li.textContent ?? '');
+    if (!parsed) continue;
+    li.parentElement?.classList.add('session-hit-list');
+    li.classList.add('session-hit-item');
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'session-hit';
+    button.dataset.openSession = parsed.sessionId;
+    const current = parsed.sessionId === s?.sessionId;
+    if (current) button.setAttribute('aria-current', 'page');
+    const meta = byId.get(parsed.sessionId);
+    const title = doc.createElement('strong');
+    title.className = 'session-hit-title';
+    const hasDistinctTitle = !!meta?.title && meta.title !== parsed.summary;
+    title.textContent = hasDistinctTitle ? meta.title : parsed.summary;
+    button.append(title);
+    if (hasDistinctTitle) {
+      const summary = doc.createElement('span');
+      summary.className = 'session-hit-summary';
+      summary.textContent = parsed.summary;
+      button.append(summary);
+    }
+    const detail = doc.createElement('small');
+    detail.className = 'session-hit-meta';
+    detail.textContent = [parsed.date, meta?.workspace, parsed.sessionId.slice(0, 8), current ? 'Current session' : ''].filter(Boolean).join(' · ');
+    button.append(detail);
+    li.replaceChildren(button);
+  }
+}
+
 // Reuse the actual DOM node across deltas, completion and bounded-history shifts:
 // an expanded thinking block, text selection or focused button must not reset on poll.
-function paintBlock(node, block, expanded) {
+function paintBlock(node, block, expanded, s) {
   if (block.kind === 'thinking') {
     if (node.source === (block.html ?? block.text)) return;
     if (!node.firstChild) {
@@ -56,12 +91,18 @@ function paintBlock(node, block, expanded) {
     }
     rail.title = `Tool · ${block.state}. Scroll sideways for long lines.`;
   } else {
-    if (node.source === (block.html ?? block.text)) return;
+    const hasHits = hasSessionSearchId(block.text ?? '');
+    const hitKey = hasHits
+      ? '\0' + JSON.stringify([s?.sessionId ?? '', (s?.sessionSearch?.results ?? []).map(r => [r.session, r.title, r.workspace])])
+      : '';
+    const nextSource = (block.html ?? block.text) + hitKey;
+    if (node.source === nextSource) return;
     const offsets = Array.from(node.querySelectorAll('.table-wrap'), (el) => el.scrollLeft);
-    node.source = block.html ?? block.text;
+    node.source = nextSource;
     node.className = 'text-content';
     // The computer sends the TUI's own Markdown layout; a window too old to send it shows plain text.
     node.innerHTML = block.html ?? plainHtml(block.text);
+    if (hasHits) upgradeSessionHits(node, s);
     node.querySelectorAll('.table-wrap').forEach((el, i) => {
       if (offsets[i]) el.scrollLeft = offsets[i];
     });
@@ -120,7 +161,7 @@ export function updateToolAt(toggle, s) {
   const blocks = i === s.messages.length ? s.liveBlocks : s.messages[i]?.blocks;
   const block = blocks?.[Array.prototype.indexOf.call(row.children, node)];
   if (block?.kind !== 'tool') return false;
-  paintBlock(node, block, !!s.expanded);
+  paintBlock(node, block, !!s.expanded, s);
   return true;
 }
 export function renderHistory(root, s, photos, thumbnail) {
@@ -166,7 +207,7 @@ export function renderHistory(root, s, photos, thumbnail) {
         else el.append(next);
         node = next;
       }
-      paintBlock(node, b, !!s.expanded);
+      paintBlock(node, b, !!s.expanded, s);
     });
   });
   return rows.length;

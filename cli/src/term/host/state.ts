@@ -1,5 +1,6 @@
 import type { TerminalBus } from '../../features/remote/discovery.js'
 import type { SharedEnvironment } from '../../features/remote/environment.js'
+import type { RemoteSessionSearch } from '../../features/remote/protocol.js'
 import { ConversationTail } from '../app/remote/conversation.js'
 import { createInitialState } from '../app/run/state.js'
 import { createPendingQueueState } from '../app/queue/pending-queue.js'
@@ -151,6 +152,8 @@ export interface ReplState {
   liveRegionStartRow: number
   terminalBus: TerminalBus | null
   remoteTitle: { session: string; title: string; refreshAfter: number } | null
+  nextSessionSearchId: number
+  remoteSessionSearch: RemoteSessionSearch | null
   remoteChild: boolean
   /** Phone-opened window only: last time a phone followed it or it was busy. */
   remoteWatchedAt: number
@@ -281,6 +284,8 @@ export function createReplState(model: string, cwd: string): ReplState {
     terminalBus:null, remoteChild:false, remoteWatchedAt:0, remoteParkTimer:null, remoteAttempt:0, remoteOpening:false, remoteRetryAt:0, remoteEpoch:0, remoteListener: null,
     gatewayLabel: null, remotePhoneScope: null, restartPending: false, restartPoll: null, restarting: false,
     remoteTitle: null,
+    nextSessionSearchId: 0,
+    remoteSessionSearch: null,
     conversationTail: new ConversationTail(),
     serviceHost: null, serverState: null,
     updateAvailable: null,

@@ -26,6 +26,9 @@ import { createAskController, type AskDeps } from '../../../src/term/host/ask.js
 import { createStreamMachineState } from '../../../src/term/app/run/stream.js'
 import { RunOwnership } from '../../../src/term/app/run/run-ownership.js'
 import { createModelSelectionController, type ModelSelectionDeps } from '../../../src/term/host/model-selection.js'
+import { createSessionController, type SessionDeps } from '../../../src/term/host/session.js'
+import { createSubmitController, type SubmitDeps } from '../../../src/term/host/submit.js'
+import { ResumeSessionCache } from '../../../src/term/app/session/resume-cache.js'
 import { PendingQueue, currentQueueTarget } from '../../../src/term/app/queue/pending-queue.js'
 import { draft, queueFixture } from '../../helpers/prompt-queue.js'
 import { ConversationTail, displayText } from '../../../src/term/app/remote/conversation.js'
@@ -996,4 +999,159 @@ test('a restart hands the window identity, sharing and phone role to the next im
     Object.assign(process.env, prev)
     rmSync(privateSocketDirectory(home), {recursive:true, force:true}); rmSync(home, {recursive:true, force:true})
   }
+})
+
+test('Remote and local /sessions <query> share handleSessionSearch, publish ranked hits, and keep phone runs free of modal overlays', async () => {
+  const hitA = '019ecf98-a948-7ee1-b28a-e352da2aee40'
+  const hitB = '019ecff1-0ee9-76d1-9edf-a8e10b8794b7'
+  const autoId = '019ed111-2222-7333-8444-555566667777'
+  const saved: SessionMeta[] = [
+    { session_id: hitA, cwd: '/private/secret/databend', title: 'Planner memory spike', turns: 4, created_at: '2026-10-28T00:00:00Z', updated_at: '2026-10-28T10:00:00Z', model: 'fixture' },
+    { session_id: hitB, cwd: '/private/secret/evot', custom_title: 'Remote drawer polish', title: 'Initial', turns: 2, created_at: '2026-10-29T00:00:00Z', updated_at: '2026-10-29T12:00:00Z', model: 'fixture' },
+    { session_id: autoId, cwd: '/private/secret/evot', title: 'Cron job', source: 'automation', turns: 1, created_at: '2026-10-29T00:00:00Z', updated_at: '2026-10-29T13:00:00Z', model: 'fixture' },
+  ]
+  let queryGate = Promise.withResolvers<boolean>()
+  const queries: string[] = []
+  const base = harness(async () => null, async () => saved)
+  const resumeCache = new ResumeSessionCache({
+    listSessions: async () => saved,
+    listSessionsWithText: async () => [],
+  })
+  const sessionCtl = createSessionController(base.st, {
+    remoteCtl: base.remote,
+    agent: { cwd: '/private/secret/evot' },
+    cloudSessions: { remoteSessions: [], remoteFor: () => undefined, refreshIndex: async () => {} },
+    commandWindow: {
+      cancelSearchTextWarm() {},
+      loadFocusedResumePreview() {},
+      resumeSelectorState: (items: unknown[]) => ({ title: 'Sessions', items, allItems: items, focusIndex: 0, scrollOffset: 0, query: '' }),
+    },
+    compactLines: base.compactLines,
+    expandedLines: [],
+    frames: { resetHistoryCache() {} },
+    renderer: { requestRender() {}, clearScreen() {} },
+    resumeCache,
+    runQuery: async (text: string) => {
+      queries.push(text)
+      base.st.isLoading = true
+      base.st.streamMachine = createStreamMachineState(base.st.appState, base.st.spinnerState)
+      const ok = await queryGate.promise
+      base.st.isLoading = false
+      base.st.streamMachine = null
+      return ok
+    },
+    scrollback: base.scrollback,
+    sessionCloudLabel: () => '',
+  } as unknown as SessionDeps)
+  const submit = createSubmitController(base.st, {
+    scrollback: { ...base.scrollback, commitUserMessage: (text: string) => base.st.conversationTail.append('user', text) },
+    sessionCtl,
+    runCtl: { runQuery: async () => true },
+    taskSession: { followUpExtension: () => undefined },
+    computeSession: { followUpExtension: () => undefined },
+  } as unknown as SubmitDeps)
+  const h = harness(async () => null, async () => saved, { submit })
+  // Share the same ReplState between sessionCtl/submit and the remote controller under test.
+  const remote = createRemoteController(base.st, {
+    terminalTitle: { refresh() {} },
+    activity: createActivityController(base.st, {
+      manualCompaction: { active: false }, loopSession: { waiting: false }, runInteraction: new RunInteraction(),
+      awaitedTaskSummary: () => undefined,
+      runInteractionInput: () => ({ active: base.st.isLoading, phase: base.st.spinnerState.phase, owner: 1, localOperation: false, backgroundTasks: 0, backgroundOwner: '' }),
+    } as unknown as ActivityDeps),
+    asks: base.asks,
+    pendingQueue: base.pendingQueue,
+    suggest: { suggestionInputReady: () => true, suggestionInventory: () => ({ models: [], sessions: [] }) },
+    queueLifecycle: { reconcile() {}, dispatchNext() {} },
+    agent: { cwd: '/private/secret/evot', findSession: async () => null, listSessions: async () => saved, listSessionsWithText: async () => [], deleteSession: async () => true },
+    cloudSessions: { remoteFor: () => undefined, forget() {} },
+    resumeCache: { remove() {} },
+    suggestions: base.suggestions,
+    gitInfo: { getBranch: () => 'main' },
+    replCommands: { commitLines() {}, replaceLine: () => true, requestRender() {} },
+    readAuthIdentity: () => null,
+    rendererTrace: { isEnabled: false },
+    scrollback: base.scrollback,
+    modelSelection: createModelSelectionController(base.st, { agent: { setProvider() {}, setThinkingLevel: (l: string) => l }, runCtl: { requestModelHandoff: () => true }, renderer: { requestRender() {} }, refreshConfigInfo() {}, scrollback: base.scrollback } as unknown as ModelSelectionDeps),
+    runOwnership: new RunOwnership(),
+    backgroundTerminals: { presentation: () => undefined, stopTarget: () => null, refresh() {}, stopAll() {} },
+    composer: { cycleThinkingLevel: () => true, toggleExpanded() {}, mutateEditor() {} },
+    pendingImages: { awaiting: false },
+    exitAfterCleanup() {},
+    submit,
+    runCtl: { runInteractionInput: () => ({ active: base.st.isLoading, phase: base.st.spinnerState.phase, owner: 1, localOperation: false, backgroundTasks: 0, backgroundOwner: '' }), startSpinner() {}, stopSpinner() {}, interruptStream() {} },
+  } as unknown as RemoteDeps)
+  void h
+
+  // 1. Phone submits `/r "planner memory"`: transitions to searching, canStop is true, then settles without blocking TUI input.
+  expect(remote.snapshot().sessionSearch).toBeUndefined()
+  remote.act({ kind: 'send', generation: remote.snapshot().generation, text: '/r "planner memory"' })
+  expect(queries).toEqual(['/sessions "planner memory"'])
+  expect(remote.snapshot()).toMatchObject({
+    canStop: true,
+    sessionSearch: { id: 1, query: 'planner memory', phase: 'searching', results: [] },
+  })
+  expect(remote.snapshot().messages.at(-1)).toMatchObject({ role: 'user', text: '/r "planner memory"' })
+
+  // Model ranks hitB before hitA and also mentions an automation session (filtered out).
+  base.st.appState.messages.push({
+    id: 'ans-1',
+    role: 'assistant',
+    timestamp: 1,
+    text: [
+      'Searched 12 sessions:',
+      `- ${hitB} — 2026-10-29 — Polished the Remote session drawer`,
+      `- ${autoId} — 2026-10-29 — Scheduled task should stay hidden`,
+      `- ${hitA} — 2026-10-28 — Fixed planner OOM under join skew`,
+    ].join('\n'),
+  })
+  queryGate.resolve(true)
+  await Bun.sleep(0)
+
+  const afterPhone = remote.snapshot()
+  expect(base.st.overlay.kind).toBe('none')
+  expect(afterPhone.input).toBe('send')
+  expect(afterPhone.sessionSearch).toEqual({
+    id: 1,
+    query: 'planner memory',
+    phase: 'done',
+    results: [
+      { session: hitB, title: 'Remote drawer polish', summary: 'Polished the Remote session drawer', workspace: 'evot', updatedAt: Date.parse('2026-10-29T12:00:00Z'), updated: '2026-10-29T12:00:00.000Z' },
+      { session: hitA, title: 'Planner memory spike', summary: 'Fixed planner OOM under join skew', workspace: 'databend', updatedAt: Date.parse('2026-10-28T10:00:00Z'), updated: '2026-10-28T10:00:00.000Z' },
+    ],
+  })
+  // Never leak full host paths in sessionSearch.
+  expect(JSON.stringify(afterPhone.sessionSearch)).not.toContain('/private/secret')
+
+  // 2. An interrupted search clears sessionSearch instead of re-parsing the previous turn's answer.
+  queryGate = Promise.withResolvers<boolean>()
+  remote.act({ kind: 'send', generation: remote.snapshot().generation, text: '/sessions aborted query' })
+  expect(remote.snapshot().sessionSearch).toMatchObject({ id: 2, query: 'aborted query', phase: 'searching' })
+  queryGate.resolve(false)
+  await Bun.sleep(0)
+  expect(remote.snapshot().sessionSearch).toBeUndefined()
+
+  // 3. A local TUI search opens the TUI selector AND publishes the hits to Remote.
+  queryGate = Promise.withResolvers<boolean>()
+  const localRun = sessionCtl.handleSessionSearch('local query')
+  expect(remote.snapshot().sessionSearch).toMatchObject({ id: 3, query: 'local query', phase: 'searching' })
+  base.st.appState.messages.push({
+    id: 'ans-2',
+    role: 'assistant',
+    timestamp: 2,
+    text: `- ${hitA} — 2026-10-28 — Investigated join skew`,
+  })
+  queryGate.resolve(true)
+  await localRun
+  expect(base.st.overlay.kind).toBe('selector')
+  expect(remote.snapshot().sessionSearch).toMatchObject({
+    id: 3,
+    query: 'local query',
+    phase: 'done',
+    results: [expect.objectContaining({ session: hitA, summary: 'Investigated join skew' })],
+  })
+
+  // 4. Switching sessions clears the previous conversation's search state.
+  remote.sessionChanged()
+  expect(remote.snapshot().sessionSearch).toBeUndefined()
 })

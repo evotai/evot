@@ -18,6 +18,7 @@ import { errorText } from '../../ui/format.js'
 import type { ComposerSnapshot } from '../app/composer/snapshot.js'
 import { formatImageRef, parsePasteRefs } from '../input/paste_refs.js'
 import type { ScrollbackController } from './scrollback.js'
+import type { SessionController } from './session.js'
 import type { SlashController } from './slash.js'
 import type { ReplState } from './state.js'
 import { getEditorText } from '../input/editor.js'
@@ -47,6 +48,7 @@ export interface SubmitDeps {
   readonly saveInputHistory: (text: string) => void
   readonly screenLog: ScreenLog
   readonly scrollback: ScrollbackController
+  readonly sessionCtl?: Pick<SessionController, 'handleSessionSearch'>
   readonly slashCtl: SlashController
   readonly suggestions: PromptSuggestion
   readonly taskSession: TaskSession
@@ -84,6 +86,10 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
 
   function startTurn(display: string, text: string, contentJson?: string, photoId?: string) {
     deps.scrollback.commitUserMessage(display, photoId)
+    if (!contentJson && text.startsWith('/sessions ') && deps.sessionCtl) {
+      void deps.sessionCtl.handleSessionSearch(text.slice('/sessions '.length), { openOverlay: false })
+      return
+    }
     const extension = deps.taskSession.followUpExtension(st.sessionId) ?? deps.computeSession.followUpExtension(st.sessionId)
     void deps.runCtl.runQuery(text, contentJson, undefined, extension)
   }

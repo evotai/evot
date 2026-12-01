@@ -78,7 +78,7 @@ export interface RunController {
   readonly ownsRun: (generation: number) => boolean
   runInteractionInput(): RunInteractionInput
   requestModelHandoff(spec: string, effort?: string): boolean
-  readonly runQuery: (text: string, contentJson?: string | undefined, prebuiltStream?: QueryStream | undefined, hostToolExtension?: HostToolExtension | undefined) => Promise<void>
+  readonly runQuery: (text: string, contentJson?: string | undefined, prebuiltStream?: QueryStream | undefined, hostToolExtension?: HostToolExtension | undefined) => Promise<boolean>
   startSpinner(): void
   stopSpinner(): void
 }
@@ -182,12 +182,12 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     contentJson?: string,
     prebuiltStream?: QueryStream,
     hostToolExtension?: HostToolExtension,
-  ) {
-    if (deps.cloudCtl.queryBlockedByCloudLogin()) return
+  ): Promise<boolean> {
+    if (deps.cloudCtl.queryBlockedByCloudLogin()) return false
     if (st.pendingQueue.blocked) {
       prebuiltStream?.abort()
       deps.scrollback.commitSystem('sys-queue-blocked', '  Queue ownership unresolved; Ctrl+G to reconcile before starting work.')
-      return
+      return false
     }
     const startupTarget = st.sessionId ?? st.queueStartupTarget
     const queueChain = deps.queueLifecycle.begin(startupTarget)
@@ -223,7 +223,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         ?? await deps.agent.query(text, st.sessionId ?? undefined, 'interactive', contentJson, JSON.stringify(hostToolExtension?.specs ?? HOST_TOOL_SPECS))
       if (!ownsRun(generation)) {
         stream.abort()
-        return
+        return false
       }
       st.streamRef = stream
       st.sessionId = stream.sessionId ?? st.sessionId
@@ -372,7 +372,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (update.rerenderStatus) deps.renderer.requestRender()
       }
 
-      if (!ownsRun(generation)) return
+      if (!ownsRun(generation)) return false
       flushStreamContent()
       // Safety net: commit only prompts the engine actually consumed. A prompt
       // queued during the final poll can still be pending when the run settles.
@@ -382,7 +382,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       // An interrupted run is expected to reject after its ownership has been
       // revoked. Its interruption notice was already committed synchronously;
       // touching shared state here could flush or clear a newer run.
-      if (!ownsRun(generation)) return
+      if (!ownsRun(generation)) return false
       flushStreamContent()
       const message = errorText(err)
       deps.suggestionContext.fail()
@@ -426,12 +426,13 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       }
     }
 
-    if (!ownsRun(generation) || !completed) return
+    if (!ownsRun(generation) || !completed) return false
 
     // Final metadata is saved as the stream settles. Force the next /resume to
     // observe those values even if some background consumer repopulated a
     // snapshot while the run was active.
     deps.sessionCtl.invalidateResumeSessionCache()
+    return true
   }
 
   /** Stop the current run before leaving its session (`/new`, `/clear`).

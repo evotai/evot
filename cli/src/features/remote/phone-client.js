@@ -102,9 +102,27 @@ const outbox = [], renderQueue = queueStrip($('promptQueue'),viewer.thumbnail);
 const photos = imageTray({ thumbnail:viewer.thumbnail, tray: $('attachments'), input: $('imageInput'), button: $('attach'),
   changed: () => controls(), notice: (text) => notice(text),
   upload: async (blob,progress,signal) => token ? (await (await api('/photos',blob,{},signal,progress)).json()).id : null });
-const drawer = sessionDrawer({ api, selected: () => connected ? terminal : null, choose, create: () => choose(null, null),
+const drawer = sessionDrawer({ api, selected: () => connected ? terminal : null,
+  selectedSession: () => connected ? view?.sessionId ?? null : null,
+  choose, create: () => choose(null, null),
   createIn: () => showFolders(), host: () => view?.place?.host,
-  ask: { available: () => connected && view?.input === 'send' && !busy, submit: (text) => { $('draft').value = text; resize(); submitMessage(view?.input); } } });
+  ask: {
+    available: () => connected && view?.input === 'send' && !busy,
+    canStop: () => connected && !!view?.canStop && !busy,
+    stop: () => { void action({ kind: 'stop' }); },
+    submit: (query) => submitSessionSearch(query),
+  } });
+
+function submitSessionSearch(query) {
+  const q = String(query ?? '').trim();
+  if (!q || !connected || view?.input !== 'send' || busy) return false;
+  // Submit directly without overwriting an unsent composer draft or pending photo tray.
+  const text = `/sessions ${q}`;
+  const feedback = !view.active ? starting.begin(view, false) : null;
+  $('welcome').hidden = true;
+  void action({ kind: 'send', text }, () => { feedback?.accepted(); }, () => { feedback?.failed(); return false; });
+  return true;
+}
 function requestId() {
   const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
@@ -326,6 +344,7 @@ function render(s) {
   models(s.models);
   place(s.place);
   background.render(s.background);
+  drawer.observe(s, terminal, !s.ask && !stopping.pending);
   settleOutbox(s);
   transcript.paintHistory(() => {
     $('welcome').hidden = !!renderHistory($('history'), s, sentPhotos, viewer.thumbnail) || !!s.ask || s.active || outbox.length > 0;
@@ -943,6 +962,14 @@ $('welcome').onclick = (e) => {
   }
 };
 $('history').onclick = async (e) => {
+  const sessionCard = e.target.closest('[data-open-session]');
+  if (sessionCard) {
+    const targetSession = sessionCard.dataset.openSession;
+    if (!targetSession || !token || busy) return;
+    if (targetSession === view?.sessionId) { notice('Already in this session.'); return; }
+    void choose(null, targetSession);
+    return;
+  }
   const toggle = e.target.closest('.tool-details');
   if (toggle) {
     if (!view || !connected || busy) return;

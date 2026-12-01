@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { lastAssistantText, parseSessionSearchResults } from '../../../src/term/app/session/session-search.js'
+import { hasSessionSearchId, lastAssistantText, parseSessionSearchItem, parseSessionSearchResults } from '../../../src/session/session-search.js'
 import type { UIMessage } from '../../../src/render/message-types.js'
 
 const A = '019ecf98-a948-7ee1-b28a-e352da2aee40'
@@ -62,4 +62,20 @@ test('lastAssistantText joins text blocks of the final assistant message', () =>
   expect(lastAssistantText(messages)).toBe('first\nsecond')
   expect(lastAssistantText(messages.slice(0, 1))).toBe('')
   expect(lastAssistantText([{ id: 'x', role: 'assistant', text: 'legacy', timestamp: 0 }])).toBe('legacy')
+})
+
+test('parseSessionSearchItem parses rendered list-item bodies with optional date', () => {
+  expect(hasSessionSearchId(`see ${A} here`)).toBe(true)
+  expect(hasSessionSearchId('ordinary prose without an id')).toBe(false)
+  expect(parseSessionSearchItem(`\`${A}\` — 2026-10-29 — Fixed login timeout.`)).toEqual({
+    sessionId: A,
+    date: '2026-10-29',
+    summary: 'Fixed login timeout',
+  })
+  expect(parseSessionSearchItem(`${B} — Title — 2026-10-28 — Trimmed retry loop`)).toEqual({
+    sessionId: B,
+    date: '2026-10-28',
+    summary: 'Trimmed retry loop',
+  })
+  expect(parseSessionSearchItem('ordinary bullet — not a session id')).toBeNull()
 })
