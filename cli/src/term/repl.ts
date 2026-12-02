@@ -922,8 +922,14 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   if (st.startupSuggestion) { const trigger = st.startupSuggestion; st.startupSuggestion = null; suggest.requestProductSuggestion(trigger) }
   remoteCtl.register(restartHandoff.checkpoint?.remote ?? null)
   restartCtl.restore(restartHandoff)
-  resources.add(backgroundJobs.register({ name: 'dashboard', intervalMs: 1000, run: services.tick,
-    onError: err => scrollback.commitLocalNotice('sys-host', `  Service host: ${errorText(err)}`) }))
+  resources.add(backgroundJobs.register({ name: 'dashboard', intervalMs: 1000,
+    run: async () => { await services.tick(); st.serviceHostError = null },
+    onError: err => {
+      const text = `  Service host: ${errorText(err)}`
+      if (st.serviceHostError === text) return
+      st.serviceHostError = text
+      scrollback.commitLocalNotice('sys-host', text)
+    } }))
   renderer.requestRender()
 
   function cleanup(reserveHost = false) {

@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { HostElection, windowGone } from '../../features/remote/host-election.js'
 import { ServiceHost } from '../../features/remote/service-host.js'
 import { privateSocketDirectory } from '../../features/remote/socket-directory.js'
@@ -34,8 +35,8 @@ export function createServiceController(st: ReplState, d: ServiceDeps, request: 
       if (st.destroyed) return
     }
     if (!st.serviceHost) {
-      const dir = privateSocketDirectory(remoteHome()), port = consolePort(d.port,env)
-      const election = new HostElection(dir,scope,bus.id,port)
+      const home = remoteHome(), dir = privateSocketDirectory(home), port = consolePort(d.port,env)
+      const election = new HostElection(join(home,'remote',scope,'host'),dir,scope,bus.id,port)
       const valid = () => !st.destroyed && d.remote.hostScope() === scope
       const controller = new ServiceHost(election, {
         // An installed update alone must not strand an opted-in profile with

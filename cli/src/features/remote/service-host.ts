@@ -67,12 +67,16 @@ export class ServiceHost {
       }
       return
     }
-    if (!this.physical && !e.acquire()) {
-      if (this.requested === b.epoch && Date.now() >= this.waitUntil) {
-        this.retry = Date.now() + 15000
-        e.reject(b,'Previous host did not release its services in time.')
+    if (!this.physical) {
+      const acquired = await e.acquire()
+      if (this.disposed) { if (acquired) e.release(); return }
+      if (!acquired) {
+        if (this.requested === b.epoch && Date.now() >= this.waitUntil) {
+          this.retry = Date.now() + 15000
+          e.reject(b,'Previous host did not release its services in time.')
+        }
+        return
       }
-      return
     }
     this.physical = true
     const current = () => !this.disposed && e.ballot().epoch === b.epoch

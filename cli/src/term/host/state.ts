@@ -174,6 +174,8 @@ export interface ReplState {
   readonly conversationTail: ConversationTail
   // Dashboard state
   serviceHost: { scope: string; port: number; controller: ServiceHost } | null
+  /** Last service-host failure shown, so a fault that repeats every tick is reported once. */
+  serviceHostError: string | null
   serverState: ServerState | null
   // Update info
   updateAvailable: { version: string } | null
@@ -287,7 +289,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     nextSessionSearchId: 0,
     remoteSessionSearch: null,
     conversationTail: new ConversationTail(),
-    serviceHost: null, serverState: null,
+    serviceHost: null, serviceHostError: null, serverState: null,
     updateAvailable: null,
     updateStatus: 'idle',
     updateVersion: null,

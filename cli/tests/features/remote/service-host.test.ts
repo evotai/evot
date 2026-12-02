@@ -1,6 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HostElection } from '../../../src/features/remote/host-election.js'
 import { ServiceHost } from '../../../src/features/remote/service-host.js'
@@ -8,12 +7,13 @@ import { ServiceHost } from '../../../src/features/remote/service-host.js'
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn() })
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(),'evot-host-')), scope = 'a'.repeat(24)
+  // Unix socket paths are short (104 bytes on macOS): keep the lease beside a short root.
+  const dir = mkdtempSync(join('/tmp','evot-host-')), scope = 'a'.repeat(24)
   const windows = new Set<string>(), physical = new Set<string>()
   cleanup.push(async () => rmSync(dir,{recursive:true,force:true}))
   function window(id: string, explicit = false) {
     windows.add(id)
-    const election = new HostElection(dir,scope,id)
+    const election = new HostElection(join(dir,'state'),dir,scope,id)
     const w = {busy:false, fail:false, refuse:false, closed:false, beforeRemote:async () => {}, notices:[] as string[]}
     const controller = new ServiceHost(election,{
       eligible:() => !w.busy, gone:async name => !windows.has(name), preflight:async () => {},
