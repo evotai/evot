@@ -11,7 +11,7 @@ import { composerTab, draftHintText, inlineSuggestion } from './phone-composer-k
 import { photoViewer, messagePhotos } from './phone-photo-preview.js';
 import { taskKeys } from './phone-task-keys.js';
 import { lastDraft, pendingDrafts, queueStrip } from './phone-queue.js';
-import { sessionDrawer } from './phone-directory.js';
+import { sessionOverview } from './phone-directory.js';
 import { renderHistory, updateToolAt } from './phone-history.js';
 import { conversationScroll } from './phone-scroll.js';
 import { fitConversationViewport } from './phone-viewport.js';
@@ -103,7 +103,7 @@ const outbox = [], renderQueue = queueStrip($('promptQueue'),viewer.thumbnail);
 const photos = imageTray({ thumbnail:viewer.thumbnail, tray: $('attachments'), input: $('imageInput'), button: $('attach'),
   changed: () => controls(), notice: (text) => notice(text),
   upload: async (blob,progress,signal) => token ? (await (await api('/photos',blob,{},signal,progress)).json()).id : null });
-const drawer = sessionDrawer({ api, selected: () => connected ? terminal : null,
+const overview = sessionOverview({ api, selected: () => connected ? terminal : null,
   selectedSession: () => connected ? view?.sessionId ?? null : null,
   choose, create: () => choose(null, null),
   createIn: () => showFolders(), host: () => view?.place?.host,
@@ -132,7 +132,6 @@ async function choose(id, session, folder) {
   if (!token || busy) return;
   busy = true;
   controls();
-  drawer.close();
   const credential = token;
   notice(id ? '' : session ? 'Opening session…' : 'Starting terminal…', true);
   try {
@@ -157,6 +156,7 @@ async function choose(id, session, folder) {
       etag = '';
       paired(true);
     }
+    overview.showOverview(false);
     notice('');
     await refresh();
     if (token && terminal) notice('');
@@ -178,11 +178,11 @@ function notice(text, persistent = false) {
     }, 3600);
 }
 function paired(yes) {
-  $('openSessions').hidden = $('newSession').hidden = !yes;
+  $('newSession').hidden = !yes;
   reminder.select(nav.target);
   reminder.setPaired(yes && !!token);
   if (!yes) {
-    drawer.reset();
+    overview.reset();
     clearOutbox(); photos.clear();
     background.render(null);
     $('threadTitle').textContent = 'evot remote';
@@ -193,7 +193,8 @@ function paired(yes) {
   $('pair-screen').hidden = yes;
   $('openChanges').hidden = !yes || !terminal;
   syncReview();
-  $('pickSession').hidden = !yes || !!terminal;
+  $('openOverview').hidden = $('backToChat').hidden = !yes || !terminal;
+  overview.showOverview(yes && !!token && !terminal);
   $('chat').hidden = !yes || !terminal;
   setLinkStatus(yes && terminal ? 'Connecting…' : '', true);
   if (yes && terminal && !view) {
@@ -214,8 +215,8 @@ function controls() {
     switchable = connected && !!(input || view?.ask) && !busy;
   commands.render(input && !busy && !tab.composing ? view : null);
   paintChangesButton($('openChanges'), connected && !!token, view);
-  drawer.lock(busy || !token);
-  $('openSessions').disabled = $('browseSessions').disabled = busy || !token;
+  overview.lock(busy || !token);
+  $('openOverview').disabled = busy || !token;
   const empty = draftEmpty(), preview = currentSuggestion(empty), candidate = preview?.candidate || '';
   $('send').disabled = busy || !input || (!$('draft').value.trim() && !photos.count && !candidate);
   $('attach').disabled = busy || !input || photos.count >= 4;
@@ -226,7 +227,7 @@ function controls() {
   queueSummary.hidden = !queuedCount;
   $('send').textContent = busy ? '…' : input === 'steer' ? '↱' : '↑';
   $('send').toggleAttribute('aria-busy', busy);
-  $('newSession').disabled = $('drawerNew').disabled = !token || busy;
+  $('newSession').disabled = $('newInFolder').disabled = !token || busy;
   $('send').ariaLabel = $('send').title = candidate ? 'Send suggestion' : input === 'steer' ? 'Steer active run' : 'Send message';
   const hint = $('draftHint'), text = draftHintText(empty, connected ? view : null, preview, queuedCount - paused);
   if (hint.textContent !== text) hint.textContent = text;
@@ -339,7 +340,7 @@ function render(s) {
   models(s.models);
   place(s.place);
   background.render(s.background);
-  drawer.observe(s, terminal, !s.ask && !stopping.pending);
+  overview.observe(s, terminal, !s.ask && !stopping.pending);
   settleOutbox(s);
   transcript.paintHistory(() => {
     $('welcome').hidden = !!renderHistory($('history'), s, sentPhotos, viewer.thumbnail) || !!s.ask || s.active || outbox.length > 0;
@@ -348,7 +349,7 @@ function render(s) {
   transcript.keepLatest();
 }
 // Where this window runs, in the status line: folder and branch. The computer's
-// name sits at the foot of the Sessions drawer; a new folder starts from its + button.
+// name sits at the foot of the session overview.
 function place(p) {
   $('place').hidden = !p;
   if (!p) return;
@@ -410,6 +411,7 @@ function reconnecting(error, stage) {
 function unpair() {
   ++epoch; liveRequest?.abort(); clearTimeout(timer);
   token = null;
+  overview.reset();
   reminder.setPaired(false);
   stopping.clear();
   sessionStorage.removeItem('evot.remote');
@@ -620,8 +622,7 @@ async function pair(auto = false) {
     else reminder.setPaired(true);
     controls();
     if (terminal) void refresh(); // A 401 on the next state request must be able to pair again.
-    else if (!inPlace) drawer.open();
-    else setLinkStatus('');
+    else { setLinkStatus(''); overview.showOverview(true); }
   } catch (e) {
     const feedback = pairingFeedback(e, stage);
     needsInteraction = !feedback.retry;
@@ -891,7 +892,7 @@ function submitMessage(kind, suggested) {
 function runShortcut({kind, args}) {
   if (photos.count) { notice('Remove the photos before running this command.'); return; }
   const setDraft = value => { $('draft').value = value; resize(); };
-  if (kind === 'sessions') { setDraft(''); drawer.open('', args); }
+  if (kind === 'sessions') { setDraft(''); overview.showOverview(true, args); }
   if (kind === 'new') { if (args) { notice('Usage: /new'); return; } void showFolders(); }
   if (kind === 'help') {
     setDraft(args ? '/' + args.replace(/^\//, '') : '/'); $('draft').focus();
@@ -1007,7 +1008,6 @@ function refreshOnReturn() {
 }
 document.addEventListener('visibilitychange', refreshOnReturn);
 window.addEventListener('online', () => { if (!recentView() || failures) refreshOnReturn(); });
-$('browseSessions').onclick = drawer.open;
 $('resumeConnection').onclick = () => {
   if (!token) { void pair(!needsInteraction); return; }
   etag = ''; pollUntil = Date.now() + 10000;
@@ -1035,5 +1035,4 @@ $('deviceStatus').textContent = '';
 // Back can rebuild the page instead of restoring it from the browser cache.
 if (!token && !returnTicket && history.state?.evotSigningIn && performance.getEntriesByType('navigation')[0]?.type === 'back_forward') signInCancelled();
 else if (!token && (returnTicket || invitedTerminal || approvedBefore())) void pair(approvedBefore() && !returnTicket);
-else if (token && !terminal) drawer.open();
-else void refresh();
+else if (terminal) void refresh();

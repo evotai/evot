@@ -5,8 +5,9 @@
 </head><body class="remote-page">
 <main class="conversation" id="conversation">
   <header class="conversation-head">
-    <button id="openSessions" class="icon-button" type="button" aria-label="Open sessions" aria-haspopup="dialog" aria-controls="sessionsDrawer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
-    <div class="identity"><h1 id="threadTitle" class="conversation-title">evot remote</h1></div>
+    <button id="openOverview" class="icon-button" type="button" aria-label="Session overview" title="Session overview" aria-controls="sessionOverview" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+    <div class="identity"><h1 id="threadTitle" class="conversation-title">evot remote</h1><h1 id="overviewTitle" tabindex="-1" hidden>Session overview</h1></div>
+    <button id="backToChat" class="icon-button" type="button" aria-label="Back to conversation" title="Back to conversation" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 7 7 7M4 12h16"/></svg></button>
     <button class="icon-button" type="button" id="openChanges" aria-label="Changes" title="Changes" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="3"/><path d="M8 9h6m-3-3v6m-3 4h7"/></svg></button>
     <button id="completionSound" class="icon-button" type="button" aria-label="Round-end sound" title="Round-end sound" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
     <button id="newSession" class="icon-button" type="button" aria-label="New session" title="New session" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M11 13l1-4 7-7 3 3-7 7z"/></svg></button>
@@ -18,7 +19,13 @@
     <details class="approval-scope"><summary>Access scope</summary>This browser can access current and future sessions in this profile.</details>
     <button class="primary" type="submit" disabled>Connect</button>
   </form></section>
-  <section id="pickSession" hidden><svg class="session-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="5"/><path d="M11 5v22m5-15h7m-7 5h4"/></svg><button class="primary" id="browseSessions" type="button">Choose session</button></section>
+  <section id="sessionOverview" class="session-grid" aria-labelledby="overviewTitle" hidden>
+    <div class="overview-tools"><label class="session-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="sessionSearch" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Search sessions" aria-label="Search sessions"></label>
+      <button id="newInFolder" class="icon-button" type="button" aria-label="New session in a folder" title="New session in a folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h6l2 2h10v12H3zM9 13h6m-3-3v6"/></svg></button>
+    </div>
+    <div id="overviewCards"></div><p id="overviewMessage" role="status"></p><button id="overviewMore" type="button" hidden>Load more</button><button id="askSearch" type="button" hidden></button>
+    <footer class="overview-foot"><span id="overviewHost"></span><span id="transport"></span><button type="button" class="theme-toggle">Light mode</button></footer>
+  </section>
   <div class="chat-scroll" id="chat" role="region" aria-label="Conversation" tabindex="0" hidden>
     <div class="chat-loading" id="chatLoading" role="status" hidden><span>Loading messages…</span><i aria-hidden="true"></i><i aria-hidden="true"></i></div>
     <div class="welcome" id="welcome"><svg class="session-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="5"/><path d="m9 12 4 4-4 4m7 0h6"/></svg>
@@ -51,13 +58,4 @@
 <dialog id="photoPreview" aria-label="Photo preview"><img alt=""><button class="icon-button" type="button" aria-label="Close photo preview" autofocus>×</button></dialog>
 <dialog id="folderPanel" aria-labelledby="folderTitle"><div class="drawer-head"><h2 id="folderTitle" tabindex="-1" autofocus>New session in</h2><button id="closeFolders" class="icon-button" aria-label="Close">×</button></div><div id="folderList" role="list"></div><p id="folderMessage" role="status"></p></dialog>
 <dialog id="bgPanel" aria-labelledby="bgTitle"><div class="drawer-head"><h2><evot-activity id="bgOutputActivity" aria-hidden="true" hidden></evot-activity><span id="bgTitle">Background</span></h2><button id="closeBg" class="icon-button" aria-label="Close background panel">×</button></div><p id="bgSubtitle"></p><button id="allTasks" type="button" hidden>‹ All tasks</button><div id="bgTasks"></div><pre id="bgOutput" tabindex="0" aria-label="Task output" hidden></pre></dialog>
-<dialog id="sessionsDrawer" aria-labelledby="drawerTitle"><div class="drawer-body">
-  <header class="drawer-head"><h2 id="drawerTitle" tabindex="-1" autofocus>Sessions</h2><div class="drawer-actions"><button id="drawerNew" class="icon-button" type="button" aria-label="New session in a folder" title="New session in a folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button id="closeSessions" class="icon-button" aria-label="Close sessions">×</button></div></header>
-  <label class="session-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="sessionSearch" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" writingsuggestions="false" placeholder="Search" aria-label="Search sessions"></label>
-  <div class="session-lists">
-  <p id="selectionMessage" role="status" hidden></p>
-  <div id="terminals" aria-label="Sessions"></div>
-  <div id="archived" role="status"></div><button id="moreSessions" type="button" hidden>Load more</button><button id="askSearch" type="button" hidden></button><p id="directoryMessage" role="status"></p></div>
-  <footer class="drawer-foot"><span id="drawerHost"></span><span id="transport"></span><button type="button" class="theme-toggle">Light mode</button></footer>
-</div></dialog>
 <!-- phone-client --></body></html>

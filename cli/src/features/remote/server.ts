@@ -99,7 +99,7 @@ export function listenRemote(
           query: (url.searchParams.get('q') ?? '').trim().slice(0, 256).toLowerCase(),
         } : undefined
         if (url.searchParams.has('catalog')) {
-          const catalog = await workspace?.catalog(page ?? { limit: 40, query: '' }) ?? {
+          const catalog = await workspace?.catalog({ ...(page ?? { limit: 40, query: '' }), activeFirst: url.searchParams.get('order') === 'active' }) ?? {
             count: 0, more: false, rows: [], online: [], privateWindows: [], unavailable: false, failed: false,
           }
           if (!authorized()) return unauthorized()

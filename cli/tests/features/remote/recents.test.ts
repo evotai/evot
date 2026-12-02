@@ -7,7 +7,7 @@ import { profileKey, registerTerminal, type SessionBadge } from '../../../src/fe
 import { phoneWorkspace } from '../../../src/features/remote/workspace.js'
 import legacyCatalog from '../../fixtures/contracts/remote-session-list-legacy.json'
 
-test('the drawer keeps chronological groups even for running work and omits anonymous window placeholders', () => {
+test('the overview surfaces older running work and omits anonymous window placeholders', () => {
   const now = new Date(2026, 8, 18, 12).getTime(), day = 86400000
   const data = {
     rows: [
@@ -19,16 +19,14 @@ test('the drawer keeps chronological groups even for running work and omits anon
     privateWindows:[{phase:'idle', updatedAt:now}],
   }
   const options = {now}
-  const groups = directoryGroups(data, '', options)
+  const groups = directoryGroups(data, options)
   expect(groups.map(({title, rows}) => [title, rows.map(r => r.session)])).toEqual([
-    ['Today', ['saved', 'open']], ['Yesterday', ['working', 'yesterday']],
+    ['In progress', ['working']], ['Recent', ['yesterday', 'saved', 'open']],
   ])
   expect(groups[1].rows[0].timeLabel).toBe(`Yesterday · ${localClock(now - day)}`)
-  expect(directoryGroups(data, 'work', options).flatMap(group => group.rows.map(row => row.session)))
-    .toEqual(['saved', 'open', 'working', 'yesterday'])
 })
 
-test('the drawer preserves live statuses without exposing an older window as a selectable session', () => {
+test('the overview preserves live statuses without exposing an older window as a selectable session', () => {
   const now = Date.UTC(2026, 8, 18, 12)
   const data = {
     rows: [
@@ -39,10 +37,9 @@ test('the drawer preserves live statuses without exposing an older window as a s
     ],
     privateWindows: [{ phase:'working', updatedAt:now }],
   }
-  const [today] = directoryGroups(data, '', {now})
-  expect(today.key).toBe('today')
-  expect(today.rows.map(windowStatusLabel)).toEqual(['Background task', 'Retrying', 'Needs input', 'Open, not shared'])
-  expect(today.rows.every(hasOpenWindow)).toBe(true)
+  const groups = directoryGroups(data, {now})
+  expect(groups.map(g => g.rows.map(windowStatusLabel))).toEqual([['Background task', 'Retrying', 'Needs input'], ['Open, not shared']])
+  expect(groups.every(g => g.rows.every(hasOpenWindow))).toBe(true)
 })
 
 const localClock = (instant: number) =>
@@ -55,22 +52,17 @@ test('session times and day labels follow midnight on the phone for epoch and IS
     rows: [{updatedAt:now}, {updated:new Date(recent).toISOString()}, {updatedAt:older}, {updated:'unknown'}],
     privateWindows: [{updatedAt:recent}],
   }
-  const groups = directoryGroups(data, '', {now})
-  expect(groups.map(({title,rows}) => [title, rows.map(r => r.age)])).toEqual([
-    ['Today', ['00:02']],
-    ['Yesterday', ['23:57']],
-    ['Earlier', [`${Intl.DateTimeFormat(undefined, {year:'numeric',month:'short',day:'numeric'}).format(older)} · 12:00`]],
-    ['Other', ['']],
-  ])
-  expect(groups[1].rows[0].timeLabel).toBe(`Yesterday · ${localClock(recent)}`)
+  const [recentGroup] = directoryGroups(data, {now})
+  expect(recentGroup.rows.map(r => r.timeLabel)).toEqual(['Today · 00:02', 'Yesterday · 23:57',
+    `${Intl.DateTimeFormat(undefined, {year:'numeric',month:'short',day:'numeric'}).format(older)} · 12:00`, ''])
 })
 
 test('yesterday is a local calendar day even after the spring DST transition', () => {
   const now = new Date(2026, 2, 9, 0, 30).getTime()
   const yesterday = new Date(2026, 2, 8, 12).getTime()
   const rows = [{updatedAt:yesterday}]
-  expect(directoryGroups({rows}, '', {now})).toEqual([
-    {key:'yesterday', title:'Yesterday', rows:[expect.objectContaining({age:localClock(yesterday)})]},
+  expect(directoryGroups({rows}, {now})).toEqual([
+    {key:'recent', title:'Recent', rows:[expect.objectContaining({timeLabel:`Yesterday · ${localClock(yesterday)}`})]},
   ])
 })
 
@@ -87,6 +79,26 @@ test('an idle window the phone opened reads as a saved session; a busy one and a
   // Still followable: tapping a parked row attaches to its window instead of starting another.
   expect(page.rows.find(r => r.session === 'parked')?.terminal).toBe(live[0]!.terminal)
   expect(page.online).toHaveLength(4)
+})
+
+test('grid pins in-progress destinations before pagination and keeps every other card in recent order', () => {
+  const base = { ...legacyCatalog.online[0]!, phase:'idle' as const, hasConversation:true }
+  const live = [
+    { ...base, session:'', terminal:'first-turn', phase:'working' as const, updatedAt:1 },
+    { ...base, session:'ask', terminal:'ask', phase:'input' as const, updatedAt:3 },
+    { ...base, session:'busy', terminal:'busy', phase:'busy' as const, updatedAt:2 },
+    { ...base, session:'idle', terminal:'idle', updatedAt:4 },
+    { ...base, session:'parked', terminal:'parked', phoneCreated:true, updatedAt:5 },
+  ]
+  const saved = { session_id:'saved', cwd:'/w', turns:1, updated_at:new Date(6).toISOString() } as SessionMeta
+  const page = { limit:3, query:'' }
+  expect(phoneCatalog([saved], live, page).rows.map(r => r.session)).toEqual(['saved','parked','idle'])
+  const first = phoneCatalog([saved], live, { ...page, activeFirst:true })
+  expect(first.more).toBe(true)
+  expect(first.rows.map(r => r.terminal)).toEqual(['ask','busy','first-turn'])
+  const all = phoneCatalog([saved], live, { ...page, limit:6, activeFirst:true })
+  expect(directoryGroups(all).map(g => [g.title, g.rows.map(r => r.terminal || r.session)]))
+    .toEqual([['In progress',['ask','busy','first-turn']], ['Recent',['saved','parked','idle']]])
 })
 
 test('the completion mark is additive to the legacy catalog, including for a parked window', () => {
@@ -316,7 +328,7 @@ test('semantic search section merges live window status, deduplicates literal gr
     [parkedId, 'Parked fix', 'Patched cookie flags', 'Completed', null, 't-parked'],
   ])
   const exclude = new Set(active.rows.map(r => r.session))
-  expect(directoryGroups(data, 'login bug', { now, exclude }).flatMap(g => g.rows.map(r => r.session))).toEqual(['other-literal'])
+  expect(directoryGroups(data, { now, exclude }).flatMap(g => g.rows.map(r => r.session))).toEqual(['other-literal'])
 })
 
 test('search observer auto-opens only for searches completed while watching the current window', () => {

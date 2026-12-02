@@ -2,7 +2,7 @@ import { basename } from 'node:path'
 import type { SessionMeta } from '../../native/index.js'
 import { sessionLineTitle } from '../../session/resume.js'
 import type { OnlineTerminal } from './discovery.js'
-import { compareActivity } from './session-order.js'
+import { compareActivity, isInProgress } from './session-order.js'
 
 // A conversation has one preferred destination, even when two windows own it.
 // The window view, unlike the session picker, must still show both windows.
@@ -19,7 +19,7 @@ export function liveSessions(terminals: OnlineTerminal[]) {
     }).sort((a, b) => compareActivity(a, b) || a.terminal.localeCompare(b.terminal))
 }
 
-export interface CatalogPage { limit: number; query: string }
+export interface CatalogPage { limit: number; query: string; activeFirst?: boolean }
 
 /** Rank the entire authorized profile before pagination. A live window is
  * followable even before its first session has been saved to disk. A session
@@ -74,6 +74,7 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
   const words = page.query.split(/\s+/).filter(Boolean)
   const filtered = all.filter(r => !words.length || words.every(word =>
     [r.title, r.session, r.workspace, r.gateway ? 'remote gateway' : undefined, byId.get(r.session)?.title, text?.get(r.session)].some(value => value?.toLowerCase().includes(word))))
-  filtered.sort((a, b) => b.updatedAt - a.updatedAt || a.session.localeCompare(b.session) || (a.terminal ?? '').localeCompare(b.terminal ?? ''))
+  filtered.sort((a, b) => (page.activeFirst ? Number(isInProgress(b.phase)) - Number(isInProgress(a.phase)) : 0)
+    || b.updatedAt - a.updatedAt || a.session.localeCompare(b.session) || (a.terminal ?? '').localeCompare(b.terminal ?? ''))
   return { rows: filtered.slice(0, page.limit), count: filtered.length, more: filtered.length > page.limit, online: [...online].sort(compareActivity) }
 }

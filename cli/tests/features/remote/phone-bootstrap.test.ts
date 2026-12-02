@@ -46,6 +46,12 @@ test('the public pairing page ships one complete client allowed by its CSP, with
     const header = html.match(/<header class="conversation-head">[\s\S]*?<\/header>/)?.[0] ?? ''
     expect(header).not.toMatch(/id="(?:connection|resumeConnection|status)"/)
     expect(html).toMatch(/class="run-line"[^\n]*id="activity"[^\n]*id="status" role="status"[^\n]*id="resumeConnection"/)
+    expect(html).not.toMatch(/id="(?:openSessions|sessionsDrawer)"/)
+    const overview = html.match(/<section id="sessionOverview"[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(overview).not.toContain('id="manageSessions"')
+    for (const id of ['sessionSearch','newInFolder','askSearch','overviewCards','overviewMore']) expect(overview).toContain(`id="${id}"`)
+    expect(header).toMatch(/id="openOverview"[^>]*aria-controls="sessionOverview"/)
+    expect(html.match(/<main\b[\s\S]*?<\/main>/)?.[0]).toContain('<section id="sessionOverview"')
     expect(header).toMatch(/id="completionSound"[^>]*aria-label="Round-end sound"[^>]*aria-pressed="false"[^>]*hidden/)
     expect(header).not.toMatch(/<evot-activity\b|role="status"|aria-controls="bgPanel"|id="bgChip"/)
     expect(html.match(/aria-controls="bgPanel"/g)).toHaveLength(1)
