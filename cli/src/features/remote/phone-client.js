@@ -19,6 +19,7 @@ import { navigation } from './phone-navigation.js';
 import { imageTray, pastePhotos } from './phone-images.js';
 import { CONFIRM_MS, delivered, photoExpired, refused, requestTimeout, uploadRequest } from './phone-send.js';
 import { commandMenu, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
+import { displayedModel, selectModelFeedback } from './phone-models.js';
 import { remoteSessionSwitchCommand } from './local-commands.js';
 import { draftCarry, reloadForRecovery } from './phone-update.js';
 
@@ -196,7 +197,7 @@ function paired(yes) {
   $('chat').hidden = !yes || !terminal;
   setLinkStatus(yes && terminal ? 'Connecting…' : '', true);
   if (yes && terminal && !view) {
-    $('statusDetail').textContent = $('nextModel').textContent = '';
+    $('statusDetail').textContent = '';
     $('welcome').hidden = true;
     background.render(null);
     $('threadTitle').textContent = 'Session';
@@ -241,7 +242,7 @@ function controls() {
   tab.render(connected ? view : null, busy, photos.count, candidate);
   background.setConnected(connected);
   $('models').disabled = !switchable || !view.models.options.length;
-  $('effort').disabled = !switchable || !!view.models.pending;
+  $('effort').disabled = !switchable || !$('effort').options.length;
   $('compose').hidden = !!view?.ask;
   askPanel.render(view?.ask, view?.generation, busy || !connected);
   transcript.update(!!view && !view.ask, !empty || !!photos.count);
@@ -263,21 +264,20 @@ function models(m) {
       groups.get(o.group).append(new Option(o.label + (o.warning ? ' · ' + o.warning : ''), o.spec));
     }
   }
-  const active = m.options.find((o) => o.spec === m.active);
-  select.value = m.active;
-  const label = active?.label || m.active || '';
-  $('modelLabel').textContent = label || 'Model';
-  $('compactModel').textContent = label;
-  select.title = active?.spec || m.active;
-  const levels = active?.levels ?? [],
+  const shown = displayedModel(m);
+  select.value = shown.spec;
+  $('modelLabel').textContent = shown.label || 'Model';
+  $('compactModel').textContent = shown.label;
+  select.title = shown.option?.spec || shown.spec;
+  const levels = shown.levels,
     lk = JSON.stringify(levels);
   if (levelsKey !== lk) {
     levelsKey = lk;
     $('effort').replaceChildren(...levels.map((l) => new Option(titleCase(l), l)));
   }
   $('effortPicker').hidden = !levels.length;
-  $('effort').value = m.effort;
-  const effort = titleCase(m.effort);
+  $('effort').value = shown.effort;
+  const effort = titleCase(shown.effort);
   $('effortLabel').textContent = effort || 'Thinking';
   $('compactEffort').textContent = levels.length ? effort : '';
 }
@@ -334,13 +334,8 @@ function render(s) {
   stopping.observe(s);
   $('resumeConnection').hidden = true;
   $('threadTitle').textContent = s.title || (s.sessionId ? `Session ${s.sessionId.slice(-8)}` : 'New conversation');
-  const pending = s.models.pending,
-    next = pending && s.models.options.find((o) => o.spec === pending.spec);
   starting.observe(s);
   setLinkStatus('');
-  $('nextModel').textContent = pending
-    ? `next: ${next?.label || pending.spec}${pending.effort ? ' · ' + pending.effort : ''}`
-    : '';
   models(s.models);
   place(s.place);
   background.render(s.background);
@@ -659,13 +654,15 @@ async function action(payload, done, failed, command = false, dispatch = message
   const generation = view.generation;
   if (payload.kind === 'suggest') dismissed = ''; // an explicit retry may return the same candidate
   controls();
-  const feedback = command ? ['Running command…', ''] : {
-    'cancel-ask': ['Cancelling question…', 'Question cancelled.'],
-    answer: ['Sending answers…', 'Answers sent.'],
-    'pull-draft': ['Pulling back pending message…', 'Pulled back · not sent.'],
-    'stop-background': ['Stopping background tasks…', 'Stop requested.'],
-    'select-model': ['Applying selection…', 'Selection received.'], 'tool-view': ['Updating details…', 'Details updated.'],
-  }[payload.kind === 'pull-steer' ? 'pull-draft' : payload.kind];
+  const feedback = command ? ['Running command…', ''] : payload.kind === 'select-model'
+    ? selectModelFeedback(payload, view)
+    : {
+      'cancel-ask': ['Cancelling question…', 'Question cancelled.'],
+      answer: ['Sending answers…', 'Answers sent.'],
+      'pull-draft': ['Pulling back pending message…', 'Pulled back · not sent.'],
+      'stop-background': ['Stopping background tasks…', 'Stop requested.'],
+      'tool-view': ['Updating details…', 'Details updated.'],
+    }[payload.kind === 'pull-steer' ? 'pull-draft' : payload.kind];
   // The queue strip is the feedback for a steer/follow-up. HTTP admission is not consumption.
   notice(feedback?.[0] ?? '', true);
   try {
@@ -673,6 +670,7 @@ async function action(payload, done, failed, command = false, dispatch = message
     done?.();
     notice(feedback?.[1] ?? '');
   } catch (e) {
+    if (payload.kind === 'select-model' && view) models(view.models);
     // A send whose fate is unknown checks the transcript before saying anything.
     if (!failed?.(e)) notice(e.status === 409 ? e.message : e.message + ' Check before retrying.', true);
   } finally {
@@ -688,7 +686,7 @@ async function action(payload, done, failed, command = false, dispatch = message
 for (const el of [$('models'), $('effort')]) {
   const capture = () => {
     if (view)
-      pickStart.set(el, { generation: view.generation, revision: view.models.revision, spec: view.models.active });
+      pickStart.set(el, { generation: view.generation, revision: view.models.revision, spec: view.models.pending?.spec || view.models.active });
   };
   el.onpointerdown = capture;
   el.onfocus = capture;
@@ -697,7 +695,7 @@ for (const el of [$('models'), $('effort')]) {
     const intent = pickStart.get(el) ?? {
       generation: view.generation,
       revision: view.models.revision,
-      spec: view.models.active,
+      spec: view.models.pending?.spec || view.models.active,
     };
     pickStart.delete(el);
     void action({

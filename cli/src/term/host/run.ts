@@ -164,7 +164,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       st.pendingModelHandoff = { spec: target, effort, submitted: true }
       const selected = selectModelOption(st.configInfo, target)
       const label = selected ? formatModelLabel(selected.model, selected.provider, selected.group_label) : target
-      const text = `  Model queued → ${label} · next request`
+      const text = `  Model queued → ${label}${effort ? ` · thinking ${effort}` : ''} · next request`
       deps.scrollback.commitStatusLine({ id: 'sys-model', kind: 'system', text,
         remoteStatusText: selected ? text : '  Model queued · next request' })
       // Release only the wait. The existing shell/task and its output keep running.

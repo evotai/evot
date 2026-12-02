@@ -36,7 +36,7 @@ export interface RemoteModels {
   pending: { spec: string; effort?: string } | null
   /** Compare-and-set token: a stale phone must not overwrite a newer TUI pick. */
   revision: string
-  options: { spec: string; label: string; group: string; levels: string[]; warning: string }[]
+  options: { spec: string; label: string; group: string; levels: string[]; defaultEffort?: string; warning: string }[]
 }
 /** Where the followed window runs. Fixed for the life of that TUI process. */
 export interface RemotePlace {

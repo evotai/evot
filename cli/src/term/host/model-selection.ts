@@ -1,4 +1,4 @@
-import { modelChangeNotice, selectModelOption } from '../../features/models/options.js'
+import { currentModelSpec, modelChangeNotice, selectModelOption } from '../../features/models/options.js'
 import type { Agent } from '../../native/index.js'
 import { modelShareEvents } from '../../session/share-events.js'
 import { errorText } from '../../ui/format.js'
@@ -19,7 +19,29 @@ export interface ModelSelectionDeps {
 /** Both pickers commit against the live REPL; neither owns a second selection. */
 export function createModelSelectionController(st: ReplState, deps: ModelSelectionDeps) {
   function select(spec: string, level?: string): boolean {
-    if (st.isLoading) return deps.runCtl.requestModelHandoff(spec, level)
+    if (st.isLoading) {
+      if (st.logMode) return false
+      const activeSpec = currentModelSpec(st.configInfo, st.appState.model)
+      // Changing effort on the active route applies immediately to the next LLM
+      // request (like Shift+Tab), without queuing a model handoff or releasing shells.
+      if (!st.pendingModelHandoff && spec === activeSpec) {
+        const currentEffort = st.configInfo?.thinkingLevel ?? ''
+        if (level === undefined || level === currentEffort) return true
+        try {
+          const applied = deps.agent.setThinkingLevel(level)
+          if (applied === null) return false
+          deps.refreshConfigInfo()
+          const text = `  Thinking level → ${applied}`
+          deps.scrollback.commitStatusLine({ id: 'sys-think', kind: 'system', text, remoteStatusText: text,
+            shareEvents: [{ kind: 'thinking_level_change', data: { thinking_level: applied } }] })
+          return true
+        } catch (err) {
+          deps.scrollback.commitSystem('sys-model-err', renderErrorNotice(`Failed to set thinking level: ${errorText(err)}`))
+          return false
+        } finally { deps.renderer.requestRender() }
+      }
+      return deps.runCtl.requestModelHandoff(spec, level)
+    }
     try {
       deps.agent.setProvider(spec)
       deps.refreshConfigInfo()

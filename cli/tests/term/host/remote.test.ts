@@ -585,6 +585,32 @@ test('paired picker selects only advertised models and tiers, synchronizes both 
   expect(remote.snapshot().models).toMatchObject({active:'local:fixture',pending:{spec:'local:another',effort:'high'}})
 })
 
+test('mid-run Remote effort picks apply live without a handoff, while queued model switches allow follow-up effort picks', () => {
+  const {st,remote,run} = harness()
+  st.configInfo!.availableModels[1]!.thinking_level = 'high'
+  const generation = run()
+
+  // Same-model pick with no effort change is a no-op during a run (no handoff queued).
+  const initial = remote.snapshot().models
+  expect(initial.options.find(o => o.spec === 'local:another')?.defaultEffort).toBe('high')
+  remote.act({kind:'select-model', generation, spec:'local:fixture', revision:initial.revision})
+  expect(st.pendingModelHandoff).toBeNull()
+
+  // Same-model effort pick updates live thinking level directly (matching TUI Shift+Tab).
+  remote.act({kind:'select-model', generation, spec:'local:fixture', effort:'high', revision:initial.revision})
+  expect(st.pendingModelHandoff).toBeNull()
+  expect(st.configInfo?.thinkingLevel).toBe('high')
+  expect(remote.snapshot().messages.at(-1)?.text).toBe('  Thinking level → high')
+
+  // Switching to a different model queues a handoff; picking effort on that queued model updates the handoff.
+  const afterEffort = remote.snapshot().models
+  remote.act({kind:'select-model', generation, spec:'local:another', revision:afterEffort.revision})
+  expect(remote.snapshot().models.pending).toEqual({spec:'local:another', effort:undefined})
+  const queued = remote.snapshot().models
+  remote.act({kind:'select-model', generation, spec:'local:another', effort:'low', revision:queued.revision})
+  expect(remote.snapshot().models.pending).toEqual({spec:'local:another', effort:'low'})
+})
+
 test('model picker notices never expose a free-form provider diagnostic', () => {
   const {st,remote,compactLines} = harness()
   const option = st.configInfo?.availableModels[1]

@@ -10,6 +10,8 @@ export function remoteModels(config: ConfigInfo | undefined, model: string, hand
   return { active, effort, pending, next: nextModelOption(config, model)?.spec, revision: JSON.stringify([active, effort, pending]),
     options: sortModelOptionsForSelector(config?.availableModels ?? [], active).map(option => ({
       spec: option.spec, label: formatModelOptionLabel(option), group: modelGroupLabel(option),
-      levels: option.thinking_levels ?? [], warning: modelAvailabilityLabel(option),
+      levels: option.thinking_levels ?? [],
+      ...(option.thinking_level ? { defaultEffort: option.thinking_level } : {}),
+      warning: modelAvailabilityLabel(option),
     })) }
 }

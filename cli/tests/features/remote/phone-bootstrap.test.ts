@@ -31,6 +31,7 @@ test('the public pairing page ships one complete client allowed by its CSP, with
     expect(html).toMatch(/class="run-line"[^\n]*class="task-keys"[^\n]*id="tabKey"[^\n]*id="escapeKey"/)
     expect(html).not.toContain('id="compactTask"')
     expect(html).not.toContain('id="stop"')
+    expect(html).not.toContain('id="nextModel"')
     expect(html).toContain('id="compactComposer" inert')
     const draft = html.match(/<textarea id="draft"[^>]*>/)?.[0] ?? ''
     for (const attr of ['autocomplete="off"','autocorrect="off"','autocapitalize="none"','spellcheck="false"','writingsuggestions="false"']) expect(draft).toContain(attr)
