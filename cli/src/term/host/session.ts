@@ -1,6 +1,5 @@
 import chalk from 'chalk'
 import { basename } from 'node:path'
-import type { ComputeSession } from '../../features/compute/session.js'
 import type { RemoteSessionSearchHit } from '../../features/remote/protocol.js'
 import type { HostToolExtension } from '../../features/host-tools.js'
 import type { LoopSession } from '../../features/loop/session.js'
@@ -48,7 +47,6 @@ export interface SessionDeps {
   readonly cloudSessions: CloudSessionSync
   readonly commandWindow: CommandWindowController
   readonly compactLines: OutputLine[]
-  readonly computeSession: ComputeSession
   readonly expandedLines: OutputLine[]
   readonly frames: FrameController
   readonly loopSession: LoopSession
@@ -165,7 +163,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     st.suggestionContextId++
     deps.suggestions.cancel()
     deps.taskSession.cancelFlow()
-    deps.computeSession.cancelFlow()
     deps.loopSession.reset()
     try {
       const cloudNotice = await pullBeforeResume(session.session_id)

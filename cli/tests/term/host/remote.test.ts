@@ -1074,7 +1074,6 @@ test('Remote and local /sessions <query> share handleSessionSearch, publish rank
     sessionCtl,
     runCtl: { runQuery: async () => true },
     taskSession: { followUpExtension: () => undefined },
-    computeSession: { followUpExtension: () => undefined },
   } as unknown as SubmitDeps)
   const h = harness(async () => null, async () => saved, { submit })
   // Share the same ReplState between sessionCtl/submit and the remote controller under test.

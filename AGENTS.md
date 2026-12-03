@@ -22,13 +22,13 @@ Each list is lowest layer first. A module uses only modules listed before it; gu
 - **`src/app/src`**: `base` → `types` → `auth` → `conf` → `observability`, `privacy` → `session` → `cloud` → `agent` → `suggestion` → `surface` → `api` (guard: `src/app/tests/base/architecture_test.rs`, which also enforces the `session`, `cloud` and `surface` sub-layers below and fails on any child module missing from its table)
   - `base`: `error`, `blocking`, `atomic_file`, `http`, `paths`
   - `session`: `conversation` → `storage` → `search` → session state (`Session`, `SessionService`, …; one unit) → `compact`
-  - `cloud`: `compute`, `share` → `sync`. Machine-local prompt sections that uploads drop live in `privacy::local_prompt`, below both producers and uploaders
+  - `cloud`: `share` → `sync`. Machine-local prompt sections that uploads drop live in `privacy::local_prompt`, below the uploaders
   - `agent`: agent runtime plus `bootstrap`, `models`, `command`
   - `surface`: `delivery` → `gateway` → `automation`, `acp`, `contracts` → `service`
   - `api`: the NAPI addon's only door into `evot`; `cli/addon` never names another `evot::` path (same guard)
 - **`cli/src`**: `native` → `ui` → `markdown` → `render` → `session` → `features` → `commands` → `update` → `term` → `headless`; `index.ts` and `cli.ts` are the entry points (guard: `cli/tests/architecture-boundaries.test.ts`)
   - `ui`: terminal primitives with no application knowledge (selector, keys, theme, wrap, progress)
-  - `features`: `task`, `compute`, `loop`, `channels`, `models`
+  - `features`: `task`, `loop`, `channels`, `models`
   - `term`: `repl.ts` wiring, `host/` REPL controllers, `app/` feature logic grouped by concern, `viewmodel/` layout, `screen/` terminal backend, `widgets/`, `input/` editor
   - `term/host`: `state.ts` holds all mutable REPL state (`ReplState`); each controller is `createXController(st, deps)` with an explicit `XDeps` port interface. `repl.ts` owns services, startup and teardown, and exposes them through the `host` getter table. New mutable state goes in `ReplState`, never a `let` in `startRepl`; controllers import each other as types only.
 - Tests mirror the source layout: `src/app/tests/<module>/`, `cli/tests/<dir>/`

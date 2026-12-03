@@ -1,8 +1,9 @@
 //! System prompt sections that describe this computer and never leave it.
 //!
-//! The producer (`cloud::compute::prompt`) brackets its section with these
-//! markers; every upload (shares, cloud sync) removes the bracketed text.
-//! Machine names, descriptions and hardware are the user's private setup.
+//! Sessions recorded before `/compute` was removed carry a machine list
+//! bracketed by these markers; every upload (shares, cloud sync) still removes
+//! the bracketed text. Machine names, descriptions and hardware are the user's
+//! private setup.
 
 pub const COMPUTE_OPEN: &str = "<compute_machines>";
 pub const COMPUTE_CLOSE: &str = "</compute_machines>";

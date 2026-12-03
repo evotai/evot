@@ -24,7 +24,6 @@ pub use crate::agent::ToolMode;
 pub use crate::auth;
 pub use crate::base::error::EvotError;
 pub use crate::base::error::Result;
-pub use crate::cloud::compute;
 pub use crate::cloud::share;
 pub use crate::cloud::share::parse_session_share_link;
 pub use crate::cloud::share::parse_task_share_id;

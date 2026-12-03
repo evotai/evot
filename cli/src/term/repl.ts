@@ -81,7 +81,6 @@ import { TaskSession } from '../features/task/session.js'
 import { SandboxList } from '../features/sandbox/list.js'
 import { SANDBOX_GUIDANCE } from '../features/sandbox/usage.js'
 import { buildCommandPrompt } from '../session/command-envelope.js'
-import { ComputeSession } from '../features/compute/session.js'
 import { LoopSession } from '../features/loop/session.js'
 import { ensureFeishuDelivery } from '../features/channels/feishu/setup.js'
 import { waitForSetup } from '../features/channels/setup-wait.js'
@@ -175,7 +174,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get modelSelection() { return modelSelection },
     get clearAll() { return composer.clearAll },
     get cloudSessions() { return cloudSessions },
-    get computeSession() { return computeSession },
     get sandboxList() { return sandboxList },
     get startSandboxGuide() { return startSandboxGuide },
     get flushDeferredCloudUpdates() { return cloudCtl.flushDeferredCloudUpdates },
@@ -345,7 +343,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       if (typeof entry.target === 'object' && entry.target !== null && !('startup' in entry.target)) {
         await slashCtl.runLogQuery(entry.target, entry.expandedText, entry.contentJson)
       } else {
-        const extension = taskSession.followUpExtension(st.sessionId) ?? computeSession.followUpExtension(st.sessionId)
+        const extension = taskSession.followUpExtension(st.sessionId)
         await runCtl.runQuery(entry.expandedText, entry.contentJson, undefined, extension)
       }
     },
@@ -460,28 +458,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       composer.clearAll()
       st.editor = insertText(st.editor, text)
     },
-    destroyed: () => st.destroyed,
-  })
-  const computeSession = new ComputeSession({
-    dimensions: () => ({ columns: renderer.termCols, rows: renderer.termRows }),
-    isComputeOverlay: () =>
-      st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.compute,
-    computeOverlayState: () =>
-      st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.compute
-        ? st.overlay.state
-        : null,
-    showSelector: state => { st.overlay = { kind: 'selector', state } },
-    currentSessionId: () => st.sessionId,
-    closeOverlay: () => { st.overlay = { kind: 'none' } },
-    requestRender: () => renderer.requestRender(),
-    notifyError: text => scrollback.commitSystem('sys-compute-err', renderErrorNotice(text), 'system', true),
-    notify: text => scrollback.commitSystem('sys-compute', `  ${text}`, 'system', true),
-    collectAnswers: questions => asks.presentAskQuestions(questions, 'idle'),
-    runComputeTurn: (userLine, prompt, extension) => {
-      scrollback.commitUserMessage(userLine)
-      runCtl.runQuery(prompt, undefined, undefined, extension)
-    },
-    cwd: () => agent.cwd,
     destroyed: () => st.destroyed,
   })
   function startSandboxGuide(input: string) {
@@ -955,7 +931,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     void st.serviceHost?.controller.dispose(reserveHost).catch(() => { /* Exit releases the kernel lease. */ })
     remoteCtl.dispose()
     taskSession.dispose()
-    computeSession.dispose()
     sandboxList.reset()
     st.pendingEnqueue = null
     pendingQueue.cancelReservation()

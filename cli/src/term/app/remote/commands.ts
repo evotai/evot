@@ -86,13 +86,6 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
         }
         break
       }
-      case 'compute': {
-        const arg = cmd.args.trim().toLowerCase()
-        if (!arg || arg === 'list') {
-          throw new RemoteConflict('Run /compute in the TUI to browse machines. On Remote, use /compute <request> or /compute cancel.')
-        }
-        break
-      }
     }
     return { kind: 'slash', text: cmd.args ? `${cmd.name} ${cmd.args}` : cmd.name, foreground: policy.foreground }
   }

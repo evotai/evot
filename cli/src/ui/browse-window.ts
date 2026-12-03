@@ -33,7 +33,7 @@ export function browseSearchKey(state: SelectorState, event: KeyEvent): Selector
   return undefined
 }
 
-/** Shared key dispatch for CRUD browse lists (Tasks, Compute): split-pane
+/** Shared key dispatch for CRUD browse lists (Tasks, Sandboxes): split-pane
  * scrolling, `/` filtering, j/k/arrow navigation, `n` create, two-step `d`
  * delete, and `escape` close. Domain-specific item shortcuts go in `onItemKey`. */
 export function handleBrowseListKey<TExtra>(

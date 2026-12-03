@@ -1,5 +1,4 @@
 import { sandboxGuide } from '../../features/sandbox/guide.js'
-import type { ComputeSession } from '../../features/compute/session.js'
 import { HOST_TOOL_SPECS, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
 import type { LoopSession } from '../../features/loop/session.js'
@@ -45,7 +44,6 @@ export interface RunDeps {
   readonly cloudCtl: CloudController
   readonly cloudSessions: CloudSessionSync
   readonly committer: Committer
-  readonly computeSession: ComputeSession
   readonly gitInfo: GitInfoProvider
   readonly idle: IdleController
   readonly loopSession: LoopSession
@@ -241,7 +239,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       if (st.pendingEnqueue?.target === startupTarget && st.pendingEnqueue.chain === queueChain) st.pendingEnqueue.target = st.sessionId
       if (st.sessionId) {
         deps.taskSession.bindFlowSession(st.sessionId, hostToolExtension)
-        deps.computeSession.bindFlowSession(st.sessionId, hostToolExtension)
         deps.sessionHook.startSession(st.sessionId, deps.agent.cwd)
         // The query may have just persisted a formerly unbound first session,
         // and every run can change its title, turn count, and recency.
@@ -270,7 +267,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
             (response.is_error && part.text === 'User cancelled the question.')
             || /→ Cancel(?:\n|$)/.test(part.text))) {
             deps.taskSession.cancelFlow()
-            deps.computeSession.cancelFlow()
           }
           if (ownsRun(generation)) await stream.respondHostTool(JSON.stringify(response))
           continue
@@ -417,9 +413,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         deps.scrollback.commitRunFooter()
         if (deps.taskSession.unfinishedFlow(hostToolExtension)) {
           deps.scrollback.commitSystem('sys-task-incomplete', '  Task change not saved yet · reply to continue editing, or /task cancel')
-        }
-        if (deps.computeSession.unfinishedFlow(hostToolExtension)) {
-          deps.scrollback.commitSystem('sys-compute-incomplete', '  Compute change not saved yet · reply to continue, or /compute cancel')
         }
         // Fresh ads/models belong in the background: awaiting the catalog here
         // stalled the prompt for the whole HTTP round-trip after every turn.

@@ -1,5 +1,4 @@
 import { getSkillEntries } from '../../commands/skill/index.js'
-import type { ComputeSession } from '../../features/compute/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import type { Agent, SessionMeta } from '../../native/index.js'
 import { type CloudSessionSync, mergeRemoteSessions } from '../../session/cloud-sessions.js'
@@ -24,7 +23,6 @@ export interface CommandWindowDeps {
   readonly agent: Agent
   readonly clearAll: () => void
   readonly cloudSessions: CloudSessionSync
-  readonly computeSession: ComputeSession
   readonly flushDeferredCloudUpdates: () => void
   readonly queueEdit: ReturnType<typeof createQueueEdit>
   readonly renderer: TermRenderer
@@ -49,7 +47,7 @@ export interface CommandWindowController {
   scheduleFocusedResumeEnrichment(generation: number, includeText?: boolean): void
 }
 
-/** Live command-window previews (model, resume, skill, task, compute, share) driven by the composer text. */
+/** Live command-window previews (model, resume, skill, task, share) driven by the composer text. */
 export function createCommandWindowController(st: ReplState, deps: CommandWindowDeps): CommandWindowController {
   function nextCommandWindowGeneration(): number {
     st.commandWindowPreviewGeneration++
@@ -204,8 +202,6 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     cancelResumeCommandLoad()
     st.unmountTaskPreview?.()
     st.unmountTaskPreview = null
-    st.unmountComputePreview?.()
-    st.unmountComputePreview = null
   }
 
   /** Mount the Task list under the composer. The session repaints through
@@ -221,18 +217,6 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       }
     })
     st.unmountTaskPreview = mounted.unmount
-    return mounted.state
-  }
-
-  /** Mount the Compute list under the composer, exactly as for /task. */
-  function computePreviewState(): SelectorState {
-    const mounted = deps.computeSession.preview(() => {
-      if (st.commandWindowPreview?.kind === 'selector' && st.commandWindowPreview.trigger === 'compute') {
-        st.commandWindowPreview = { ...st.commandWindowPreview, state: deps.computeSession.previewState() }
-        deps.renderer.requestRender()
-      }
-    })
-    st.unmountComputePreview = mounted.unmount
     return mounted.state
   }
 
@@ -528,17 +512,6 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       deps.renderer.requestRender()
       return
     }
-    if (trigger === 'compute') {
-      st.commandWindowPreview = {
-        kind: 'selector',
-        trigger,
-        sourceText,
-        generation,
-        state: computePreviewState(),
-      }
-      deps.renderer.requestRender()
-      return
-    }
 
     st.commandWindowPreview = {
       kind: 'selector',
@@ -625,7 +598,7 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     // Once the task picker owns the keyboard, `/task` is no longer a draft.
     // Leaving it in the editor made a background task edit look like it was
     // responding while the same command was still waiting to be submitted.
-    if (preview.kind === 'help' || preview.trigger === 'task' || preview.trigger === 'compute') deps.clearAll()
+    if (preview.kind === 'help' || preview.trigger === 'task') deps.clearAll()
     deps.renderer.requestRender()
     if (preview.trigger === 'resume') {
       scheduleFocusedResumeEnrichment(preview.generation)
@@ -642,11 +615,6 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       st.unmountTaskPreview?.()
       st.unmountTaskPreview = null
       if (st.overlay.kind === 'selector') deps.taskSession.open(st.overlay.state.items[st.overlay.state.focusIndex]?.id)
-    }
-    if (preview.trigger === 'compute') {
-      st.unmountComputePreview?.()
-      st.unmountComputePreview = null
-      if (st.overlay.kind === 'selector') deps.computeSession.open(st.overlay.state.items[st.overlay.state.focusIndex]?.id)
     }
     return true
   }

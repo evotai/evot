@@ -1,5 +1,4 @@
 import type { SandboxList } from '../../features/sandbox/list.js'
-import type { ComputeSession } from '../../features/compute/session.js'
 import { formatModelOptionLabel, selectModelOption } from '../../features/models/options.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { TASK_RUNTIME_DEFAULT_MODEL } from '../../features/task/types.js'
@@ -31,7 +30,6 @@ export interface SelectorKeysDeps {
   readonly cloudSessions: CloudSessionSync
   readonly commandWindow: CommandWindowController
   readonly composer: ComposerController
-  readonly computeSession: ComputeSession
   readonly sandboxList: SandboxList
   readonly queueEdit: ReturnType<typeof createQueueEdit>
   readonly queueLifecycle: import('../app/queue/queue-lifecycle.js').QueueLifecycle
@@ -57,10 +55,6 @@ export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDe
     }
     if (st.overlay.state.owner === SELECTOR_OWNER.task) {
       void deps.taskSession.handleKey(event)
-      return
-    }
-    if (st.overlay.state.owner === SELECTOR_OWNER.compute) {
-      void deps.computeSession.handleKey(event)
       return
     }
     const action = handleSelectorControl(st.overlay.state, event, deps.renderer.termCols, deps.renderer.termRows,

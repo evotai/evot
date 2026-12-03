@@ -243,14 +243,6 @@ impl TurnAssembler {
         } else {
             None
         };
-        // Compute machines are reached with ssh through bash.
-        let compute_section = if !tool_free && sandbox_rt.allow_bash {
-            enabled_compute_machines()
-                .await
-                .and_then(|machines| crate::cloud::compute::prompt::prompt_section(&machines))
-        } else {
-            None
-        };
         let mut tools = build_tools(
             policy,
             envs,
@@ -287,12 +279,6 @@ impl TurnAssembler {
                 .position(|section| matches!(section.name, "environment" | "dynamic_boundary"))
                 .unwrap_or(sections.len());
             sections.insert(insert_at, section);
-        }
-        if let Some(text) = compute_section {
-            sections.push(Section {
-                name: "compute",
-                text,
-            });
         }
         let system_prompt = sections
             .iter()
@@ -370,18 +356,4 @@ fn last_assistant_model(messages: &[evot_engine::AgentMessage]) -> Option<&str> 
         }
         _ => None,
     })
-}
-
-/// Enabled Compute machines, or `None` when there are none or the store
-/// cannot be read (a broken file must not break the turn).
-async fn enabled_compute_machines() -> Option<Vec<crate::cloud::compute::ComputeMachine>> {
-    let service = crate::cloud::compute::ComputeService::default_location().ok()?;
-    let machines: Vec<_> = match service.list().await {
-        Ok(machines) => machines.into_iter().filter(|m| m.enabled).collect(),
-        Err(error) => {
-            tracing::warn!(%error, "compute machines unavailable this turn");
-            return None;
-        }
-    };
-    (!machines.is_empty()).then_some(machines)
 }

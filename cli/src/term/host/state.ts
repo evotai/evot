@@ -33,7 +33,7 @@ import type { PreviewViewport } from '../../ui/preview-scroll.js'
 import type { SelectorState } from '../../ui/selector.js'
 
 export type CommandWindowPreview =
-  | { kind: 'selector'; trigger: 'model' | 'resume' | 'skill' | 'task' | 'compute' | 'share'; sourceText: string; generation: number; state: SelectorState }
+  | { kind: 'selector'; trigger: 'model' | 'resume' | 'skill' | 'task' | 'share'; sourceText: string; generation: number; state: SelectorState }
   | { kind: 'help'; trigger: 'help'; sourceText: string; generation: number }
 
 /**
@@ -141,7 +141,6 @@ export interface ReplState {
   committedPrefixMayReshape: boolean
   /** Unmount callback of the `/task` preview, while one is showing. */
   unmountTaskPreview: (() => void) | null
-  unmountComputePreview: (() => void) | null
   liveContentMaxHeight: number
   liveContentWidth: number
   /**
@@ -279,7 +278,6 @@ export function createReplState(model: string, cwd: string): ReplState {
     committedHistoryRows: 0,
     committedPrefixMayReshape: false,
     unmountTaskPreview: null,
-    unmountComputePreview: null,
     liveContentMaxHeight: 0,
     liveContentWidth: 0,
     liveRegionStartRow: 0,

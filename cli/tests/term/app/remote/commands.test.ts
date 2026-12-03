@@ -93,7 +93,7 @@ test('host rechecks each submission using TUI expansion; unlisted actions cannot
   for (const steer of [false, true]) for (const photos of [false, true]) {
     expect(phoneSubmission('/ha xx', skills, steer, photos)).toEqual({kind:'prompt',text:promptInput('/ha xx', skills)})
     expect(phoneSubmission('/opt/project', skills, steer, photos)).toEqual({kind:'prompt',text:'/opt/project'})
-    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/env get --reveal X', '/env get X --REVEAL', '/env get X --reveal=1', '/login', '/logout', '/exit', '/quit', '/task', '/task daily check', '/compute', '/compute list', '/s', '/unknown'])
+    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/env get --reveal X', '/env get X --REVEAL', '/env get X --reveal=1', '/login', '/logout', '/exit', '/quit', '/task', '/task daily check', '/s', '/unknown'])
       expect(() => phoneSubmission(cmd, skills, steer, photos)).toThrow()
   }
   expect(() => phoneSubmission('/harden xx', [], false, false)).toThrow('Unknown')
@@ -149,8 +149,6 @@ test('Remote supports /log, diagnostic, session and utility slash commands while
     ['/privacy 7', '/privacy', '/privacy 7', true],
     ['/env list', '/env', '/env list', true],
     ['/env get API_KEY', '/env', '/env get API_KEY', true],
-    ['/compute add gpu box', '/compute', '/compute add gpu box', false],
-    ['/compute cancel', '/compute', '/compute cancel', false],
   ]
   for (const [input, name, canonical, foreground] of allowed) {
     expect(phoneLocalCommand(input, hints), input).toBe(name)
@@ -167,8 +165,6 @@ test('Remote supports /log, diagnostic, session and utility slash commands while
     ['/update --force', 'Usage: /update'],
     ['/restart later', 'Usage: /restart [now | cancel]'],
     ['/env get KEY --reveal', 'only available in the TUI'],
-    ['/compute', 'browse machines'],
-    ['/compute list', 'browse machines'],
   ] as const) {
     expect(() => phoneSubmission(input, skills, false, false), input).toThrow(message)
   }

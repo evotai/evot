@@ -15,7 +15,6 @@ export type RemoteLocalCommand =
   | 'skill'
   | 'privacy'
   | 'env'
-  | 'compute'
 
 /** How a builtin behaves when a Remote window submits it. */
 export interface RemoteCommandPolicy {
@@ -51,7 +50,6 @@ const REMOTE_LOCAL_COMMANDS: Readonly<Record<string, RemoteCommandPolicy>> = {
   '/skill': { kind: 'skill', foreground: true, args: 'any' },
   '/privacy': { kind: 'privacy', foreground: true, args: 'any' },
   '/env': { kind: 'env', foreground: true, args: 'any' },
-  '/compute': { kind: 'compute', foreground: false, args: 'any' },
 }
 
 export function remoteCommandPolicy(name: string | null | undefined): RemoteCommandPolicy | null {

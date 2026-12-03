@@ -1,5 +1,5 @@
 //! Make entries portable before publishing: embed path-backed message images,
-//! and drop compute machine details from recorded model calls.
+//! and drop legacy compute machine details from recorded model calls.
 //!
 //! Only typed transcript and engine message content is rewritten, including
 //! compacted context. Tool arguments, details and extension data are opaque.
@@ -89,8 +89,8 @@ fn portable_entry(entry: &TranscriptEntry) -> Result<TranscriptEntry> {
     }
 }
 
-/// Compute machines are the user's private setup: their prompt section and
-/// tool definition never leave this computer, like a skill's local paths.
+/// Compute machines recorded by older sessions are the user's private setup:
+/// their prompt section never leaves this computer, like a skill's local paths.
 fn redact_compute(item: &mut Value) -> bool {
     if item.get("type").and_then(Value::as_str) != Some("stats")
         || item.get("kind").and_then(Value::as_str) != Some("llm_call_started")

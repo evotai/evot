@@ -10,7 +10,6 @@ export const SELECTOR_OWNER = {
   queue: Symbol('queue'),
   background: Symbol('background'),
   task: Symbol('task'),
-  compute: Symbol('compute'),
   sandbox: Symbol('sandbox'),
 } as const
 
@@ -36,5 +35,4 @@ export function isCommandSelector(state: SelectorState): boolean {
     || state.owner === SELECTOR_OWNER.resume
     || state.owner === SELECTOR_OWNER.skill
     || state.owner === SELECTOR_OWNER.task
-    || state.owner === SELECTOR_OWNER.compute
 }

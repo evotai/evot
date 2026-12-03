@@ -52,7 +52,7 @@ pub fn export_session(
             TranscriptItem::Stats { kind, data } => match kind.as_str() {
                 "llm_call_started" => {
                     if system_prompt.is_none() || tools.is_none() {
-                        // Compute machine details stay on this computer.
+                        // Legacy compute machine details stay on this computer.
                         let mut call = data.clone();
                         crate::privacy::local_prompt::redact_llm_call(&mut call);
                         if system_prompt.is_none() {

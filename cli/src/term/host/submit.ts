@@ -1,5 +1,4 @@
 import { promptInput } from '../../commands/skill/invocation.js'
-import type { ComputeSession } from '../../features/compute/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import type { ContentBlock } from '../../native/index.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
@@ -34,7 +33,6 @@ export interface SubmitDeps {
   readonly allocPasteId: () => number
   readonly buildImageContentBlocks: () => { blocks: ContentBlock[]; resolvedIds: Set<number>; } | null
   readonly clearAll: () => void
-  readonly computeSession: ComputeSession
   readonly getDisplayText: () => string
   readonly getExpandedText: (resolvedImageIds?: Set<number> | undefined) => string
   readonly getHistoryText: () => string
@@ -90,7 +88,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       void deps.sessionCtl.handleSessionSearch(text.slice('/sessions '.length), { openOverlay: false })
       return
     }
-    const extension = deps.taskSession.followUpExtension(st.sessionId) ?? deps.computeSession.followUpExtension(st.sessionId)
+    const extension = deps.taskSession.followUpExtension(st.sessionId)
     void deps.runCtl.runQuery(text, contentJson, undefined, extension)
   }
 

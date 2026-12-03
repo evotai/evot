@@ -59,7 +59,7 @@ const SCOPES: &[Scope] = &[
     },
     Scope {
         path: &["cloud"],
-        layers: &[Peers(&["compute", "share"]), Peers(&["sync"])],
+        layers: &[Peers(&["share"]), Peers(&["sync"])],
     },
     Scope {
         path: &["surface"],

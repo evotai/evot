@@ -59,10 +59,6 @@ mod compact_describe_test;
 mod compact_service_test;
 #[path = "session/compact_test.rs"]
 mod compact_test;
-#[path = "cloud/compute_prompt_test.rs"]
-mod compute_prompt_test;
-#[path = "cloud/compute_test.rs"]
-mod compute_test;
 #[path = "conf/conf_load_test.rs"]
 mod conf_load_test;
 #[path = "surface/config_info_contract_test.rs"]
@@ -87,6 +83,8 @@ mod fork_prompt_test;
 mod id_validation_test;
 #[path = "session/input_provenance_test.rs"]
 mod input_provenance_test;
+#[path = "privacy/local_prompt_test.rs"]
+mod local_prompt_test;
 #[path = "session/manual_compact_llm_test.rs"]
 mod manual_compact_llm_test;
 #[path = "agent/model_catalog_test.rs"]

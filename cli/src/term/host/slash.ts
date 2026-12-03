@@ -4,7 +4,6 @@ import { currentSessionShareMode } from '../../commands/share.js'
 import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/models/options.js'
 import type { SandboxList } from '../../features/sandbox/list.js'
 import type { AskController } from './ask.js'
-import type { ComputeSession } from '../../features/compute/session.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { isHostToolEvent } from '../../native/contracts/query-event.js'
@@ -53,7 +52,6 @@ export interface SlashDeps {
   readonly cloudSessions: CloudSessionSync
   readonly compaction: CompactionController
   readonly compactLines: OutputLine[]
-  readonly computeSession: ComputeSession
   readonly sandboxList: SandboxList
   readonly startSandboxGuide: (input: string) => void
   readonly asks: AskController
@@ -137,7 +135,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.privacyFeed.forget(st.sessionId)
     deps.suggestions.cancel()
     deps.taskSession.cancelFlow()
-    deps.computeSession.cancelFlow()
     deps.loopSession.reset()
     deps.runCtl.abandonRun()
     deps.queueLifecycle.pause()
@@ -223,8 +220,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       deps.privacyFeed.forget(st.sessionId)
       deps.suggestions.cancel()
       deps.taskSession.cancelFlow()
-      deps.computeSession.cancelFlow()
-      deps.loopSession.reset()
+        deps.loopSession.reset()
       // Abort any in-flight run and clear local context view without switching sessions.
       deps.runCtl.abandonRun()
       deps.queueLifecycle.pause()
@@ -279,16 +275,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         void deps.taskSession.import(args.trim())
       } else {
         deps.taskSession.create(text.trim(), args)
-      }
-    } else if (name === '/compute') {
-      if (args === 'cancel') {
-        deps.scrollback.commitSystem('sys-compute-cancel', deps.computeSession.cancelFlow()
-          ? '  Compute change cancelled · nothing was saved'
-          : '  No compute change in progress', 'system', true)
-      } else if (!args || args === 'list') {
-        await deps.computeSession.command(text.trim())
-      } else {
-        deps.computeSession.create(text.trim(), args)
       }
     } else if (name === '/sandbox') {
       if (!args || args === 'list') {
