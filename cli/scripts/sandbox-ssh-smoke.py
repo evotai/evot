@@ -16,6 +16,7 @@ import { sandboxSsh } from './src/features/sandbox/ssh.ts';
 const target = {id: '0123456789abcdef', name: 'smoke', state: 'running'};
 let created = false;
 const api = async (path, body) => {
+  if (path === '/api/images') return [{name:'smoke-image', cpu:2, memory:1024, available:true, disks:[32]}];
   if (!created && path === '/api/machines' && body.name === target.name) { created = true; return target; }
   if (created && path === `/api/machines/${target.id}/ssh`) {
     await Bun.write(process.env.TEST_KEY_FILE, body.publicKey);
@@ -23,7 +24,7 @@ const api = async (path, body) => {
   }
   throw Error('Unexpected control plane request');
 };
-const guide = sandboxGuide(async () => [{answer:'Confirm'}], async () => api,
+const guide = sandboxGuide(async ({questions}) => questions.map(q => ({answer:q.header === 'Sandbox' ? 'Confirm' : q.options[0].label})), async () => api,
   (api, id, command) => sandboxSsh(api, id, command, '127.0.0.1'));
 const reply = await guide.dispatch({tool_name:'sandbox_propose', tool_call_id:'smoke', arguments:{target:'new', name:'smoke', command:'printf sandbox-ok'}});
 console.log(reply.content[0].text);

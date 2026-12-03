@@ -1,7 +1,8 @@
 import stripAnsi from 'strip-ansi'
 import { ASK_USER_SPEC, errorResponse, textResponse, type AskUserParams, type AskUserAnswer, type HostToolExtension } from '../host-tools.js'
 import { personalBox } from './client.js'
-import { findMachine, machine, validName } from './machines.js'
+import { findMachine, machine, resources, validName } from './machines.js'
+import { chooseSpec } from './specs.js'
 import { sandboxSsh } from './ssh.js'
 
 const proposal = {
@@ -29,13 +30,16 @@ export function sandboxGuide(ask: (params: AskUserParams) => Promise<AskUserAnsw
       try {
         const api = await connect()
         const existing = target === 'existing' ? await findMachine(api, name) : null
-        const review = existing ? `Use existing sandbox ${name}.` : `Create ${name} with the default Box settings? It uses one slot and will be retained.`
+        const spec = existing ? null : await chooseSpec(api, ask, active)
+        if (!existing && !spec) return textResponse(call, 'Cancelled. Nothing created or executed.')
+        const review = spec ? `Create ${name} · ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}? It uses one slot and will be retained.` : `Use existing sandbox ${name}.`
         if (!active()) return errorResponse(call, 'Sandbox request is no longer active.')
         const answer = await ask({ questions: [{ header: 'Sandbox', question: review + (command ? `\nRun over SSH: ${command}` : ''), options: [
           { label: 'Cancel', description: 'Make no changes.' }, { label: 'Confirm', description: 'Proceed with this proposal.' },
         ] }] })
         if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, 'Cancelled. Nothing created or executed.')
-        const box = existing ?? machine(await api('/api/machines', { name }))
+        const box = spec ? machine(await api('/api/machines', { name, template: spec.image.name, disk: spec.disk })) : existing
+        if (!box) throw Error('No sandbox selected.')
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = !existing
         if (typeof command !== 'string') return textResponse(call, `Created ${name} · ${box.state}.`)

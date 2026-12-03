@@ -3,7 +3,7 @@ import type { KeyEvent } from '../../ui/keys.js'
 import { createAppSelectorState } from '../../ui/selector-identity.js'
 import type { SelectorState } from '../../ui/selector.js'
 import { personalBox, type BoxRequest } from './client.js'
-import { listMachines, mutateMachine, type SandboxMachine } from './machines.js'
+import { listMachines, machineSettings, machineSummary, mutateMachine, resources, type SandboxMachine } from './machines.js'
 
 const hints = [
   { keys: ['up', 'down'], action: 'select' }, { keys: '/', action: 'search' },
@@ -11,7 +11,7 @@ const hints = [
   { keys: 'd', action: 'delete' }, { keys: 'escape', action: 'close' },
 ]
 function window(rows: SandboxMachine[], subtitle = '', focus?: string): SelectorState {
-  const items = rows.map(m => ({ id: m.id, label: m.name, detail: m.state, preview: [m.name, `State: ${m.state}`] }))
+  const items = rows.map(m => ({ id: m.id, label: m.name, detail: machineSummary(m), preview: [m.name, m.state, '', resources(m), `Source: ${m.source ?? '—'}`, machineSettings(m), `ID: ${m.id}`] }))
   return { ...browseWindow(createAppSelectorState('sandbox', 'Personal sandboxes', items), true), hints, subtitle,
     focusIndex: Math.max(0, rows.findIndex(m => m.id === focus)), emptyMessage: subtitle || 'No personal sandboxes · n to create' }
 }
