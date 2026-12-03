@@ -2,7 +2,7 @@ import { basename } from 'node:path'
 import type { SessionMeta } from '../../native/index.js'
 import { sessionLineTitle } from '../../session/resume.js'
 import type { OnlineTerminal } from './discovery.js'
-import { compareActivity, isInProgress } from './session-order.js'
+import { compareActivity, compareGridGroups, hasActiveWork } from './session-order.js'
 
 // A conversation has one preferred destination, even when two windows own it.
 // The window view, unlike the session picker, must still show both windows.
@@ -35,6 +35,8 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
   // Match the session, not just its preferred follow target: a second window
   // can be running the same conversation while its idle sibling hosts Remote.
   const gateway = live.find(w => w.gateway === true)
+  // A phone window can be the active follow target while its desktop sibling is still open.
+  const onComputer = new Set(live.filter(w => !w.phoneCreated && w.session).map(w => w.session))
   const matched = new Set<string>()
   function row(meta?: SessionMeta, window?: OnlineTerminal) {
     const savedAt = Date.parse(meta?.updated_at ?? '') || 0
@@ -47,6 +49,7 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
     // on the computer: list it as a saved session. Tapping it still follows that window.
     const hostsRemote = !!gateway && !!window && (gateway.terminal === window.terminal || (!!gateway.session && gateway.session === window.session))
     const parked = !hostsRemote && !!window?.phoneCreated && window.phase === 'idle'
+    const remoteOnly = !parked && !!window?.phoneCreated && !onComputer.has(window.session)
     return { session: meta?.session_id ?? window?.session ?? '',
       title: window?.title || (meta ? sessionLineTitle(meta) : 'New conversation'),
       workspace: meta ? basename(meta.cwd) || '/' : window?.workspace,
@@ -54,7 +57,8 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
       terminal: window?.terminal, phase: parked ? undefined : window?.phase, runState: window?.runState,
       ...(hostsRemote ? { gateway:true as const } : {}),
       completed: window?.completed, ...(window?.tmux && !parked ? { tmux: true } : {}),
-      ...(unshared ? { unshared } : {}), ...(parked ? { parked } : {}) }
+      ...(unshared ? { unshared } : {}), ...(parked ? { parked } : {}),
+      ...(remoteOnly ? { remoteOnly:true as const } : {}) }
   }
   const listed = live.filter(w => {
     if (w === gateway) return true // The shared host is useful even before its first prompt.
@@ -74,7 +78,16 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
   const words = page.query.split(/\s+/).filter(Boolean)
   const filtered = all.filter(r => !words.length || words.every(word =>
     [r.title, r.session, r.workspace, r.gateway ? 'remote gateway' : undefined, byId.get(r.session)?.title, text?.get(r.session)].some(value => value?.toLowerCase().includes(word))))
-  filtered.sort((a, b) => (page.activeFirst ? Number(isInProgress(b.phase)) - Number(isInProgress(a.phase)) : 0)
-    || b.updatedAt - a.updatedAt || a.session.localeCompare(b.session) || (a.terminal ?? '').localeCompare(b.terminal ?? ''))
+  filtered.sort((a, b) => {
+    if (page.activeFirst) {
+      const group = compareGridGroups(a, b)
+      if (group) return group
+      const active = hasActiveWork(a), otherActive = hasActiveWork(b)
+      if (active !== otherActive) return Number(otherActive) - Number(active)
+      // Streaming output must not change which active sessions fit in this page.
+      if (active) return (a.session || a.terminal || '').localeCompare(b.session || b.terminal || '')
+    }
+    return b.updatedAt - a.updatedAt || a.session.localeCompare(b.session) || (a.terminal ?? '').localeCompare(b.terminal ?? '')
+  })
   return { rows: filtered.slice(0, page.limit), count: filtered.length, more: filtered.length > page.limit, online: [...online].sort(compareActivity) }
 }

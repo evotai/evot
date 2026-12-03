@@ -1,5 +1,5 @@
 import { normalizeResumeQuery } from '../../session/resume-query.js';
-import { isInProgress } from './session-order.js';
+import { hasActiveWork, hasOpenWindow, sessionGridGroup } from './session-order.js';
 import { inlineDelete } from './phone-delete.js';
 
 // Same-origin, paired computer only. The gateway ranks windows and sessions before pagination.
@@ -19,7 +19,7 @@ function calendarStamp(now) {
     return { day:'earlier', text:`${date.format(time)} · ${clock.format(time)}` };
   };
 }
-const groupTitles = { active:'In progress', recent:'Recent', today:'Today', yesterday:'Yesterday' };
+const groupTitles = { computer:'Open on this computer', remote:'Opened from Remote', recent:'Recent', today:'Today', yesterday:'Yesterday' };
 function directoryPhase(r) {
   if (r.unshared) return 'unshared';
   const phase = r.parked || (!r.terminal && r.kind !== 'private') ? 'history' : r.phase ?? 'idle';
@@ -29,15 +29,30 @@ function directoryPhase(r) {
 export function directoryGroups(data, {now = Date.now(), exclude} = {}) {
   if (!data) return [];
   const stamp = calendarStamp(now);
-  const groups = { active:[], recent:[] };
+  const groups = { computer:[], remote:[], recent:[] };
   for (const row of data.rows ?? []) {
     if (exclude && row.session && exclude.has(row.session)) continue;
     const { day, text } = stamp(row.updatedAt || Date.parse(row.updated));
     const timeLabel = day === 'today' || day === 'yesterday' ? `${groupTitles[day]} · ${text}` : text;
-    const key = isInProgress(directoryPhase(row)) ? 'active' : 'recent';
-    groups[key].push({ ...row, age:text, timeLabel });
+    groups[sessionGridGroup(row)].push({ ...row, age:text, timeLabel });
   }
   return Object.entries(groups).filter(([,rows]) => rows.length).map(([key, rows]) => ({ key, title:groupTitles[key], rows }));
+}
+
+/** Keep the visible in-progress slots in place during polling; newcomers go last. */
+export function stableGridRows(rows, previous) {
+  if (!previous.length) return rows;
+  const prior = previous.filter(hasActiveWork);
+  const ordered = { computer:[], remote:[] };
+  for (const row of rows.filter(hasActiveWork)) {
+    const group = sessionGridGroup(row);
+    const index = prior.findIndex(old => sessionGridGroup(old) === group && (row.session && old.session
+      ? row.session === old.session
+      : row.terminal && row.terminal === old.terminal));
+    ordered[group].push({ row, rank:index === -1 ? prior.length : index });
+  }
+  for (const group of Object.values(ordered)) group.sort((a, b) => a.rank - b.rank).reverse();
+  return rows.map(row => hasActiveWork(row) ? ordered[sessionGridGroup(row)].pop().row : row);
 }
 
 const livePhaseRank = { input:0, working:1, busy:2, idle:3 };
@@ -131,10 +146,6 @@ const runStates = { 'waiting-task':'Waiting for task', 'waiting-background':'Bac
 export function windowStatusLabel(r) {
   const phase = directoryPhase(r);
   return (phase === 'working' && runStates[r.runState]) || phases[phase] || 'Open';
-}
-// A parked phone-created window is not an open session on the computer's desktop.
-export function hasOpenWindow(r) {
-  return !r.parked && (!!r.terminal || !!r.unshared || r.kind === 'private');
 }
 const placeIcons = {
   desktop: ['Open on this computer', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'],
@@ -276,7 +287,9 @@ export function sessionOverview({ api, selected, selectedSession, choose, create
     el('overviewMessage').textContent = problem || (groups.length || hasSearchContent ? '' : !data ? 'Loading sessions…'
       : q ? 'No matching sessions.' : 'No sessions yet. Start a new session to get going.');
     const canStopSearch = activeSearch?.phase === 'searching' && !!ask?.canStop?.();
-    const renderKey = JSON.stringify([activeSearch, canStopSearch, groups, selected(), selectedSession?.(), locked]);
+    // Raw activity ticks don't matter once the visible time labels have been formatted.
+    const renderKey = JSON.stringify([activeSearch, canStopSearch, groups, selected(), selectedSession?.(), locked],
+      (key, value) => key === 'updatedAt' || key === 'updated' ? undefined : value);
     if (renderKey !== painted) {
       painted = renderKey;
       const refocus = confirmation.button && document.activeElement === confirmation.button;
@@ -293,7 +306,8 @@ export function sessionOverview({ api, selected, selectedSession, choose, create
     try {
       const response = await api('/sessions?' + params), result = await response.json();
       if (!current(mine)) return;
-      data = result; error = ''; loadingMore = false;
+      data = { ...result, rows:stableGridRows(result.rows ?? [], data?.rows ?? []) };
+      error = ''; loadingMore = false;
     } catch {
       if (!current(mine)) return;
       loadingMore = false; data = null; error = 'Could not refresh sessions. Retrying…';

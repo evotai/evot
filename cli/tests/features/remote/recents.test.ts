@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta, SessionWithText } from '../../../src/native/index.js'
 import { startFixtureRelay } from '../../helpers/remote-relay.js'
 import { phoneCatalog } from '../../../src/features/remote/catalog.js'
-import { createSearchObserver, directoryGroups, hasOpenWindow, openPlace, searchSection, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
+import { createSearchObserver, directoryGroups, openPlace, searchSection, stableGridRows, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
+import { hasOpenWindow } from '../../../src/features/remote/session-order.js'
 import { profileKey, registerTerminal, type SessionBadge } from '../../../src/features/remote/discovery.js'
 import { phoneWorkspace } from '../../../src/features/remote/workspace.js'
 import legacyCatalog from '../../fixtures/contracts/remote-session-list-legacy.json'
@@ -21,9 +22,9 @@ test('the overview surfaces older running work and omits anonymous window placeh
   const options = {now}
   const groups = directoryGroups(data, options)
   expect(groups.map(({title, rows}) => [title, rows.map(r => r.session)])).toEqual([
-    ['In progress', ['working']], ['Recent', ['yesterday', 'saved', 'open']],
+    ['Open on this computer', ['working', 'yesterday', 'open']], ['Recent', ['saved']],
   ])
-  expect(groups[1].rows[0].timeLabel).toBe(`Yesterday · ${localClock(now - day)}`)
+  expect(groups[0].rows[1].timeLabel).toBe(`Yesterday · ${localClock(now - day)}`)
 })
 
 test('the overview preserves live statuses without exposing an older window as a selectable session', () => {
@@ -38,7 +39,7 @@ test('the overview preserves live statuses without exposing an older window as a
     privateWindows: [{ phase:'working', updatedAt:now }],
   }
   const groups = directoryGroups(data, {now})
-  expect(groups.map(g => g.rows.map(windowStatusLabel))).toEqual([['Background task', 'Retrying', 'Needs input'], ['Open, not shared']])
+  expect(groups.map(g => g.rows.map(windowStatusLabel))).toEqual([['Background task', 'Retrying', 'Needs input', 'Open, not shared']])
   expect(groups.every(g => g.rows.every(hasOpenWindow))).toBe(true)
 })
 
@@ -81,7 +82,7 @@ test('an idle window the phone opened reads as a saved session; a busy one and a
   expect(page.online).toHaveLength(4)
 })
 
-test('grid pins in-progress destinations before pagination and keeps every other card in recent order', () => {
+test('grid puts computer windows before remote-only work and newer history before pagination', () => {
   const base = { ...legacyCatalog.online[0]!, phase:'idle' as const, hasConversation:true }
   const live = [
     { ...base, session:'', terminal:'first-turn', phase:'working' as const, updatedAt:1 },
@@ -89,16 +90,64 @@ test('grid pins in-progress destinations before pagination and keeps every other
     { ...base, session:'busy', terminal:'busy', phase:'busy' as const, updatedAt:2 },
     { ...base, session:'idle', terminal:'idle', updatedAt:4 },
     { ...base, session:'parked', terminal:'parked', phoneCreated:true, updatedAt:5 },
+    { ...base, session:'remote', terminal:'remote', phoneCreated:true, phase:'working' as const, updatedAt:7 },
   ]
   const saved = { session_id:'saved', cwd:'/w', turns:1, updated_at:new Date(6).toISOString() } as SessionMeta
   const page = { limit:3, query:'' }
-  expect(phoneCatalog([saved], live, page).rows.map(r => r.session)).toEqual(['saved','parked','idle'])
+  expect(phoneCatalog([saved], live, page).rows.map(r => r.session)).toEqual(['remote','saved','parked'])
   const first = phoneCatalog([saved], live, { ...page, activeFirst:true })
   expect(first.more).toBe(true)
   expect(first.rows.map(r => r.terminal)).toEqual(['ask','busy','first-turn'])
-  const all = phoneCatalog([saved], live, { ...page, limit:6, activeFirst:true })
+  const occupied = { ...saved, session_id:'unshared', updated_at:new Date(1).toISOString() }
+  const firstWithOpen = phoneCatalog([saved, occupied], live, { ...page, limit:5, activeFirst:true }, new Set(['unshared']))
+  expect(firstWithOpen.more).toBe(true)
+  expect(firstWithOpen.rows.map(r => r.terminal || r.session)).toEqual(['ask','busy','first-turn','idle','unshared'])
+  const all = phoneCatalog([saved, occupied], live, { ...page, limit:8, activeFirst:true }, new Set(['unshared']))
   expect(directoryGroups(all).map(g => [g.title, g.rows.map(r => r.terminal || r.session)]))
-    .toEqual([['In progress',['ask','busy','first-turn']], ['Recent',['saved','parked','idle']]])
+    .toEqual([['Open on this computer',['ask','busy','first-turn','idle','unshared']], ['Opened from Remote',['remote']], ['Recent',['saved','parked']]])
+})
+
+test('a session with a computer window stays in the computer group when following its running remote window', () => {
+  const desktop = { ...legacyCatalog.online[0]!, terminal:'desktop', phase:'idle' as const }
+  const remote = { ...desktop, terminal:'remote', phoneCreated:true, phase:'working' as const }
+  const page = phoneCatalog([], [remote, desktop], { limit:1, query:'', activeFirst:true })
+  expect(page.rows[0]).toMatchObject({ terminal:'remote' })
+  expect(page.rows[0]?.remoteOnly).toBeUndefined()
+  expect(directoryGroups(page).map(g => g.title)).toEqual(['Open on this computer'])
+})
+
+test('streaming updates and active phase changes do not reorder or displace paginated work', () => {
+  const window = { ...legacyCatalog.online[0]!, phase:'working' as const, hasConversation:true }
+  const live = [
+    { ...window, session:'a', terminal:'one', updatedAt:100 },
+    { ...window, session:'b', terminal:'two', updatedAt:90 },
+    { ...window, session:'c', terminal:'three', updatedAt:80 },
+  ]
+  const page = { limit:2, query:'', activeFirst:true }
+  expect(phoneCatalog([], live, page).rows.map(r => r.session)).toEqual(['a','b'])
+  const polling = [{ ...live[2]!, updatedAt:300 }, { ...live[1]!, updatedAt:200, phase:'input' as const }, live[0]!]
+  const refreshed = phoneCatalog([], polling, page)
+  expect(refreshed.more).toBe(true)
+  expect(refreshed.rows.map(r => [r.session, r.phase, r.updatedAt])).toEqual([
+    ['a','working',100], ['b','input',200],
+  ])
+})
+
+test('the grid keeps existing active cards in place and appends newly active cards', () => {
+  const first = { session:'b', terminal:'one', phase:'working', updatedAt:100 }
+  const next = { session:'', terminal:'two', phase:'working', updatedAt:90 }
+  const open = { session:'a', terminal:'three', phase:'idle', updatedAt:200 }
+  const saved = { session:'recent', updatedAt:300 }
+  const incoming = { ...open, phase:'working' }
+  const nextUpdate = { ...next, session:'c', updatedAt:400 }
+  const firstUpdate = { ...first, phase:'input' }
+  const newcomer = { session:'aa', terminal:'four', phase:'busy', updatedAt:999 }
+  const remote = { session:'phone', terminal:'five', phase:'working', remoteOnly:true, updatedAt:1000 }
+  expect(stableGridRows([incoming, newcomer, nextUpdate, firstUpdate, remote, saved], [first, next, open, remote, saved]))
+    .toEqual([firstUpdate, nextUpdate, incoming, newcomer, remote, saved])
+  const finished = { ...firstUpdate, phase:'idle', completed:true }
+  expect(stableGridRows([incoming, nextUpdate, finished, saved], [firstUpdate, nextUpdate, incoming, saved]))
+    .toEqual([nextUpdate, incoming, finished, saved])
 })
 
 test('the completion mark is additive to the legacy catalog, including for a parked window', () => {
