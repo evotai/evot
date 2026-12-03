@@ -11,6 +11,7 @@ export const SELECTOR_OWNER = {
   background: Symbol('background'),
   task: Symbol('task'),
   compute: Symbol('compute'),
+  sandbox: Symbol('sandbox'),
 } as const
 
 export function createAppSelectorState(

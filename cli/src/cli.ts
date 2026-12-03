@@ -1,7 +1,8 @@
 import type { Agent } from './native/index.js'
 
 export interface CliOptions {
-  command: 'repl' | 'serve' | 'prompt' | 'update' | 'login' | 'logout' | 'whoami' | 'acp' | 'restart'
+  command: 'repl' | 'serve' | 'prompt' | 'update' | 'login' | 'logout' | 'whoami' | 'acp' | 'restart' | 'sandbox'
+  sandbox?: string[]
   host?: boolean
   /** `evot restart [session] [--cancel] [--list]`: ask an open window to restart in place. */
   restart?: { target?: string; list: boolean; cancel: boolean }
@@ -59,6 +60,12 @@ export async function parseArgs(argv: string[]): Promise<CliOptions> {
     if (arg === 'update' || arg === '--update') {
       opts.command = 'update'
       continue
+    }
+
+    if (arg === 'sandbox' && i === 0) {
+      opts.command = 'sandbox'
+      opts.sandbox = argv.slice(i + 1)
+      break
     }
 
     if (arg === 'restart') {
@@ -173,6 +180,7 @@ export async function printHelp() {
   console.log('Commands:')
   console.log('  (default)              Interactive REPL')
   console.log('  serve                  Start HTTP server')
+  console.log('  sandbox                list | pause NAME | delete NAME (use /sandbox in chat for guided creation)')
   console.log('  acp                    Serve the Agent Client Protocol (ACP) on stdio')
   console.log('  update                 Update evot to latest version')
   console.log('  restart [session-id]   Restart an open evot window on the installed build once its')

@@ -2,6 +2,8 @@ import chalk from 'chalk'
 import { resolveCommand } from '../../commands/index.js'
 import { currentSessionShareMode } from '../../commands/share.js'
 import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/models/options.js'
+import type { SandboxList } from '../../features/sandbox/list.js'
+import type { AskController } from './ask.js'
 import type { ComputeSession } from '../../features/compute/session.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -52,6 +54,9 @@ export interface SlashDeps {
   readonly compaction: CompactionController
   readonly compactLines: OutputLine[]
   readonly computeSession: ComputeSession
+  readonly sandboxList: SandboxList
+  readonly startSandboxGuide: (input: string) => void
+  readonly asks: AskController
   readonly exitAfterCleanup: (code: number) => void
   readonly expandedLines: OutputLine[]
   readonly frames: FrameController
@@ -284,6 +289,18 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         await deps.computeSession.command(text.trim())
       } else {
         deps.computeSession.create(text.trim(), args)
+      }
+    } else if (name === '/sandbox') {
+      if (!args || args === 'list') {
+        await deps.sandboxList.open()
+      } else if (/^(?:list|pause|delete|--help|help)(?:\s|$)/.test(args)) {
+        const { sandboxCommand } = await import('../../features/sandbox/command.js')
+        await sandboxCommand(args.split(/\s+/), message => deps.scrollback.commitSystem('sys-sandbox', message), async target => {
+          const answers = await deps.asks.presentAskQuestions([{ header: 'Delete', question: `Delete ${target} and its files? Type ${target} to confirm.`, options: [] }], 'idle')
+          return answers?.[0]?.answer === target
+        })
+      } else {
+        deps.startSandboxGuide(text.trim())
       }
     } else if (name === '/loop') {
       deps.loopSession.handleCommand(text.trim(), args)

@@ -104,6 +104,12 @@ async function main() {
       break
     }
 
+    case 'sandbox': {
+      const { confirmTerminalDelete, sandboxCommand } = await import('./features/sandbox/command.js')
+      process.exitCode = await sandboxCommand(opts.sandbox ?? [], console.log, confirmTerminalDelete)
+      break
+    }
+
     case 'restart': {
       const { runRestartCommand } = await import('./features/restart/client.js')
       process.exitCode = await runRestartCommand(opts.restart ?? { list: false, cancel: false })

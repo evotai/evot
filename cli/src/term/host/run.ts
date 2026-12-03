@@ -1,3 +1,4 @@
+import { sandboxGuide } from '../../features/sandbox/guide.js'
 import type { ComputeSession } from '../../features/compute/session.js'
 import { HOST_TOOL_SPECS, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
@@ -196,13 +197,18 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // The tool is still offered, so "make it hourly" or "stop the loop" said
     // in plain words takes effect now instead of at the next wakeup.
     const loopRun = deps.loopSession.runInFlight
-    if (deps.loopSession.active) hostToolExtension = composeExtensions(hostToolExtension, deps.loopSession.extension)
     // Notification-only wakeups continue the same user task; don't hide its
     // newly completed background work when the engine reads the result.
     const newPrompt = Boolean(text || contentJson || prebuiltStream)
     if (newPrompt) deps.backgroundTerminals.beginRun()
     st.composerRevision++
     const generation = beginRun(newPrompt)
+    // Ordinary interactive turns can propose a sandbox; an interrupted turn
+    // must not open a late confirmation or launch SSH after creation.
+    if (!hostToolExtension && !loopRun && text && !prebuiltStream) {
+      hostToolExtension = sandboxGuide(params => deps.asks.collectAskUserAnswers(params), undefined, undefined, () => !st.destroyed && ownsRun(generation))
+    }
+    if (deps.loopSession.active) hostToolExtension = composeExtensions(hostToolExtension, deps.loopSession.extension)
     st.runStartedAt = Date.now()
     st.runTurnCount = 0
     deps.runThinking.reset()

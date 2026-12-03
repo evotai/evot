@@ -78,6 +78,9 @@ import { RenderWakeup } from './screen/render-wakeup.js'
 import { errorText } from '../ui/format.js'
 import { RunThinking } from '../render/run-thinking.js'
 import { TaskSession } from '../features/task/session.js'
+import { SandboxList } from '../features/sandbox/list.js'
+import { SANDBOX_GUIDANCE } from '../features/sandbox/usage.js'
+import { buildCommandPrompt } from '../session/command-envelope.js'
 import { ComputeSession } from '../features/compute/session.js'
 import { LoopSession } from '../features/loop/session.js'
 import { ensureFeishuDelivery } from '../features/channels/feishu/setup.js'
@@ -173,6 +176,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get clearAll() { return composer.clearAll },
     get cloudSessions() { return cloudSessions },
     get computeSession() { return computeSession },
+    get sandboxList() { return sandboxList },
+    get startSandboxGuide() { return startSandboxGuide },
     get flushDeferredCloudUpdates() { return cloudCtl.flushDeferredCloudUpdates },
     get queueEdit() { return queueEdit },
     get queueLifecycle() { return queueLifecycle },
@@ -479,7 +484,18 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     cwd: () => agent.cwd,
     destroyed: () => st.destroyed,
   })
-  const taskIdentity = new AuthIdentityTracker(() => { taskSession.resetIdentity(); remoteCtl.identityChanged() })
+  function startSandboxGuide(input: string) {
+    scrollback.commitUserMessage(input)
+    void runCtl.runQuery(buildCommandPrompt({ name: 'sandbox', input, instructions: SANDBOX_GUIDANCE, text: input.replace(/^\S+\s*/, '') || 'Help me set up a new sandbox.' }))
+  }
+  const sandboxList = new SandboxList({
+    current: () => st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.sandbox ? st.overlay.state : null,
+    show: state => { st.overlay = { kind: 'selector', state }; renderer.requestRender() },
+    close: () => { st.overlay = { kind: 'none' }; renderer.requestRender() },
+    dimensions: () => ({ columns: renderer.termCols, rows: renderer.termRows }),
+    guide: startSandboxGuide,
+  })
+  const taskIdentity = new AuthIdentityTracker(() => { taskSession.resetIdentity(); sandboxList.reset(); remoteCtl.identityChanged() })
   const shareNotices = new ShareNotices((sid, notices) => agent.recordShareNotices(sid, notices))
   const cloudSessions = new CloudSessionSync({
     indexUpdated: () => st.refreshOpenSessionList?.(),
@@ -940,6 +956,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     remoteCtl.dispose()
     taskSession.dispose()
     computeSession.dispose()
+    sandboxList.reset()
     st.pendingEnqueue = null
     pendingQueue.cancelReservation()
     asks.resolvePendingTaskModel()

@@ -1,3 +1,4 @@
+import type { SandboxList } from '../../features/sandbox/list.js'
 import type { ComputeSession } from '../../features/compute/session.js'
 import { formatModelOptionLabel, selectModelOption } from '../../features/models/options.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -31,6 +32,7 @@ export interface SelectorKeysDeps {
   readonly commandWindow: CommandWindowController
   readonly composer: ComposerController
   readonly computeSession: ComputeSession
+  readonly sandboxList: SandboxList
   readonly queueEdit: ReturnType<typeof createQueueEdit>
   readonly queueLifecycle: import('../app/queue/queue-lifecycle.js').QueueLifecycle
   readonly modelSelection: ModelSelectionController
@@ -49,6 +51,10 @@ export interface SelectorKeysController {
 export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDeps): SelectorKeysController {
   function handleSelectorKey(event: KeyEvent) {
     if (st.overlay.kind !== 'selector') return
+    if (st.overlay.state.owner === SELECTOR_OWNER.sandbox) {
+      void deps.sandboxList.key(event)
+      return
+    }
     if (st.overlay.state.owner === SELECTOR_OWNER.task) {
       void deps.taskSession.handleKey(event)
       return

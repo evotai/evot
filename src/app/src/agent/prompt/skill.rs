@@ -26,6 +26,10 @@ const BUILTINS: &[BuiltinDef] = &[
         content: include_str!("prompts/model-handoff.md"),
     },
     BuiltinDef {
+        name: "sandbox",
+        content: include_str!("prompts/sandbox.md"),
+    },
+    BuiltinDef {
         name: "session-search",
         content: include_str!("prompts/session-search.md"),
     },

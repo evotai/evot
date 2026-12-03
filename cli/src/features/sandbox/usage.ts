@@ -1,0 +1,2 @@
+export const SANDBOX_USAGE = 'evot sandbox [list | pause NAME | delete NAME]'
+export const SANDBOX_GUIDANCE = 'Guide the user through their personal sandbox request. Ask only for missing intent. Propose a short name for a new machine; for an existing machine use its exact name. Use sandbox_propose for host confirmation and optional SSH execution, never a shell create/run subcommand. Opening the guide does not authorize allocating anything.'
