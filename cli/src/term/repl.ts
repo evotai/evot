@@ -469,7 +469,13 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     show: state => { st.overlay = { kind: 'selector', state }; renderer.requestRender() },
     close: () => { st.overlay = { kind: 'none' }; renderer.requestRender() },
     dimensions: () => ({ columns: renderer.termCols, rows: renderer.termRows }),
-    guide: startSandboxGuide,
+    // The list also opens during a response; `n` starts a new turn, which
+    // has to wait for that one.
+    guide: input => {
+      if (!st.isLoading) { startSandboxGuide(input); return }
+      scrollback.commitSystem('sys-sandbox', '  Guided creation starts a new turn. Wait for the current response to finish, or press Esc to interrupt it.')
+      renderer.requestRender()
+    },
   })
   const taskIdentity = new AuthIdentityTracker(() => { taskSession.resetIdentity(); sandboxList.reset(); remoteCtl.identityChanged() })
   const shareNotices = new ShareNotices((sid, notices) => agent.recordShareNotices(sid, notices))

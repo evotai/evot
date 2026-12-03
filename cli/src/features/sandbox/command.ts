@@ -1,11 +1,27 @@
 import { personalBox } from './client.js'
 import { findMachine, listMachines, machineSettings, machineSummary, mutateMachine, validName } from './machines.js'
+import { sandboxSsh } from './ssh.js'
 import { SANDBOX_USAGE } from './usage.js'
 
-/** No agent, SSH, shell parser or creation path on the management surface. */
-export async function sandboxCommand(argv: string[], show: (text: string) => void, confirmDelete: (name: string) => Promise<boolean>, connect = personalBox): Promise<number> {
+type Ssh = typeof sandboxSsh
+
+/** Management plus SSH on an existing machine. Creation stays in the chat
+ *  guide, where the user confirms the slot it takes. */
+export async function sandboxCommand(argv: string[], show: (text: string) => void, confirmDelete: (name: string) => Promise<boolean>, connect = personalBox, ssh: Ssh = sandboxSsh): Promise<number> {
   const [action = 'list', name] = argv
   if (argv.length === 1 && (action === '--help' || action === 'help')) { show(SANDBOX_USAGE); return 0 }
+  if (action === 'ssh') {
+    const command = argv[2] === '--' ? argv.slice(3).join(' ') : ''
+    if (!validName(name) || !command.trim()) { show(SANDBOX_USAGE); return 2 }
+    try {
+      const api = await connect()
+      const target = await findMachine(api, name)
+      return await ssh(api, target.id, command)
+    } catch (error) {
+      show(error instanceof Error ? error.message : 'Sandbox SSH failed.')
+      return 255
+    }
+  }
   const list = action === 'list' && argv.length <= 1
   if (!list && !((action === 'pause' || action === 'delete') && argv.length === 2 && validName(name))) {
     show(SANDBOX_USAGE); return 2

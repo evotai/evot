@@ -1,5 +1,5 @@
-import { sandboxGuide } from '../../features/sandbox/guide.js'
-import { HOST_TOOL_SPECS, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
+import { sandboxGuide, type SandboxProgress } from '../../features/sandbox/guide.js'
+import { HOST_TOOL_SPECS, type AskUserParams, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -33,7 +33,7 @@ import type { Committer } from '../screen/committer.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import { triggerAdSlot } from '../viewmodel/ad-slot.js'
 import { blocksToLines, buildOutputBlocks } from '../viewmodel/index.js'
-import { advanceSpinner, createSpinnerState } from '../widgets/spinner.js'
+import { advanceSpinner, createSpinnerState, resetStreamStats, setSpinnerPhase } from '../widgets/spinner.js'
 import { errorText } from '../../ui/format.js'
 
 /** What this controller needs from the host. Looked up lazily on every use. */
@@ -112,6 +112,30 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     deps.suggestions.cancelAutomatic()
     deps.runOwnership.revoke()
     deps.taskSession.cancelSetup()
+  }
+
+  /** A host tool runs locally once the model has finished its call. Leaving the
+   *  spinner in `responding` timed the user's answers and the host's requests
+   *  from the last token and reported them as a stalled stream. */
+  function showHostStep(generation: number, toolName: string): void {
+    if (st.destroyed || !ownsRun(generation)) return
+    st.spinnerState = setSpinnerPhase(resetStreamStats(st.spinnerState), 'executing', toolName)
+    if (st.streamMachine) st.streamMachine = { ...st.streamMachine, spinnerState: st.spinnerState }
+    deps.renderer.requestRender()
+  }
+
+  /** Creation can take minutes: name the wait on the spinner, and keep the
+   *  milestone in scrollback. A machine that exists is reported even if the
+   *  turn was interrupted meanwhile. */
+  function sandboxProgress(generation: number): SandboxProgress {
+    return {
+      step(step) { showHostStep(generation, step) },
+      note(text) {
+        if (st.destroyed) return
+        deps.scrollback.commitSystem('sys-sandbox', `  ${text}`)
+        deps.renderer.requestRender()
+      },
+    }
   }
 
   function startSpinner() {
@@ -201,10 +225,14 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     if (newPrompt) deps.backgroundTerminals.beginRun()
     st.composerRevision++
     const generation = beginRun(newPrompt)
-    // Ordinary interactive turns can propose a sandbox; an interrupted turn
-    // must not open a late confirmation or launch SSH after creation.
+    // Ordinary interactive turns can create a sandbox; an interrupted turn
+    // must not open a late confirmation.
     if (!hostToolExtension && !loopRun && text && !prebuiltStream) {
-      hostToolExtension = sandboxGuide(params => deps.asks.collectAskUserAnswers(params), undefined, undefined, () => !st.destroyed && ownsRun(generation))
+      const askStep = async (params: AskUserParams) => {
+        showHostStep(generation, 'ask_user')
+        try { return await deps.asks.collectAskUserAnswers(params) } finally { showHostStep(generation, 'sandbox_propose') }
+      }
+      hostToolExtension = sandboxGuide(askStep, undefined, () => !st.destroyed && ownsRun(generation), sandboxProgress(generation))
     }
     if (deps.loopSession.active) hostToolExtension = composeExtensions(hostToolExtension, deps.loopSession.extension)
     st.runStartedAt = Date.now()
@@ -255,6 +283,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
 
         if (isHostToolEvent(event)) {
           deps.suggestions.cancelAutomatic()
+          showHostStep(generation, event.payload.tool_name)
           const response = await dispatchHostToolCall(
             event.payload,
             deps.asks.collectAskUserAnswers,

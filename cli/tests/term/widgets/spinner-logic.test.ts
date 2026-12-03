@@ -8,6 +8,7 @@ import {
   recordStreamDelta,
   isSlow,
   formatSpinnerLine,
+  spinnerDescription,
   spinnerStatsFromLastUsage,
 } from '../../../src/term/widgets/spinner.js'
 import { resolveRunInteraction } from '../../../src/term/app/run/run-interaction.js'
@@ -78,6 +79,14 @@ describe('setSpinnerPhase', () => {
 })
 
 describe('isSlow', () => {
+  test('sandbox creation turns slow only past the Box RPC limit', () => {
+    const now = Date.now()
+    const create = { ...setSpinnerPhase(createSpinnerState(), 'executing', 'sandbox_create'), phaseStartedAt: now - 120_000 }
+    expect(spinnerDescription(create, now).label).toBe('Creating sandbox…')
+    expect(isSlow(create, now)).toBe(false)
+    expect(isSlow({ ...create, phaseStartedAt: now - 301_000 }, now)).toBe(true)
+  })
+
   test('not slow when just started', () => {
     const state = createSpinnerState()
     expect(isSlow(state, Date.now())).toBe(false)

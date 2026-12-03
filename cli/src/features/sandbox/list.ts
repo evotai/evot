@@ -29,6 +29,10 @@ export class SandboxList {
   #rows: SandboxMachine[] = []
   #api?: BoxRequest
   #pending = false
+  #loading = false
+  #error = ''
+  /** Repaint callback of a mounted `/sandbox` composer preview, if any. */
+  #listener: (() => void) | null = null
   constructor(private host: SandboxListHost, private connect = personalBox) {}
 
   reset() {
@@ -36,23 +40,56 @@ export class SandboxList {
     this.#api = undefined
     this.#rows = []
     this.#pending = false
+    this.#loading = false
+    this.#error = ''
+    this.#listener = null
     if (this.host.current()) this.host.close()
   }
 
-  async open() {
-    this.reset()
+  #state(focus?: string): SelectorState {
+    return window(this.#rows, this.#error || (this.#api || this.#rows.length ? '' : 'Loading personal sandboxes…'), focus)
+  }
+
+  /** The list under the composer while `/sandbox` is typed. The composer keeps
+   *  the keyboard; an arrow promotes it through {@link open}. */
+  preview(onChange: () => void): { state: SelectorState; unmount: () => void } {
+    this.#listener = onChange
+    if (!this.#api) void this.#load()
+    return { state: this.previewState(), unmount: () => { if (this.#listener === onChange) this.#listener = null } }
+  }
+
+  previewState(): SelectorState {
+    return { ...this.#state(), listFocused: false }
+  }
+
+  /** `/sandbox` + Enter, or an arrow from the preview: the list owns the keys.
+   *  Rows the preview just loaded are reused; closing the list drops them. */
+  async open(focus?: string): Promise<void> {
+    this.#listener = null
+    this.host.show(this.#state(focus))
+    if (!this.#api) await this.#load(focus)
+  }
+
+  async #load(focus?: string) {
+    if (this.#loading) return
+    this.#loading = true
     const generation = this.#generation
-    this.host.show(window([], 'Loading personal sandboxes…'))
     try {
       const api = await this.connect()
       const rows = await listMachines(api)
-      if (generation !== this.#generation || !this.host.current()) return
+      if (generation !== this.#generation) return
       this.#api = api
       this.#rows = rows
-      this.host.show(window(rows))
+      this.#error = ''
     } catch (error) {
-      if (generation === this.#generation && this.host.current()) this.host.show(window([], message(error)))
+      if (generation !== this.#generation) return
+      this.#error = message(error)
+    } finally {
+      if (generation === this.#generation) this.#loading = false
     }
+    const current = this.host.current()
+    if (current) this.host.show(this.#state(current.items[current.focusIndex]?.id ?? focus))
+    else this.#listener?.()
   }
 
   async key(event: KeyEvent) {

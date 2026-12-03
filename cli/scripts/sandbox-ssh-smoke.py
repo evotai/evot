@@ -11,24 +11,30 @@ import tempfile
 import asyncssh
 
 CLIENT = """
+import { sandboxCommand } from './src/features/sandbox/command.ts';
 import { sandboxGuide } from './src/features/sandbox/guide.ts';
 import { sandboxSsh } from './src/features/sandbox/ssh.ts';
 const target = {id: '0123456789abcdef', name: 'smoke', state: 'running'};
 let created = false;
 const api = async (path, body) => {
   if (path === '/api/images') return [{name:'smoke-image', cpu:2, memory:1024, available:true, disks:[32]}];
+  if (path === '/api/machines' && !body) return {machines: []};
   if (!created && path === '/api/machines' && body.name === target.name) { created = true; return target; }
+  if (created && path === `/api/machines?name=${target.name}`) return {machines: [target]};
   if (created && path === `/api/machines/${target.id}/ssh`) {
     await Bun.write(process.env.TEST_KEY_FILE, body.publicKey);
     return JSON.parse(process.env.TEST_ENDPOINT);
   }
   throw Error('Unexpected control plane request');
 };
-const guide = sandboxGuide(async ({questions}) => questions.map(q => ({answer:q.header === 'Sandbox' ? 'Confirm' : q.options[0].label})), async () => api,
+const guide = sandboxGuide(async ({questions}) => questions.map(q => ({answer:q.header === 'Sandbox' ? 'Confirm' : q.options[0].label})), async () => api);
+const made = await guide.dispatch({tool_name:'sandbox_propose', tool_call_id:'create', arguments:{name:'smoke'}});
+console.log(made.content[0].text);
+if (made.is_error) process.exit(1);
+const code = await sandboxCommand(['ssh', 'smoke', '--', 'printf sandbox-ok'], console.error, async () => false, async () => api,
   (api, id, command) => sandboxSsh(api, id, command, '127.0.0.1'));
-const reply = await guide.dispatch({tool_name:'sandbox_propose', tool_call_id:'smoke', arguments:{target:'new', name:'smoke', command:'printf sandbox-ok'}});
-console.log(reply.content[0].text);
-process.exitCode = reply.is_error ? 1 : 0;
+console.log(`\\nSSH exit ${code}`);
+process.exitCode = code;
 """
 
 
@@ -68,7 +74,7 @@ async def smoke(keyfile):
                 proc.kill()
                 await proc.wait()
         print(stdout.decode(), end='')
-        if proc.returncode or b'SSH exit 0\nsandbox-ok\n' not in stdout:
+        if proc.returncode or b'sandbox-ok\nSSH exit 0\n' not in stdout:
             raise SystemExit('SSH smoke failed')
 
 

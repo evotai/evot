@@ -29,7 +29,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/back', description: 'Return to the session this one was forked from', usage: '/back [levels]', arguments: ['<levels>'], handler: 'builtin', hintWhenForked: true },
   { name: '/model', description: 'Show or change model', usage: '/model [name]', arguments: ['<name>'], handler: 'builtin' },
   { name: '/task', description: 'Manage scheduled tasks, or import a shared one', usage: '/task [prompt | share-link]', handler: 'builtin' },
-  { name: '/sandbox', description: 'Manage personal sandboxes; n opens guided creation', usage: '/sandbox [request | list | pause NAME | delete NAME]', arguments: ['list', 'pause', 'delete'], handler: 'builtin', minPrefixLength: 3 },
+  { name: '/sandbox', description: 'Personal sandboxes: n creates, p pauses, d deletes', usage: '/sandbox [request]', handler: 'builtin', minPrefixLength: 3, runSafe: true },
   { name: '/loop', description: 'Keep the current work moving, or repeat a prompt, on an interval or self-paced until done', usage: '/loop [interval] [prompt] | stop | status', handler: 'builtin' },
   { name: '/share', description: 'List shared sessions; public/team/private shares this session; a share URL imports it', usage: '/share [public | team | private | off | list] [session-id | url]', arguments: ['public', 'team', 'private', 'off', 'list'], handler: 'builtin' },
   { name: '/login', description: 'Log in to evot cloud', handler: 'builtin' },

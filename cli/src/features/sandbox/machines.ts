@@ -14,9 +14,15 @@ function displayName(value: unknown) {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value) ? value : undefined
 }
 
+/** Box reports memory in MiB; show it in GiB, as cloud instance types do. */
+export function memoryLabel(mib: number | undefined) {
+  if (mib === undefined) return '—'
+  const gib = mib / 1024
+  return `${Number.isInteger(gib) ? gib : gib.toFixed(1)} GiB`
+}
+
 export function resources(m: Pick<SandboxMachine, 'cpu' | 'memory' | 'disk'>) {
-  const ram = m.memory === undefined ? '—' : m.memory % 1024 === 0 ? `${m.memory / 1024} GiB` : `${m.memory} MiB`
-  return `${m.cpu ?? '—'} vCPU · ${ram} RAM · ${m.disk === undefined ? '—' : `${m.disk} GiB`} disk`
+  return `${m.cpu ?? '—'} vCPU · ${memoryLabel(m.memory)} RAM · ${m.disk === undefined ? '—' : `${m.disk} GiB`} disk`
 }
 
 export function machineSummary(m: SandboxMachine) {

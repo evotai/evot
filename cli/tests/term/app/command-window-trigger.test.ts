@@ -34,6 +34,8 @@ describe('command window trigger', () => {
     expect(resolveCommandWindowTrigger('/skill')).toBe('skill')
     expect(resolveCommandWindowTrigger('/help')).toBe('help')
     expect(resolveCommandWindowTrigger('/task')).toBe('task')
+    expect(resolveCommandWindowTrigger('/sandbox')).toBe('sandbox')
+    expect(resolveCommandWindowTrigger('/sandbox gpu box')).toBeNull()
     expect(resolveCommandWindowTrigger('/sessions')).toBe('resume')
     expect(resolveCommandWindowTrigger('/sess')).toBe('resume')
   })

@@ -51,6 +51,7 @@ function toolDisplayName(name: string): string {
     case 'task_output': case 'taskoutput': return 'background shell'
     case 'task_stop': case 'taskstop': return 'stop background shell'
     case 'session_search': return 'search sessions'
+    case 'sandbox_propose': return 'create sandbox'
     default: return name
   }
 }
@@ -137,6 +138,7 @@ function toolPrimaryArg(
   }
 
   if (n === 'session_search') return sessionSearchScope(args)
+  if (n === 'sandbox_propose') return typeof args?.name === 'string' ? args.name : ''
 
   const { display: pathDisplay } = toolPathArg(args)
   if (n === 'edit' || n === 'file_edit') {

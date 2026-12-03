@@ -277,17 +277,8 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         deps.taskSession.create(text.trim(), args)
       }
     } else if (name === '/sandbox') {
-      if (!args || args === 'list') {
-        await deps.sandboxList.open()
-      } else if (/^(?:list|pause|delete|--help|help)(?:\s|$)/.test(args)) {
-        const { sandboxCommand } = await import('../../features/sandbox/command.js')
-        await sandboxCommand(args.split(/\s+/), message => deps.scrollback.commitSystem('sys-sandbox', message), async target => {
-          const answers = await deps.asks.presentAskQuestions([{ header: 'Delete', question: `Delete ${target} and its files? Type ${target} to confirm.`, options: [] }], 'idle')
-          return answers?.[0]?.answer === target
-        })
-      } else {
-        deps.startSandboxGuide(text.trim())
-      }
+      if (args) deps.startSandboxGuide(text.trim())
+      else void deps.sandboxList.open()
     } else if (name === '/loop') {
       deps.loopSession.handleCommand(text.trim(), args)
     } else if (name === '/compact') {

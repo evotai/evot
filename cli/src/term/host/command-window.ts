@@ -1,4 +1,5 @@
 import { getSkillEntries } from '../../commands/skill/index.js'
+import type { SandboxList } from '../../features/sandbox/list.js'
 import type { TaskSession } from '../../features/task/session.js'
 import type { Agent, SessionMeta } from '../../native/index.js'
 import { type CloudSessionSync, mergeRemoteSessions } from '../../session/cloud-sessions.js'
@@ -29,6 +30,7 @@ export interface CommandWindowDeps {
   readonly resumeCache: ResumeSessionCache
   readonly resumeItems: ResumeItemCache
   readonly sessionCloudLabel: (session: SessionMeta) => string
+  readonly sandboxList: SandboxList
   readonly taskSession: TaskSession
 }
 
@@ -47,7 +49,7 @@ export interface CommandWindowController {
   scheduleFocusedResumeEnrichment(generation: number, includeText?: boolean): void
 }
 
-/** Live command-window previews (model, resume, skill, task, share) driven by the composer text. */
+/** Live command-window previews (model, resume, skill, task, sandbox, share) driven by the composer text. */
 export function createCommandWindowController(st: ReplState, deps: CommandWindowDeps): CommandWindowController {
   function nextCommandWindowGeneration(): number {
     st.commandWindowPreviewGeneration++
@@ -202,6 +204,8 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     cancelResumeCommandLoad()
     st.unmountTaskPreview?.()
     st.unmountTaskPreview = null
+    st.unmountSandboxPreview?.()
+    st.unmountSandboxPreview = null
   }
 
   /** Mount the Task list under the composer. The session repaints through
@@ -217,6 +221,18 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       }
     })
     st.unmountTaskPreview = mounted.unmount
+    return mounted.state
+  }
+
+  /** Mount the sandbox list under the composer, as for /task. */
+  function sandboxPreviewState(): SelectorState {
+    const mounted = deps.sandboxList.preview(() => {
+      if (st.commandWindowPreview?.kind === 'selector' && st.commandWindowPreview.trigger === 'sandbox') {
+        st.commandWindowPreview = { ...st.commandWindowPreview, state: deps.sandboxList.previewState() }
+        deps.renderer.requestRender()
+      }
+    })
+    st.unmountSandboxPreview = mounted.unmount
     return mounted.state
   }
 
@@ -501,13 +517,13 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       loadShareCommandWindow(generation)
       return
     }
-    if (trigger === 'task') {
+    if (trigger === 'task' || trigger === 'sandbox') {
       st.commandWindowPreview = {
         kind: 'selector',
         trigger,
         sourceText,
         generation,
-        state: taskPreviewState(),
+        state: trigger === 'task' ? taskPreviewState() : sandboxPreviewState(),
       }
       deps.renderer.requestRender()
       return
@@ -598,7 +614,7 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     // Once the task picker owns the keyboard, `/task` is no longer a draft.
     // Leaving it in the editor made a background task edit look like it was
     // responding while the same command was still waiting to be submitted.
-    if (preview.kind === 'help' || preview.trigger === 'task') deps.clearAll()
+    if (preview.kind === 'help' || preview.trigger === 'task' || preview.trigger === 'sandbox') deps.clearAll()
     deps.renderer.requestRender()
     if (preview.trigger === 'resume') {
       scheduleFocusedResumeEnrichment(preview.generation)
@@ -615,6 +631,11 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       st.unmountTaskPreview?.()
       st.unmountTaskPreview = null
       if (st.overlay.kind === 'selector') deps.taskSession.open(st.overlay.state.items[st.overlay.state.focusIndex]?.id)
+    }
+    if (preview.trigger === 'sandbox') {
+      st.unmountSandboxPreview?.()
+      st.unmountSandboxPreview = null
+      if (st.overlay.kind === 'selector') void deps.sandboxList.open(st.overlay.state.items[st.overlay.state.focusIndex]?.id)
     }
     return true
   }

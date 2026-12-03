@@ -180,7 +180,7 @@ export async function printHelp() {
   console.log('Commands:')
   console.log('  (default)              Interactive REPL')
   console.log('  serve                  Start HTTP server')
-  console.log('  sandbox                list | pause NAME | delete NAME (use /sandbox in chat for guided creation)')
+  console.log('  sandbox                list | ssh NAME -- CMD | pause NAME | delete NAME (use /sandbox in chat for guided creation)')
   console.log('  acp                    Serve the Agent Client Protocol (ACP) on stdio')
   console.log('  update                 Update evot to latest version')
   console.log('  restart [session-id]   Restart an open evot window on the installed build once its')

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +7,10 @@ import type { BoxRequest } from './client.js'
 
 const execute = promisify(execFile)
 
-export async function sandboxSsh(api: BoxRequest, id: string, command: string, gateway = 'ssh.box.evot.ai') {
+/** Run `command` on the machine over a one-off, machine-scoped SSH grant.
+ *  Output streams straight to this process, so a Bash tool call shows it live
+ *  and gets the remote exit status as its own. */
+export async function sandboxSsh(api: BoxRequest, id: string, command: string, gateway = 'ssh.box.evot.ai'): Promise<number> {
   const dir = await mkdtemp(join(tmpdir(), 'evot-sandbox-'))
   const key = join(dir, 'identity'), hosts = join(dir, 'known_hosts')
   try {
@@ -21,17 +24,14 @@ export async function sandboxSsh(api: BoxRequest, id: string, command: string, g
       throw Error('Invalid SSH endpoint from Box.')
     }
     await writeFile(hosts, `${port === 22 ? host : `[${host}]:${port}`} ${hostKey}\n`, { mode: 0o600 })
-    const args = ['-F', '/dev/null', '-nT', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
+    const args = ['-F', '/dev/null', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
       '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `UserKnownHostsFile=${hosts}`,
       '-o', 'ConnectTimeout=60', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3', '-i', key, '-p', String(port), `${user}@${host}`, command]
-    try {
-      const { stdout, stderr } = await execute('/usr/bin/ssh', args, { timeout: 65 * 60_000, maxBuffer: 1024 * 1024 })
-      return { output: stdout + stderr, code: 0 }
-    } catch (err) {
-      const e = err as { code?: number | string; stdout?: string; stderr?: string }
-      if (typeof e.code === 'number' && e.code > 0 && e.code < 255) return { output: (e.stdout ?? '') + (e.stderr ?? ''), code: e.code }
-      throw Error('SSH interrupted or refused. Remote result unknown; command was not retried.')
-    }
+    return await new Promise<number>((resolve, reject) => {
+      const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
+      child.on('error', reject)
+      child.on('exit', (code, signal) => resolve(code ?? (signal ? 128 + 15 : 1)))
+    })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

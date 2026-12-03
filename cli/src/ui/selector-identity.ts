@@ -35,4 +35,5 @@ export function isCommandSelector(state: SelectorState): boolean {
     || state.owner === SELECTOR_OWNER.resume
     || state.owner === SELECTOR_OWNER.skill
     || state.owner === SELECTOR_OWNER.task
+    || state.owner === SELECTOR_OWNER.sandbox
 }

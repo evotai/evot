@@ -1,53 +1,71 @@
-import stripAnsi from 'strip-ansi'
 import { ASK_USER_SPEC, errorResponse, textResponse, type AskUserParams, type AskUserAnswer, type HostToolExtension } from '../host-tools.js'
 import { personalBox } from './client.js'
-import { findMachine, machine, resources, validName } from './machines.js'
+import { machine, machineSummary, resources } from './machines.js'
+import { chooseName } from './name.js'
+import { autoPauseLabel, chooseSettings } from './settings.js'
 import { chooseSpec } from './specs.js'
-import { sandboxSsh } from './ssh.js'
+import { SANDBOX_SSH_HINT } from './usage.js'
 
 const proposal = {
-  name: 'sandbox_propose', label: 'Review sandbox request',
-  description: 'For an explicit personal sandbox request: propose a new persistent machine, optionally with a first SSH check, or a command on an existing named machine. The host shows the exact proposal and waits for user confirmation. Never replay a failed or declined operation.',
+  name: 'sandbox_propose', label: 'Create sandbox',
+  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk), auto-pause and final confirmation; do not ask these first. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
   parameters_schema: { type: 'object', additionalProperties: false, properties: {
-    target: { type: 'string', enum: ['new', 'existing'] }, name: { type: 'string' },
-    command: { type: 'string', description: 'Optional remote shell command; required for an existing machine.' },
-  }, required: ['target', 'name'] },
+    name: { type: 'string', description: 'Optional suggested name for the new machine.' },
+  } },
 }
 
-/** A turn-scoped proposal, like a task change. Only the host can confirm it. */
-export function sandboxGuide(ask: (params: AskUserParams) => Promise<AskUserAnswer[] | null>, connect = personalBox, ssh = sandboxSsh, active = () => true): HostToolExtension {
+/** Sandboxes always get outbound internet: installs, clones and downloads are
+ *  what they are for, and a blocked machine fails most first commands. */
+const NETWORK = 'open'
+
+const CANCELLED = 'Cancelled. Nothing created.'
+
+/** What the host shows while a confirmed creation runs. `step` names the wait
+ *  on the spinner; `note` is a milestone the user keeps in scrollback. */
+export interface SandboxProgress {
+  step(step: 'sandbox_create'): void
+  note(text: string): void
+}
+const silent: SandboxProgress = { step() {}, note() {} }
+
+/** Guided creation, the only sandbox step that needs the user: a machine takes
+ *  a slot and stays. Everything after it runs through Bash and the CLI. One
+ *  creation attempt per turn, so a decline or an ambiguous failure is final. */
+export function sandboxGuide(ask: (params: AskUserParams) => Promise<AskUserAnswer[] | null>, connect = personalBox, active = () => true, progress = silent): HostToolExtension {
   let submitted = false
   return {
     specs: [ASK_USER_SPEC, proposal], handles: name => name === proposal.name,
     async dispatch(call) {
-      const { name, target, command } = call.arguments
-      if (submitted) return errorResponse(call, 'A proposal was already submitted this turn. Do not retry.')
-      if (!validName(name) || (target !== 'new' && target !== 'existing') ||
-        (command !== undefined && (typeof command !== 'string' || !command.trim() || Buffer.byteLength(command) > 8192 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(command))) ||
-        (target === 'existing' && !command)) return errorResponse(call, 'Invalid sandbox name, target or single-line command.')
+      if (submitted) return errorResponse(call, 'A sandbox creation was already attempted this turn. Do not retry.')
       submitted = true
+      const hint = call.arguments.name
       let created = false
+      let name = typeof hint === 'string' ? hint : ''
       try {
         const api = await connect()
-        const existing = target === 'existing' ? await findMachine(api, name) : null
-        const spec = existing ? null : await chooseSpec(api, ask, active)
-        if (!existing && !spec) return textResponse(call, 'Cancelled. Nothing created or executed.')
-        const review = spec ? `Create ${name} · ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}? It uses one slot and will be retained.` : `Use existing sandbox ${name}.`
+        const chosen = await chooseName(api, hint, ask, active)
+        if (!chosen) return textResponse(call, CANCELLED)
+        name = chosen
+        const spec = await chooseSpec(api, ask, active)
+        const settings = spec ? await chooseSettings(ask, active) : null
+        if (!spec || !settings) return textResponse(call, CANCELLED)
+        const review = [`Create this sandbox?`, `Name: ${name}`, `Image: ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}`,
+          `Auto-pause: ${autoPauseLabel(settings.idleSeconds)}`, 'Network: open (outbound internet)',
+          'It uses one slot and stays until you delete it.'].join('\n')
         if (!active()) return errorResponse(call, 'Sandbox request is no longer active.')
-        const answer = await ask({ questions: [{ header: 'Sandbox', question: review + (command ? `\nRun over SSH: ${command}` : ''), options: [
-          { label: 'Cancel', description: 'Make no changes.' }, { label: 'Confirm', description: 'Proceed with this proposal.' },
+        // Confirm comes first so it is the default; the user reached this step deliberately.
+        const answer = await ask({ questions: [{ header: 'Sandbox', question: review, options: [
+          { label: 'Confirm', description: 'Create the sandbox.' }, { label: 'Cancel', description: 'Make no changes.' },
         ] }] })
-        if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, 'Cancelled. Nothing created or executed.')
-        const box = spec ? machine(await api('/api/machines', { name, template: spec.image.name, disk: spec.disk })) : existing
-        if (!box) throw Error('No sandbox selected.')
+        if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, CANCELLED)
+        progress.step('sandbox_create')
+        const started = Date.now()
+        const box = machine(await api('/api/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: settings.idleSeconds, network: NETWORK }))
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
-        created = !existing
-        if (typeof command !== 'string') return textResponse(call, `Created ${name} · ${box.state}.`)
-        if (!active()) throw Error('Request interrupted before SSH execution.')
-        const { output, code } = await ssh(api, box.id, command)
-        const safe = stripAnsi(output).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '')
-        const result = `${created ? 'Created and retained' : 'Sandbox'} ${name} · SSH exit ${code}\n${safe.slice(-16_384)}`
-        return code === 0 ? textResponse(call, result) : errorResponse(call, result)
+        created = true
+        const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`
+        progress.note(summary)
+        return textResponse(call, `${summary}\n${SANDBOX_SSH_HINT.replaceAll('NAME', name)}`)
       } catch (error) {
         return errorResponse(call, `${created ? `Created ${name}; the machine is retained. ` : ''}${error instanceof Error ? error.message : 'Sandbox request failed.'} Check the list before retrying; do not replay the operation.`)
       }

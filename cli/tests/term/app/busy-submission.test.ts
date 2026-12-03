@@ -22,12 +22,12 @@ test('compaction, queue editing and log routing retain priority', () => {
 })
 
 test('bare read-only commands run mid-stream; arguments and mutators stay blocked', () => {
-  for (const command of ['/version', '/v', '/help']) {
+  for (const command of ['/version', '/v', '/help', '/sandbox']) {
     expect(busySubmissionAction({ ...base, expandedText: command })).toBe('run_local_command')
     expect(busySubmissionAction({ ...base, expandedText: command, compacting: true })).toBe('blocked_compaction_command')
     expect(busySubmissionAction({ ...base, expandedText: command, hasRun: false })).toBe('none')
   }
-  for (const command of ['/help compact', '/version now', '/env', '/skill']) {
+  for (const command of ['/help compact', '/version now', '/env', '/skill', '/sandbox make one']) {
     expect(busySubmissionAction({ ...base, expandedText: command })).toBe('blocked_run_command')
   }
 })

@@ -27,6 +27,9 @@ const SLOW_THRESHOLD_BY_TOOL_MS: Record<string, number> = {
   log_shot_chrome: 30_000,
   log_shot_capture: 30_000,
   log_shot_open: 30_000,
+  // Box creation is one synchronous request bounded by its 5-minute RPC limit.
+  sandbox_propose: 30_000,
+  sandbox_create: 300_000,
   ask_user: Number.POSITIVE_INFINITY,
   askuser: Number.POSITIVE_INFINITY,
 }
@@ -106,6 +109,8 @@ export function toolActionLabel(toolName: string): string {
     case 'log_shot_chrome': return 'Starting Chrome'
     case 'log_shot_capture': return 'Capturing PNG'
     case 'log_shot_open': return 'Opening shot'
+    case 'sandbox_propose': return 'Preparing sandbox'
+    case 'sandbox_create': return 'Creating sandbox'
     case 'ask_user': case 'askuser': return 'Waiting for you'
     default: return 'Working'
   }
