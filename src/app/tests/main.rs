@@ -7,6 +7,8 @@ mod acp_config_reload_test;
 mod acp_image_cancel_test;
 #[path = "surface/acp_image_test.rs"]
 mod acp_image_test;
+#[path = "surface/acp_mcp_test.rs"]
+mod acp_mcp_test;
 #[path = "surface/acp_models_test.rs"]
 mod acp_models_test;
 #[path = "surface/acp_session_lifecycle_test.rs"]

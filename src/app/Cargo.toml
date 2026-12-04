@@ -22,6 +22,10 @@ prost = "0.13"
 rand = "=0.8.5"
 regex = "1"
 reqwest.workspace = true
+# rmcp's HTTP transport uses reqwest 0.13; keep the existing cloud clients on 0.12.
+mcp-http = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rmcp = { version = "1.8", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 similar = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true

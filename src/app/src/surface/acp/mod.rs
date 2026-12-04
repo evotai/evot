@@ -8,6 +8,7 @@
 mod config_reload;
 mod connection;
 mod history;
+mod mcp;
 mod models;
 mod options;
 mod permission;

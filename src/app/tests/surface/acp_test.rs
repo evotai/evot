@@ -173,7 +173,7 @@ impl Client {
 
     /// Like [`Self::request`], answering each agent → client request with
     /// `answer(request)`. Answered requests are included in the returned frames.
-    async fn request_answering(
+    pub(super) async fn request_answering(
         &mut self,
         method: &str,
         params: Value,

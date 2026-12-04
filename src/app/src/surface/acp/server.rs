@@ -25,6 +25,7 @@ use super::connection::write_frames;
 use super::connection::Connection;
 use super::connection::Inbound;
 use super::history::history_updates;
+use super::mcp;
 use super::models::model_options;
 use super::permission::AcpApprover;
 use super::projection::TurnProjection;
@@ -82,6 +83,7 @@ where
     let files = ConfigFiles::for_config(&config)?.map(tokio::sync::Mutex::new);
     let server = Arc::new(Server {
         agent,
+        mcp_enabled: options.mode == crate::agent::ToolMode::Interactive && !config.sandbox.enabled,
         config: RwLock::new(config),
         files,
         options,
@@ -127,6 +129,7 @@ where
 
 /// Connection-scoped state of one ACP session.
 struct SessionState {
+    mcp_tools: mcp::Tools,
     /// Per-session model choice; switching it never moves other sessions.
     selection: Arc<ModelSelection>,
     /// Tools the client chose to always allow in this session.
@@ -142,6 +145,7 @@ struct ActivePrompt {
 
 /// Reserved synchronously in wire order, before spawning or waiting on reload.
 struct AdmittedPrompt {
+    mcp_tools: mcp::Tools,
     input: Vec<evot_engine::Content>,
     selection: Arc<ModelSelection>,
     always_allowed: Arc<Mutex<HashSet<String>>>,
@@ -149,6 +153,7 @@ struct AdmittedPrompt {
 }
 
 struct Server {
+    mcp_enabled: bool,
     agent: Arc<Agent>,
     /// Model catalog and providers. A long-lived ACP process reloads this
     /// when the files it was loaded from change; see [`Server::refresh_config`].
@@ -216,6 +221,7 @@ impl Server {
             .agent_capabilities(
                 acp::AgentCapabilities::new()
                     .load_session(true)
+                    .mcp_capabilities(acp::McpCapabilities::new().http(self.mcp_enabled))
                     .prompt_capabilities(
                         acp::PromptCapabilities::new()
                             .image(true)
@@ -240,12 +246,7 @@ impl Server {
         request: acp::NewSessionRequest,
     ) -> RpcResult<acp::NewSessionResponse> {
         let cwd = absolute_dir(&request.cwd)?;
-        if !request.mcp_servers.is_empty() {
-            tracing::warn!(
-                count = request.mcp_servers.len(),
-                "acp: MCP servers are not supported; ignoring"
-            );
-        }
+        let tools = mcp::connect(request.mcp_servers, &cwd, self.mcp_enabled).await?;
         self.refresh_config().await;
         let meta = self
             .agent
@@ -255,7 +256,7 @@ impl Server {
         let config = self.config.read();
         let selection = Arc::new(ModelSelection::new(self.agent.llm()));
         let options = Self::config_options(&config, &selection);
-        self.register(&meta.session_id, selection);
+        self.register(&meta.session_id, selection, tools);
         Ok(acp::NewSessionResponse::new(meta.session_id).config_options(options))
     }
 
@@ -263,7 +264,9 @@ impl Server {
         &self,
         request: acp::ResumeSessionRequest,
     ) -> RpcResult<acp::ResumeSessionResponse> {
-        let options = self.reopen(&request.session_id.0, false).await?;
+        let options = self
+            .reopen(&request.session_id.0, false, request.mcp_servers)
+            .await?;
         Ok(acp::ResumeSessionResponse::new().config_options(options))
     }
 
@@ -274,7 +277,9 @@ impl Server {
         &self,
         request: acp::LoadSessionRequest,
     ) -> RpcResult<acp::LoadSessionResponse> {
-        let options = self.reopen(&request.session_id.0, true).await?;
+        let options = self
+            .reopen(&request.session_id.0, true, request.mcp_servers)
+            .await?;
         Ok(acp::LoadSessionResponse::new().config_options(options))
     }
 
@@ -283,6 +288,7 @@ impl Server {
         &self,
         session_id: &str,
         replay: bool,
+        servers: Vec<acp::McpServer>,
     ) -> RpcResult<Vec<acp::SessionConfigOption>> {
         // Dispatch admits prompts in wire order. No new prompt can start on this
         // connection between this check and registration.
@@ -300,6 +306,7 @@ impl Server {
             .await
             .map_err(internal)?
             .ok_or_else(|| acp::Error::resource_not_found(None))?;
+        let tools = mcp::connect(servers, &meta.cwd, self.mcp_enabled).await?;
         if replay {
             let transcript = sessions
                 .resume_transcript(session_id)
@@ -327,7 +334,7 @@ impl Server {
             }
         }
         let options = Self::config_options(&config, &selection);
-        self.register(session_id, selection);
+        self.register(session_id, selection, tools);
         Ok(options)
     }
 
@@ -419,7 +426,7 @@ impl Server {
         let session_id = request.session_id.0.to_string();
         let input = prompt_input(&request.prompt)?;
         let active = Arc::new(ActivePrompt::default());
-        let (selection, always_allowed) = {
+        let (selection, always_allowed, mcp_tools) = {
             let mut sessions = self.sessions.lock();
             let state = sessions
                 .get_mut(&session_id)
@@ -428,9 +435,14 @@ impl Server {
                 return Err(prompt_running());
             }
             state.prompt = Some(active.clone());
-            (state.selection.clone(), state.always_allowed.clone())
+            (
+                state.selection.clone(),
+                state.always_allowed.clone(),
+                state.mcp_tools.clone(),
+            )
         };
         Ok(AdmittedPrompt {
+            mcp_tools,
             input,
             selection,
             always_allowed,
@@ -444,6 +456,7 @@ impl Server {
 
     async fn prompt(self: &Arc<Self>, prompt: AdmittedPrompt) -> RpcResult<acp::PromptResponse> {
         let AdmittedPrompt {
+            mcp_tools,
             input,
             selection,
             always_allowed,
@@ -477,6 +490,7 @@ impl Server {
             .mode(self.options.mode)
             .llm(llm)
             .source("acp");
+        query.extra_tools = mcp_tools;
         if self.options.asks_permission() {
             query = query.approver(Arc::new(AcpApprover {
                 connection: self.connection.clone(),
@@ -514,11 +528,12 @@ impl Server {
             .map_err(|message| acp::Error::internal_error().data(Value::from(message)))
     }
 
-    fn register(&self, session_id: &str, selection: Arc<ModelSelection>) {
+    fn register(&self, session_id: &str, selection: Arc<ModelSelection>, mcp_tools: mcp::Tools) {
         self.sessions
             .lock()
             .insert(session_id.to_string(), SessionState {
                 selection,
+                mcp_tools,
                 always_allowed: Arc::default(),
                 prompt: None,
             });
