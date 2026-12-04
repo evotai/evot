@@ -44,7 +44,7 @@ export interface CloudController {
   noteOfficialSkillSync(result?: OfficialSyncResult): void
   readonly pinDefaultModel: (spec: string) => Promise<void>
   queryBlockedByCloudLogin(): boolean
-  reloadAfterAuthChange(): boolean
+  reloadAfterAuthChange(settled?: (hasModel: boolean) => void): boolean
   reloadCloudContent(fresh?: AdContent[]): void
   readonly syncCloudNow: (force?: boolean) => Promise<void>
 }
@@ -130,7 +130,7 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
    * The backend keeps a still-served selection, so this only announces a model
    * the reload actually moved, or a live model that is no longer served.
    */
-  function reloadAfterAuthChange(): boolean {
+  function reloadAfterAuthChange(settled?: (hasModel: boolean) => void): boolean {
     deps.taskIdentity.refresh()
     deps.suggestions.credentialsChanged()
     const previousModel = deps.agent.model
@@ -139,8 +139,12 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     reloadCloudContent()
     if (outcome === 'unconfigured') {
       st.announcedUnavailableModel = null
+      settled?.(false)
       return false
     }
+    // The session outcome goes first, so it can replace the signed-out or
+    // restoring line in place instead of landing below a model change.
+    settled?.(true)
 
     st.appState = { ...st.appState, model: deps.agent.model }
     // Only a different model is worth a line. `kept` and `followed` both
@@ -171,7 +175,8 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     deps.scrollback.commitStatusLine({
       id: 'sys-model',
       kind: 'system',
-      text: `  Model → ${label}${chalk.dim(` · ${previousModel} is no longer available`)}`,
+      // Signed out, there was no model to replace; just name the landing.
+      text: `  Model → ${label}${previousModel ? chalk.dim(` · ${previousModel} is no longer available`) : ''}`,
       shareEvents: modelShareEvents(provider, deps.agent.model, st.configInfo?.thinkingLevel),
     })
     return true
@@ -188,10 +193,11 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
         const { planAfterRevocation } = await import('../../commands/login-flow.js')
         const plan = planAfterRevocation(await authRefreshSession())
         if (plan.kind === 'recovered') {
-          const hasModel = reloadAfterAuthChange()
+          reloadAfterAuthChange(hasModel => commitCloudSession(hasModel
+            ? '  ✓ Cloud session restored · send your message again'
+            : `  ${noModelsNotice(st.serverState?.address)}`, hasModel ? 'ok' : 'warn'))
           st.cloudLoginRequired = false
           st.authWatcher?.sync()
-          commitCloudSession(hasModel ? '  ✓ Cloud session restored · send your message again' : `  ${noModelsNotice(st.serverState?.address)}`, hasModel ? 'ok' : 'warn')
         } else if (plan.kind === 'unavailable') {
           // An outage says nothing about the credential; keep it.
           st.cloudLoginRequired = false
@@ -253,7 +259,11 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     // A recovery in flight owns the auth state and syncs the stamp itself.
     if (st.revocationCleanup) return
     try {
-      const reloaded = reloadAfterAuthChange()
+      const wasSignedOut = st.cloudLoginRequired
+      const reloaded = reloadAfterAuthChange(hasModel => {
+        // Another window signed in or rotated the login: clear this window's warning.
+        if (wasSignedOut && hasModel) commitCloudSession('  ✓ Cloud session restored', 'ok')
+      })
       st.cloudLoginRequired = !reloaded && !deps.taskIdentity.signedIn && !st.configInfo?.hasApiKey
       if (st.cloudLoginRequired) {
         commitCloudSession('  ⚠ Cloud session signed out · run /login to reconnect', 'warn')

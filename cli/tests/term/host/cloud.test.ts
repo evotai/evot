@@ -169,3 +169,37 @@ test('no-op and failed maintenance reconcile external changes without announcing
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('a login adopted from another window replaces this window\'s signed-out warning', async () => {
+  const { replaceOrPushStatusLine } = await import('../../../src/term/app/status-line.js')
+  const home = mkdtempSync(join(tmpdir(), 'evot-cloud-adopt-')), previousHome = process.env.HOME
+  process.env.HOME = home
+  try {
+    const lines: { id: string; text: string }[] = []
+    const st = { cloudLoginRequired: false, appState: { model: '' }, configInfo: { availableModels: [], provider: 'evot-pro' },
+      adSlot: { notices: [], ads: [] }, announcedUnavailableModel: null } as unknown as ReplState
+    let signedIn = false
+    const agent = { model: 'claude-opus-5.5', reloadSelectionOutcome: () => signedIn ? 'switched' : 'unconfigured', configInfo: () => st.configInfo }
+    const ctl = createCloudController(st, {
+      agent, taskIdentity: { refresh() {}, get signedIn() { return signedIn } },
+      suggestions: { credentialsChanged() {} }, refreshConfigInfo() {}, renderer: { requestRender() {} },
+      scrollback: { commitStatusLine: (line: { id: string; text: string }) => { replaceOrPushStatusLine(lines as never, line as never) } },
+    } as unknown as CloudDeps)
+    ctl.adoptExternalAuthChange()
+    expect(st.cloudLoginRequired).toBe(true)
+    expect(lines.map(line => line.id)).toEqual(['sys-cloud-session'])
+    // Signed out, the agent had no model; the landing must not name an empty one.
+    agent.model = ''; signedIn = true
+    agent.reloadSelectionOutcome = () => { agent.model = 'claude-opus-5.5'; return 'switched' }
+    ctl.adoptExternalAuthChange()
+    expect(st.cloudLoginRequired).toBe(false)
+    const plain = lines.map(line => [line.id, line.text.replace(/\x1b\[[0-9;]*m/g, '')])
+    expect(plain).toEqual([
+      ['sys-cloud-session', '  ✓ Cloud session restored'],
+      ['sys-model', '  Model → claude-opus-5.5@evot-pro'],
+    ])
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
+})
