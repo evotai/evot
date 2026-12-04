@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const ACCOUNT = 'https://auto.evot.ai'
-const BOX = 'https://box.evot.ai'
+export const BOX = 'https://box.evot.ai'
 
 async function json(url: string, bearer: string, body?: object, timeoutMs = 120_000) {
   const res = await fetch(url, {

@@ -1,5 +1,5 @@
 import { personalBox } from './client.js'
-import { findMachine, listMachines, machineSettings, machineSummary, mutateMachine, validName } from './machines.js'
+import { findMachine, listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, validName } from './machines.js'
 import { sandboxSsh } from './ssh.js'
 import { SANDBOX_USAGE } from './usage.js'
 
@@ -30,7 +30,7 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
     const api = await connect()
     if (list) {
       const machines = await listMachines(api)
-      show(machines.length ? machines.map(m => `${m.name} · ${machineSummary(m)}\n  ${machineSettings(m)}`).join('\n') : 'No personal sandboxes. Describe what you need in the evot chat.')
+      show(machines.length ? machines.map(m => `${m.name} · ${machineSummary(m)}\n  ${machineSettings(m)}\n  ${machineUrl(m)}`).join('\n') : 'No personal sandboxes. Describe what you need in the evot chat.')
     } else {
       const target = await findMachine(api, name!)
       if (action === 'delete' && !await confirmDelete(target.name)) { show('Deletion cancelled.'); return 1 }

@@ -1,4 +1,4 @@
-import type { BoxRequest } from './client.js'
+import { BOX, type BoxRequest } from './client.js'
 
 export const validName = (name: unknown): name is string => typeof name === 'string' && /^[a-z0-9][a-z0-9._-]{0,47}$/i.test(name)
 export interface SandboxMachine {
@@ -27,6 +27,11 @@ export function resources(m: Pick<SandboxMachine, 'cpu' | 'memory' | 'disk'>) {
 
 export function machineSummary(m: SandboxMachine) {
   return [m.state, m.source, resources(m)].filter(Boolean).join(' · ')
+}
+
+/** The machine's page in the Box console. The id is validated as 16 hex digits. */
+export function machineUrl(m: Pick<SandboxMachine, 'id'>) {
+  return `${BOX}/machines?open=${m.id}`
 }
 
 export function machineSettings(m: SandboxMachine) {

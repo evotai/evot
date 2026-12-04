@@ -90,6 +90,7 @@ test('list shows allocated resources and policy, not template defaults', async (
   const show = mock((_text: string) => {})
   expect(await sandboxCommand(['list'], show, async () => false, async () => api)).toBe(0)
   expect(show.mock.calls[0]?.[0]).toContain('2 vCPU · 1.5 GiB RAM · 100 GiB disk')
+  expect(show.mock.calls[0]?.[0]).toContain('\n  https://box.evot.ai/machines?open=0123456789abcdef')
   expect(show.mock.calls[0]?.[0]).toContain('Network: blocked · Auto-pause: off')
 })
 
@@ -165,6 +166,9 @@ test('typing /sandbox previews the list under the composer; an arrow hands it th
   const shown = list.previewState()
   expect(shown.listFocused).toBe(false)
   expect(shown.items.map(i => i.label)).toEqual(['smoke'])
+  // The pane names the console page; OSC 8 (where supported) wraps the same visible address.
+  const address = shown.items[0]!.preview!.at(-1)!.replace(/\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+  expect(address).toBe('https://box.evot.ai/machines?open=0123456789abcdef')
   await list.open(box.id)
   expect(api.mock.calls).toEqual([['/api/machines']])
   expect(state!.items[state!.focusIndex]?.id).toBe(box.id)
