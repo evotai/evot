@@ -461,7 +461,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
             const current = currentScope()
             return st.remoteChild && (!validTerminal(id) || current !== scope) ? null : current
           },
-          ...(st.remoteChild ? { parkIfIdle: () => tryPark('capacity') } : { pairing: announcePairing }),
+          ...(st.remoteChild ? { parkIfIdle: () => tryPark('capacity') } : { pairing: announcePairing, closeDesktop }),
         },
         deps.windowControl,
       )
@@ -481,21 +481,34 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     st.remoteParkTimer = setInterval(() => tryPark('timeout'), PARKED_CHECK_MS)
     st.remoteParkTimer.unref?.()
   }
-  /** The idle timer and a full gateway both ask here; the window decides from its own state. */
-  function tryPark(reason: ParkReason): boolean {
-    if (!st.remoteChild || !st.remoteParkTimer || st.destroyed || st.restarting || st.restartPending) return false
-    const now = Date.now()
-    const idle = windowStatus().phase === 'idle' && !st.foregroundCommand && !st.logMode && !st.pendingAsk && !st.pendingTaskModel
+  function locallyIdle() {
+    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.logMode && !st.pendingAsk && !st.pendingTaskModel
       && !st.pendingQueue.entries.length && !st.pendingQueue.blocked && !st.queueDispatchId && !st.pendingEnqueue && !st.queueEditState
       && !deps.pendingImages.awaiting && !deps.pendingImages.size && !st.pendingModelHandoff
-    if (!idle) { st.remoteWatchedAt = now; return false }
-    if (!canParkWindow({ lastWatched: st.remoteWatchedAt, idle, draft: !isEditorEmpty(st.editor), attached: false }, now, reason)) return false
+  }
+  function backgroundClear() {
     // Do not trust only the badge's cached shell count when deciding to exit.
     if (st.sessionId) {
       try {
         if (deps.agent.backgroundProcesses(st.sessionId).some(task => task.status === 'running') || deps.agent.pendingProcessWakeNotifications(st.sessionId)) return false
       } catch { return false }
     }
+    return true
+  }
+  function closeDesktop() {
+    if (st.remoteChild || st.remoteListener || st.remoteOpening || st.serviceHost?.controller.owner || st.serverState?.owned)
+      throw new RemoteConflict('A Remote or Console host cannot be closed from here.')
+    if (!isEditorEmpty(st.editor) || deps.pendingImages.size) throw new RemoteConflict('This window has an unsent draft.')
+    if (st.destroyed || st.restarting || st.restartPending || st.terminalSuspended || st.manualCompactionPhase || !locallyIdle() || !backgroundClear())
+      throw new RemoteConflict('This window has work or input pending. Finish it on the computer first.')
+    deps.exitAfterCleanup(0)
+  }
+  /** The idle timer and a full gateway both ask here; the window decides from its own state. */
+  function tryPark(reason: ParkReason): boolean {
+    if (!st.remoteChild || !st.remoteParkTimer || st.destroyed || st.restarting || st.restartPending) return false
+    const now = Date.now(), idle = locallyIdle()
+    if (!idle) { st.remoteWatchedAt = now; return false }
+    if (!canParkWindow({ lastWatched: st.remoteWatchedAt, idle, draft: !isEditorEmpty(st.editor), attached: false }, now, reason) || !backgroundClear()) return false
     if (tmuxAttached()) { st.remoteWatchedAt = now; return false }
     deps.exitAfterCleanup(0)
     return true

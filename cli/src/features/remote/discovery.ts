@@ -43,7 +43,7 @@ export const validTerminal = (value: unknown): value is string =>
  * Only a running profile gateway requests inherited access; device credentials
  * stay at its ingress. Older gateways can only follow explicitly shared windows. */
 export function registerTerminal(home: string, host: RemoteHost, badge: () => SessionBadge, id: string = randomUUID(),
-  membership?: { session(): string; currentScope(): string | null; pairing?(code: string, device: string): void; parkIfIdle?(): boolean }, control?: WindowControl) {
+  membership?: { session(): string; currentScope(): string | null; pairing?(code: string, device: string): void; parkIfIdle?(): boolean; closeDesktop?(): void }, control?: WindowControl) {
   if (!validTerminal(id)) throw new Error('Cannot register this terminal.')
   const dir = privateSocketDirectory(home)
   const socket = (terminal: string) => join(dir, terminal + '.sock')
@@ -72,6 +72,16 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         return request ? Response.json(control.request(request)) : new Response(null, { status: 400 })
       }
       const ticket = req.headers.get('x-evot-relay')
+      if (path === '/close-window') {
+        if (req.method !== 'POST' || !requested || !validTerminal(ticket) || req.headers.has('origin')) return new Response(null, { status: 403 })
+        const expected = await req.json().catch(() => null)
+        if (!matches(requested, true) || !await confirmRelay(gatewaySocket(dir, requested), ticket, id, path) || !matches(requested, true))
+          return new Response(null, { status: 403 })
+        if (!membership?.closeDesktop || routerScope) throw new RemoteConflict('Only a non-gateway desktop window can be closed.')
+        if (membership.session() !== expected?.session) throw new RemoteConflict('The window changed sessions. Select it again.')
+        membership.closeDesktop()
+        return new Response(null, { status: 204 })
+      }
       if (path === '/park') {
         // Private gateway only. The child rechecks live state before exiting;
         // neither an old badge nor a device-facing /action can stop a window.
@@ -126,7 +136,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
   async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action', body?: unknown, background?: string) {
     return requestInScope(terminal, path, routerScope || scope || '', body, background)
   }
-  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/pairing' | '/park', requestedScope: string, body?: unknown, background?: string) {
+  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string) {
     if (!validTerminal(terminal)) throw new RemoteConflict('Invalid terminal.')
     const ticket = routerScope ? permits.issue(terminal, path) : null
     try {
@@ -190,6 +200,19 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
       if (!routerScope) return false
       try { return (await requestInScope(terminal, '/park', routerScope, {})).status === 204 }
       catch { return true } // exit can close the socket before the reply: verify via tmux
+    },
+    async closeDesktop(terminal: string, session: string) {
+      if (!routerScope || terminal === id || !validTerminal(terminal)) throw new RemoteConflict('Cannot close the Remote gateway.')
+      let response: Response
+      try { response = await requestInScope(terminal, '/close-window', routerScope, { session }) }
+      catch (e) {
+        // Normal exit unlinks the socket and can interrupt the 204. Verify the
+        // exact endpoint is gone; never retry against a replacement process.
+        if (await reapDeadSocket(socket(terminal))) return
+        throw e
+      }
+      if (response.status !== 204) throw new RemoteConflict(response.status === 404 ? 'Update evot in that window to close it from Remote.'
+        : response.status === 409 ? await response.text() : 'This window is no longer shared or available.')
     },
     async notifyPairing(terminal: string, code: string, device: string) {
       if (!routerScope) return false

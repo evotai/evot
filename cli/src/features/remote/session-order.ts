@@ -15,22 +15,22 @@ export function compareActivity(a: Activity, b: Activity): number {
 
 interface CatalogWindow extends Activity { terminal?: string; parked?: boolean; remoteOnly?: boolean; kind?: string }
 
-/** An idle phone-created window parked in the background still belongs to history. */
+/** Parked phone windows still have a live, followable terminal. */
 export function hasOpenWindow(row: CatalogWindow): boolean {
-  return !row.parked && (!!row.terminal || !!row.unshared || row.kind === 'private')
+  return !!row.terminal || !!row.unshared || row.kind === 'private'
 }
 
 export function hasActiveWork(row: CatalogWindow): boolean {
   return hasOpenWindow(row) && !row.unshared && isInProgress(row.phase)
 }
 
-const groupRank = { computer: 0, remote: 1, recent: 2 } as const
+export const gridGroups = ['remote', 'computer', 'recent'] as const
 
-export function sessionGridGroup(row: CatalogWindow): keyof typeof groupRank {
+export function sessionGridGroup(row: CatalogWindow): typeof gridGroups[number] {
   if (!hasOpenWindow(row)) return 'recent'
-  return row.remoteOnly ? 'remote' : 'computer'
+  return row.remoteOnly || row.parked ? 'remote' : 'computer'
 }
 
 export function compareGridGroups(a: CatalogWindow, b: CatalogWindow): number {
-  return groupRank[sessionGridGroup(a)] - groupRank[sessionGridGroup(b)]
+  return gridGroups.indexOf(sessionGridGroup(a)) - gridGroups.indexOf(sessionGridGroup(b))
 }

@@ -110,6 +110,7 @@ type Session = {
   checkpoint: () => void
   persistedSessionCount: () => number
   historyEntries: () => string[]
+  exited: Promise<number | null>
   kill: () => Promise<void>
 }
 
@@ -266,6 +267,7 @@ async function startEvot(
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...smokeEnvironment(isolatedHome), EVOT_SERVER_PORT:consolePort, ...environment?.(stateHome), EVOT_TEST_RESIZE_CONTROL: '1' },
   })
+  const exited = new Promise<number | null>(resolve => child.once('exit', resolve))
   let all = ''
   let seen = 0
   const screen = new ScreenHarness()
@@ -330,6 +332,7 @@ async function startEvot(
   }
   return {
     write: sendInput,
+    exited,
     resize: (columns, rows) => {
       screen.resize(columns, rows)
       if (child.exitCode === null && child.signalCode === null && !child.stdin.destroyed) {
@@ -2102,6 +2105,44 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       finish.resolve(); await provider.stop(true)
       for (const session of sessions.reverse()) await session.kill()
       rmSync(dir,{recursive:true,force:true}); rmSync(root,{recursive:true,force:true})
+    }
+  }, 60_000)
+
+  test('Remote Close exits only the confirmed desktop TUI and keeps its saved session', async () => {
+    const root = mkdtempSync(join(tmpdir(),'evot-close-peer-')), home = seedSmokeHome(root)
+    const sessions: Session[] = []
+    const free = Bun.serve({hostname:'127.0.0.1',port:0,fetch:() => new Response()})
+    const port = String(free.port); await free.stop(true)
+    const launch = (...args:string[]) => startEvot(false,false,false,undefined,undefined,['--port',port,...args],
+      () => ({HOME:root,EVOT_HOME:home,EVOT_STORAGE_FS_ROOT_DIR:home}))
+    try {
+      seedResumeSession(home)
+      const gateway = await launch(); sessions.push(gateway)
+      const address = await startLocalRemote(gateway), device = await approveRemoteDevice(gateway,address)
+      const desktop = await launch('--resume',SEEDED_SESSION_ID); sessions.push(desktop)
+      const headers = {authorization:`Bearer ${device.token}`}
+      const list = async () => (await (await fetch(address+'/sessions?catalog&order=active',{headers})).json()).rows as
+        {terminal?:string;session:string;gateway?:boolean}[]
+      const rows = await list(), host = rows.find(r=>r.gateway)!, target = rows.find(r=>r.session===SEEDED_SESSION_ID && !r.gateway)!
+      expect(target.terminal).toBeTruthy()
+      const close = (row:typeof target, auth = headers.authorization) => fetch(address+'/sessions/close',{method:'POST',
+        headers:{authorization:auth,origin:address,'Content-Type':'application/json'},body:JSON.stringify({terminal:row.terminal,session:row.session})})
+      expect((await close(target,'')).status).toBe(401)
+      expect((await close(host)).status).toBe(409)
+      expect((await close({...target,session:'stale'})).status).toBe(409)
+      desktop.write('unsent local draft'); await desktop.waitForScreen('unsent local draft')
+      expect(await (await close(target)).text()).toContain('unsent draft')
+      desktop.write('\x15'); await desktop.waitForScreen(/Enter a coding task|⇥ next · → accept/)
+      const result = await close(target)
+      expect([result.status, await result.text()]).toEqual([204,''])
+      expect(await desktop.exited).toBe(0)
+      const after = await list()
+      expect(after.find(r=>r.session===target.session)).toEqual(expect.not.objectContaining({terminal:expect.any(String)}))
+      expect(after.map(r=>r.session)).toContain(target.session)
+      expect(after.find(r=>r.gateway)?.terminal).toBe(host.terminal)
+    } finally {
+      for (const s of sessions.reverse()) await s.kill()
+      rmSync(root,{recursive:true,force:true})
     }
   }, 60_000)
 

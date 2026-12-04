@@ -45,8 +45,8 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
     const liveAt = window?.hasConversation === undefined && window?.phase === 'idle' && savedAt ? 0 : window?.updatedAt || 0
     const updatedAt = Math.max(savedAt, liveAt)
     const unshared = !window && !!meta && occupied.has(meta.session_id)
-    // A window the phone opened runs hidden in tmux. Idle, it is nothing the user can see
-    // on the computer: list it as a saved session. Tapping it still follows that window.
+    // Keep the parked flag for idle phone windows: they are followable and can
+    // be closed before deletion, unlike a running window or the gateway.
     const hostsRemote = !!gateway && !!window && (gateway.terminal === window.terminal || (!!gateway.session && gateway.session === window.session))
     const parked = !hostsRemote && !!window?.phoneCreated && window.phase === 'idle'
     const remoteOnly = !parked && !!window?.phoneCreated && !onComputer.has(window.session)
@@ -61,7 +61,8 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
       ...(remoteOnly ? { remoteOnly:true as const } : {}) }
   }
   const listed = live.filter(w => {
-    if (w === gateway) return true // The shared host is useful even before its first prompt.
+    // New in Remote is an intentional launch: keep it reachable before its first prompt.
+    if (w === gateway || (page.activeFirst && w.phoneCreated)) return true
     if ((byId.get(w.session)?.turns ?? 0) > 0) return true
     if (w.hasConversation !== undefined) return w.hasConversation
     // Legacy badges only have a display title. Exclude their known empty

@@ -17,6 +17,7 @@ import { conversationScroll } from './phone-scroll.js';
 import { fitConversationViewport } from './phone-viewport.js';
 import { navigation } from './phone-navigation.js';
 import { imageTray, pastePhotos } from './phone-images.js';
+import { apiError, closeFailureMessage } from './phone-api-error.js';
 import { CONFIRM_MS, delivered, photoExpired, refused, requestTimeout, uploadRequest } from './phone-send.js';
 import { commandMenu, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
 import { displayedModel, selectModelFeedback } from './phone-models.js';
@@ -105,7 +106,7 @@ const photos = imageTray({ thumbnail:viewer.thumbnail, tray: $('attachments'), i
   upload: async (blob,progress,signal) => token ? (await (await api('/photos',blob,{},signal,progress)).json()).id : null });
 const overview = sessionOverview({ api, selected: () => connected ? terminal : null,
   selectedSession: () => connected ? view?.sessionId ?? null : null,
-  choose, create: () => choose(null, null),
+  choose, closeDesktop, create: () => choose(null, null),
   createIn: () => showFolders(), host: () => view?.place?.host,
   ask: {
     available: () => connected && view?.input === 'send' && !busy,
@@ -127,6 +128,37 @@ function submitSessionSearch(query) {
 function requestId() {
   const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+async function closeDesktop(row) {
+  if (!token || busy) return false;
+  const following = terminal === row.terminal, credential = token;
+  if (following && (!draftEmpty() || photos.count || outbox.length)) {
+    notice('Finish or clear your phone draft before closing this window.'); return false;
+  }
+  busy = true; controls();
+  // Stop reconnect from reopening the session just as its desktop process exits.
+  if (following) { ++epoch; clearTimeout(timer); liveRequest?.abort(); }
+  const unfollow = () => {
+    if (following && terminal === row.terminal) {
+      selectTarget(null, null); connected = false; view = null; etag = ''; paired(true);
+    }
+  };
+  try {
+    const reply = await api('/sessions/close', { terminal:row.terminal, session:row.session });
+    if (reply.status !== 204) throw Error('Unexpected close response.');
+    if (credential !== token) return false;
+    unfollow(); notice('Window closed.'); return true;
+  } catch (e) {
+    if (credential === token) {
+      // A lost reply is not a refusal. Don't let recovery launch a fresh TUI.
+      if (!e.status || e.status >= 500) unfollow();
+      notice(closeFailureMessage(e));
+    }
+    return false;
+  } finally {
+    busy = false; controls();
+    if (following && credential === token && terminal === row.terminal) void refresh();
+  }
 }
 async function choose(id, session, folder) {
   if (!token || busy) return;
@@ -454,7 +486,7 @@ async function api(path, body, extra = {}, signal, progress) {
   const build = res.headers.get('x-evot-build');
   if (build) gatewayBuild = build;
   if (res.status === 401 && credential && token === credential) unpair();
-  if (!res.ok && res.status !== 304) throw Object.assign(Error(await res.text()), {status:res.status});
+  if (!res.ok && res.status !== 304) throw await apiError(res);
   return res;
 }
 let lastHealthy = 0;

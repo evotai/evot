@@ -66,7 +66,7 @@ export function listenRemote(
         ...headers, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':reviewPage.csp,
       } })
       const enrollment = ['/device/challenge', '/device/prove', '/device/poll'].includes(path)
-      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/sessions', '/sessions/delete', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
+      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
       const auth = req.headers.get('authorization'),
         authorized = () => !closed && (!options.active || options.active()) && access.authorized(auth)
       const unauthorized = () => fail(401, 'Pair again on the computer.')
@@ -225,6 +225,12 @@ export function listenRemote(
           return fail(400, 'Invalid session request')
         const terminal = await workspace.open(body.requestId, body.session, authorized, 'folder' in body ? body.folder as string : undefined)
         return authorized() ? Response.json({ terminal }, { headers }) : unauthorized()
+      }
+      if (path === '/sessions/close') {
+        if (!workspace || !body || typeof body !== 'object' || !('terminal' in body) || !validTerminal(body.terminal)
+          || !('session' in body) || typeof body.session !== 'string' || body.session.length > 128) return fail(400, 'Invalid window request.')
+        await workspace.bus.closeDesktop(body.terminal, body.session)
+        return authorized() ? new Response(null, { status: 204, headers }) : unauthorized()
       }
       if (path === '/sessions/delete') {
         const session = body && typeof body === 'object' && 'session' in body ? body.session : null

@@ -337,27 +337,32 @@ div.terminal-row { cursor:default; opacity:.7; }
 .terminal-open[data-place=tmux] { color:var(--accent); }
 .session-row { position:relative; display:grid; min-width:0; }
 .session-row .terminal-heading strong { padding-inline-end:30px; }
-.session-row .row-delete { position:absolute; right:2px; top:2px; }
+.session-row .row-action { position:absolute; right:2px; top:2px; }
 .session-row[aria-busy=true] { opacity:.5; }
-.row-delete { flex:none; width:40px; height:40px; display:grid; place-items:center; border:0; border-radius:10px; background:transparent; color:var(--faint); cursor:pointer; }
-.row-delete svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
-.row-delete[data-confirm],.row-delete:active,.row-delete:focus-visible { color:var(--red); background:color-mix(in srgb,var(--red) 12%,transparent); }
-@media(hover:hover) { .row-delete:hover { color:var(--red); background:color-mix(in srgb,var(--red) 12%,transparent); } }
+.row-action { flex:none; width:40px; height:40px; display:grid; place-items:center; border:0; border-radius:10px; background:transparent; color:var(--faint); cursor:pointer; }
+.row-action svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.row-action[data-confirm],.row-action:active,.row-action:focus-visible { color:var(--red); background:color-mix(in srgb,var(--red) 12%,transparent); }
+@media(hover:hover) { .row-action:hover { color:var(--red); background:color-mix(in srgb,var(--red) 12%,transparent); } }
 .conversation:not(.viewing-overview) #backToChat,.viewing-overview :is(#openOverview,#openChanges,#completionSound,#chat,#seat) { display:none; }
 #sessionOverview { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; width:min(100%,980px); align-self:center; padding:14px max(12px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left)); }
 #overviewTitle:focus { outline:none; }
 #overviewMessage { color:var(--muted); font-size:14px; }
 #overviewMessage:empty { display:none; }
-.session-grid .session-group { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr)); gap:8px; }
+.session-grid .session-group { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
+.session-grid [data-group=remote] { grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr)); gap:8px; }
 .session-grid .session-group h3 { grid-column:1/-1; margin-inline:0; font-size:14px; color:var(--ink); }
 .session-grid .search-status-row { grid-column:1/-1; }
-@media(min-width:640px) { .session-grid .session-group { grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; } }
-.session-grid .terminal-row { min-width:0; min-height:100px; align-content:space-between; gap:8px; padding:12px; border:1px solid var(--line); background:var(--bg); }
+@media(min-width:640px) { .session-grid [data-group=remote] { grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; } }
+.session-grid .terminal-row { min-width:0; border:1px solid var(--line); background:var(--bg); }
+[data-group=remote] .terminal-row { min-height:100px; align-content:space-between; gap:8px; padding:12px; }
+.session-grid :not([data-group=remote]) > .session-row .terminal-row { padding-inline-end:44px; }
+.session-grid :not([data-group=remote]) > .session-row strong { padding-inline-end:0; }
 .session-grid .terminal-row:has(:where(.terminal-status[data-state=working])) { border-color:color-mix(in srgb,var(--accent) 50%,var(--line)); }
 .session-grid .terminal-row[aria-current] { border-color:var(--accent); background:var(--accent-soft); }
 @media(hover:hover) { .session-grid button.terminal-row:hover { border-color:var(--accent); } }
 .session-grid .terminal-heading { flex-wrap:wrap; gap:4px 6px; }
-.session-grid .terminal-heading strong { flex:0 0 100%; font-weight:600; }
+.session-grid .terminal-heading strong { flex:1 1 8em; font-weight:600; }
+[data-group=remote] .terminal-heading strong { flex-basis:100%; }
 .session-grid .terminal-status { display:inline-flex; align-items:center; gap:5px; font-size:12px; }
 .terminal-status:is([data-state=working],[data-state=input],[data-state=busy])::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
 .session-grid .terminal-status[data-state=working] { padding:2px 8px; border-radius:999px; color:color-mix(in srgb,var(--accent) 72%,var(--ink)); background:color-mix(in srgb,var(--accent) 20%,var(--bg)); font-weight:700; }

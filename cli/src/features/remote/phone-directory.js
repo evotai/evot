@@ -1,6 +1,6 @@
 import { normalizeResumeQuery } from '../../session/resume-query.js';
-import { hasActiveWork, hasOpenWindow, sessionGridGroup } from './session-order.js';
-import { inlineDelete } from './phone-delete.js';
+import { gridGroups, hasActiveWork, hasOpenWindow, sessionGridGroup } from './session-order.js';
+import { inlineConfirmation } from './phone-confirm.js';
 
 // Same-origin, paired computer only. The gateway ranks windows and sessions before pagination.
 function calendarStamp(now) {
@@ -19,17 +19,17 @@ function calendarStamp(now) {
     return { day:'earlier', text:`${date.format(time)} · ${clock.format(time)}` };
   };
 }
-const groupTitles = { computer:'Open on this computer', remote:'Opened from Remote', recent:'Recent', today:'Today', yesterday:'Yesterday' };
+const groupTitles = { computer:'Open on this computer', remote:'Opened from Remote', recent:'Saved sessions', today:'Today', yesterday:'Yesterday' };
 function directoryPhase(r) {
   if (r.unshared) return 'unshared';
-  const phase = r.parked || (!r.terminal && r.kind !== 'private') ? 'history' : r.phase ?? 'idle';
+  const phase = hasOpenWindow(r) ? r.phase ?? 'idle' : 'history';
   return r.completed === true && (phase === 'idle' || phase === 'history') ? 'completed' : phase;
 }
 /** Preserve the gateway's order within each overview section. */
 export function directoryGroups(data, {now = Date.now(), exclude} = {}) {
   if (!data) return [];
   const stamp = calendarStamp(now);
-  const groups = { computer:[], remote:[], recent:[] };
+  const groups = Object.fromEntries(gridGroups.map(key => [key, []]));
   for (const row of data.rows ?? []) {
     if (exclude && row.session && exclude.has(row.session)) continue;
     const { day, text } = stamp(row.updatedAt || Date.parse(row.updated));
@@ -86,7 +86,7 @@ export function searchSection(sessionSearch, data, query, {now = Date.now()} = {
     const parked = !hostsRemote && !!live?.phoneCreated && live.phase === 'idle';
     const unshared = !live && !!catalogRow?.unshared;
     const savedAt = hit.updatedAt || Date.parse(hit.updated) || 0;
-    const liveAt = live && !parked ? live.updatedAt || 0 : 0;
+    const liveAt = live?.updatedAt || 0;
     const updatedAt = Math.max(savedAt, liveAt);
     const { day, text } = stamp(updatedAt);
     const timeLabel = day === 'today' || day === 'yesterday' ? `${groupTitles[day]} · ${text}` : text;
@@ -153,15 +153,21 @@ const placeIcons = {
 };
 /** Where an open row runs, shown as an icon only: in tmux, or a visible terminal. */
 export function openPlace(r) {
-  return hasOpenWindow(r) ? (r.tmux ? 'tmux' : 'desktop') : null;
+  return hasOpenWindow(r) ? (r.tmux || r.parked || r.remoteOnly ? 'tmux' : 'desktop') : null;
 }
-export function sessionOverview({ api, selected, selectedSession, choose, create, createIn, host, ask }) {
+/** Use the actual follow target, not the group: a desktop group can contain a remote mirror. */
+export function canCloseDesktop(row, online) {
+  if (!row.terminal || row.gateway || row.unshared || row.kind === 'private') return false;
+  const owner = online?.find(w => w.terminal === row.terminal);
+  return owner?.phase === 'idle' && !owner.phoneCreated && !owner.gateway && owner.session === row.session;
+}
+export function sessionOverview({ api, selected, selectedSession, choose, closeDesktop, create, createIn, host, ask }) {
   const el = id => document.getElementById(id);
   const observer = createSearchObserver();
   let timer, version = 0, data = null, limit = 40, locked = false, painted = '', error = '', loadingMore = false;
   let latestSearch = null, pendingQuery = '';
   const overview = el('sessionOverview');
-  const confirmation = inlineDelete();
+  const confirmation = inlineConfirmation();
   function row(r) {
     const live = !!r.terminal, statusOnly = r.kind === 'private' || !!r.unshared;
     const button = document.createElement(statusOnly ? 'div' : 'button');
@@ -206,6 +212,17 @@ export function sessionOverview({ api, selected, selectedSession, choose, create
       if (!current) { choose(r.terminal || null, r.session || null); return; }
       showOverview(false); el('openOverview').focus();
     };
+    if (canCloseDesktop(r, data?.online)) {
+      const wrap = document.createElement('div'), close = document.createElement('button');
+      wrap.className = 'session-row'; close.type = 'button'; close.className = 'row-action'; close.disabled = locked;
+      const id = JSON.stringify([r.terminal, r.session]), name = title.textContent;
+      confirmation.render(close, 'close', id, name);
+      close.onclick = async () => {
+        if (!locked && confirmation.click(close, 'close', id, name) && await closeDesktop(r)) reload();
+      };
+      wrap.append(button, close);
+      return wrap;
+    }
     // Saved sessions and idle windows the phone opened can be deleted; the computer closes such a window first.
     return (live && !r.parked) || current || statusOnly || !r.session ? button : deletable(button, r);
   }
@@ -215,11 +232,11 @@ export function sessionOverview({ api, selected, selectedSession, choose, create
     const wrap = document.createElement('div'), remove = document.createElement('button');
     wrap.className = 'session-row'; wrap.dataset.session = r.session;
     const name = r.title || 'session';
-    remove.type = 'button'; remove.className = 'row-delete'; remove.disabled = locked || removing.has(r.session);
-    confirmation.render(remove, r.session, name);
+    remove.type = 'button'; remove.className = 'row-action'; remove.disabled = locked || removing.has(r.session);
+    confirmation.render(remove, 'delete', r.session, name);
     wrap.append(button, remove);
     remove.onclick = async () => {
-      if (locked || removing.has(r.session) || !confirmation.click(remove, r.session, name)) return;
+      if (locked || removing.has(r.session) || !confirmation.click(remove, 'delete', r.session, name)) return;
       removing.add(r.session); remove.disabled = button.disabled = true; wrap.setAttribute('aria-busy', 'true');
       try {
         await api('/sessions/delete', { session: r.session });
@@ -233,7 +250,7 @@ export function sessionOverview({ api, selected, selectedSession, choose, create
   }
   function group({key, title, rows}) {
     const section = document.createElement('section'), heading = document.createElement('h3');
-    section.className = 'session-group';
+    section.className = 'session-group'; section.dataset.group = key;
     heading.id = 'overview-group-' + key;
     heading.textContent = title;
     section.setAttribute('aria-labelledby', heading.id);

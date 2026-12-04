@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta, SessionWithText } from '../../../src/native/index.js'
 import { startFixtureRelay } from '../../helpers/remote-relay.js'
 import { phoneCatalog } from '../../../src/features/remote/catalog.js'
-import { createSearchObserver, directoryGroups, openPlace, searchSection, stableGridRows, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
+import { canCloseDesktop, createSearchObserver, directoryGroups, openPlace, searchSection, stableGridRows, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
 import { hasOpenWindow } from '../../../src/features/remote/session-order.js'
 import { profileKey, registerTerminal, type SessionBadge } from '../../../src/features/remote/discovery.js'
 import { phoneWorkspace } from '../../../src/features/remote/workspace.js'
@@ -22,7 +22,7 @@ test('the overview surfaces older running work and omits anonymous window placeh
   const options = {now}
   const groups = directoryGroups(data, options)
   expect(groups.map(({title, rows}) => [title, rows.map(r => r.session)])).toEqual([
-    ['Open on this computer', ['working', 'yesterday', 'open']], ['Recent', ['saved']],
+    ['Open on this computer', ['working', 'yesterday', 'open']], ['Saved sessions', ['saved']],
   ])
   expect(groups[0].rows[1].timeLabel).toBe(`Yesterday · ${localClock(now - day)}`)
 })
@@ -63,11 +63,11 @@ test('yesterday is a local calendar day even after the spring DST transition', (
   const yesterday = new Date(2026, 2, 8, 12).getTime()
   const rows = [{updatedAt:yesterday}]
   expect(directoryGroups({rows}, {now})).toEqual([
-    {key:'recent', title:'Recent', rows:[expect.objectContaining({timeLabel:`Yesterday · ${localClock(yesterday)}`})]},
+    {key:'recent', title:'Saved sessions', rows:[expect.objectContaining({timeLabel:`Yesterday · ${localClock(yesterday)}`})]},
   ])
 })
 
-test('an idle window the phone opened reads as a saved session; a busy one and a local one stay open', () => {
+test('idle phone windows remain open and followable, just like busy and local windows', () => {
   const now = Date.UTC(2026, 8, 18), stamp = (minutes: number) => now - minutes * 60000
   const window = (session: string, phase: SessionBadge['phase'], phoneCreated: boolean, minutes: number) =>
     ({ session, phase, phoneCreated, terminal: crypto.randomUUID(), workspace: 'w', title: session, updatedAt: stamp(minutes) })
@@ -75,14 +75,14 @@ test('an idle window the phone opened reads as a saved session; a busy one and a
   const saved = { session_id: 'saved', cwd: '/w', updated_at: new Date(stamp(30)).toISOString(), turns: 2 } as SessionMeta
   const page = phoneCatalog([saved], live, { limit: 10, query: '' })
   expect(page.rows.map(r => [r.session, windowStatusLabel(r)])).toEqual([
-    ['parked', 'Saved'], ['viewed', 'Saved'], ['phone-running', 'Running'], ['local', 'Open'], ['saved', 'Saved']])
-  expect(page.rows.filter(hasOpenWindow).map(r => r.session)).toEqual(['phone-running', 'local'])
+    ['parked', 'Open'], ['viewed', 'Open'], ['phone-running', 'Running'], ['local', 'Open'], ['saved', 'Saved']])
+  expect(page.rows.filter(hasOpenWindow).map(r => r.session)).toEqual(['parked', 'viewed', 'phone-running', 'local'])
   // Still followable: tapping a parked row attaches to its window instead of starting another.
   expect(page.rows.find(r => r.session === 'parked')?.terminal).toBe(live[0]!.terminal)
   expect(page.online).toHaveLength(4)
 })
 
-test('grid puts computer windows before remote-only work and newer history before pagination', () => {
+test('grid ranks all Remote windows before computer windows and saved sessions, before pagination', () => {
   const base = { ...legacyCatalog.online[0]!, phase:'idle' as const, hasConversation:true }
   const live = [
     { ...base, session:'', terminal:'first-turn', phase:'working' as const, updatedAt:1 },
@@ -97,14 +97,14 @@ test('grid puts computer windows before remote-only work and newer history befor
   expect(phoneCatalog([saved], live, page).rows.map(r => r.session)).toEqual(['remote','saved','parked'])
   const first = phoneCatalog([saved], live, { ...page, activeFirst:true })
   expect(first.more).toBe(true)
-  expect(first.rows.map(r => r.terminal)).toEqual(['ask','busy','first-turn'])
+  expect(first.rows.map(r => r.terminal)).toEqual(['remote','parked','ask'])
   const occupied = { ...saved, session_id:'unshared', updated_at:new Date(1).toISOString() }
   const firstWithOpen = phoneCatalog([saved, occupied], live, { ...page, limit:5, activeFirst:true }, new Set(['unshared']))
   expect(firstWithOpen.more).toBe(true)
-  expect(firstWithOpen.rows.map(r => r.terminal || r.session)).toEqual(['ask','busy','first-turn','idle','unshared'])
+  expect(firstWithOpen.rows.map(r => r.terminal || r.session)).toEqual(['remote','parked','ask','busy','first-turn'])
   const all = phoneCatalog([saved, occupied], live, { ...page, limit:8, activeFirst:true }, new Set(['unshared']))
   expect(directoryGroups(all).map(g => [g.title, g.rows.map(r => r.terminal || r.session)]))
-    .toEqual([['Open on this computer',['ask','busy','first-turn','idle','unshared']], ['Opened from Remote',['remote']], ['Recent',['saved','parked']]])
+    .toEqual([['Opened from Remote',['remote','parked']], ['Open on this computer',['ask','busy','first-turn','idle','unshared']], ['Saved sessions',['saved']]])
 })
 
 test('a session with a computer window stays in the computer group when following its running remote window', () => {
@@ -114,6 +114,15 @@ test('a session with a computer window stays in the computer group when followin
   expect(page.rows[0]).toMatchObject({ terminal:'remote' })
   expect(page.rows[0]?.remoteOnly).toBeUndefined()
   expect(directoryGroups(page).map(g => g.title)).toEqual(['Open on this computer'])
+})
+
+test('Close is offered only for the matching idle desktop follow target, never for a mirror or gateway', () => {
+  const target = {session:'s', terminal:'target', phase:'idle'}
+  expect(canCloseDesktop(target,[target])).toBe(true)
+  for (const change of [{phoneCreated:true},{phase:'working'},{phase:'input'},{phase:'busy'},{gateway:true},{session:'changed'},{terminal:'mirror'}])
+    expect(canCloseDesktop(target,[{...target,...change}])).toBe(false)
+  expect(canCloseDesktop({...target,gateway:true},[target])).toBe(false)
+  expect(canCloseDesktop({session:'s'},[target])).toBe(false)
 })
 
 test('streaming updates and active phase changes do not reorder or displace paginated work', () => {
@@ -201,11 +210,24 @@ test('open rows carry only an icon place: tmux when the window says so, a visibl
   expect(flag).toBe(true)
   expect(legacyRow).toEqual(legacyCatalog.rows[0])
   expect(openPlace(tmux)).toBe('tmux')
-  // An idle phone-opened window is listed as saved: no icon, and no stale tmux flag.
+  // Legacy catalogs omit the tmux flag for parked phone windows. They still run in tmux.
   const parked = phoneCatalog([], [{ ...window, tmux:true, phoneCreated:true }], page).rows[0]!
-  expect([parked.tmux, openPlace(parked)]).toEqual([undefined, null])
+  expect([parked.tmux, openPlace(parked)]).toEqual([undefined, 'tmux'])
   expect(openPlace({ session:'saved', updated:'2026-09-18T12:00:00.000Z' })).toBeNull()
   expect(openPlace({ kind:'private' })).toBe('desktop')
+})
+
+test('Remote New is reachable on page one before the first prompt, even with a screenful of active desktop windows', () => {
+  const base = { ...legacyCatalog.online[0]!, phase:'working' as const, hasConversation:true }
+  const desktops = Array.from({length:45}, (_, i) => ({ ...base, session:`s${i}`, terminal:`t${i}` }))
+  const fresh = { ...base, terminal:'new', session:'', title:'New conversation', phase:'idle' as const, hasConversation:false }
+  const page = phoneCatalog([], [...desktops, fresh, { ...fresh, terminal:'remote-new', phoneCreated:true }],
+    {limit:40, query:'', activeFirst:true})
+  expect(page.count).toBe(46)
+  expect(page.more).toBe(true)
+  const [remote] = directoryGroups(page)
+  expect(remote).toMatchObject({key:'remote', rows:[{terminal:'remote-new', session:''}]})
+  expect([openPlace(remote.rows[0]), windowStatusLabel(remote.rows[0])]).toEqual(['tmux','Open'])
 })
 
 test('empty windows stay discoverable but do not take slots; a first real prompt counts even before save', () => {
@@ -374,7 +396,7 @@ test('semantic search section merges live window status, deduplicates literal gr
   expect(active.rows.map(r => [r.session, r.title, r.summary, windowStatusLabel(r), openPlace(r), r.terminal])).toEqual([
     [savedId, 'Saved login session', 'Traced OAuth token expiry', 'Saved', null, undefined],
     [runningId, 'Live auth debug', 'Investigating retry storm', 'Retrying', 'tmux', 't-run'],
-    [parkedId, 'Parked fix', 'Patched cookie flags', 'Completed', null, 't-parked'],
+    [parkedId, 'Parked fix', 'Patched cookie flags', 'Completed', 'tmux', 't-parked'],
   ])
   const exclude = new Set(active.rows.map(r => r.session))
   expect(directoryGroups(data, { now, exclude }).flatMap(g => g.rows.map(r => r.session))).toEqual(['other-literal'])

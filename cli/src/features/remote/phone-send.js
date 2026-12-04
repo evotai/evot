@@ -21,7 +21,7 @@ export function uploadRequest(path, payload, headers, timeout, progress, signal)
     for (const [key,value] of Object.entries(headers)) xhr.setRequestHeader(key,value);
     xhr.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded,e.total); };
     xhr.onload = () => resolve(new Response(xhr.status === 204 ? null : xhr.responseText, {
-      status:xhr.status, headers:{ 'x-evot-build':xhr.getResponseHeader('x-evot-build') ?? '' } }));
+      status:xhr.status, headers:{ 'x-evot-build':xhr.getResponseHeader('x-evot-build') ?? '', 'content-type':xhr.getResponseHeader('content-type') ?? '' } }));
     xhr.onerror = () => reject(new TypeError('Upload connection lost.'));
     xhr.ontimeout = () => reject(new DOMException('Upload timed out.', 'TimeoutError'));
     xhr.onabort = () => reject(new DOMException('Upload cancelled.', 'AbortError'));
