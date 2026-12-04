@@ -115,21 +115,22 @@ test('creation asks one step at a time: name, spec, auto-pause, then confirm; ne
   const typed = ['bad name!', 'other', 'mine']
   const ask = async (params: AskUserParams) => {
     steps.push(params)
-    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 40 GiB' : q.header === 'Auto-pause' ? 'After 30 min idle' : 'Confirm' }))
+    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-pause' ? 'After 30 min idle' : 'Confirm' }))
   }
   const listed = mock(async (path: string, body?: object) => path === '/api/machines' && !body ? { machines: [{ ...box, name: 'other' }] } : api(path, body))
   const result = await sandboxGuide(ask, async () => listed).dispatch({ ...call, arguments: {} })
   expect(result.content[0]?.text).toStartWith('Created mine · running')
   expect(steps.every(s => s.questions.length === 1)).toBe(true)
   expect(steps.map(s => s.questions[0]!.header)).toEqual(['Name', 'Name', 'Name', 'Spec', 'Auto-pause', 'Sandbox'])
-  expect(steps[3]!.questions[0]!.options.map(o => o.label)).toEqual(['large · 40 GiB', 'large · 100 GiB'])
-  expect(steps[3]!.questions[0]!.options[0]!.description).toBe('8 vCPU · 16 GiB RAM · 40 GiB disk')
+  // Only the largest published disk of each image is offered.
+  expect(steps[3]!.questions[0]!.options.map(o => o.label)).toEqual(['large · 100 GiB'])
+  expect(steps[3]!.questions[0]!.options[0]!.description).toBe('8 vCPU · 16 GiB RAM · 100 GiB disk')
   expect(steps[4]!.questions[0]!.options.map(o => o.label)).toEqual(['After 5 min idle', 'After 10 min idle', 'After 30 min idle'])
-  expect(steps[5]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 40 GiB disk\nAuto-pause: after 30 min idle\nNetwork: open')
+  expect(steps[5]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 100 GiB disk\nAuto-pause: after 30 min idle\nNetwork: open')
   expect(steps[0]!.questions[0]!.options[0]!.label).toBe('dev')
   expect(steps[1]!.questions[0]!.question).toContain('not a valid name')
   expect(steps[2]!.questions[0]!.question).toContain('other is already used')
-  expect(listed.mock.calls.filter(c => c[1])).toEqual([['/api/machines', { name: 'mine', template: 'large', disk: 40, idleSeconds: 1800, network: 'open' }]])
+  expect(listed.mock.calls.filter(c => c[1])).toEqual([['/api/machines', { name: 'mine', template: 'large', disk: 100, idleSeconds: 1800, network: 'open' }]])
 })
 
 test('dismissing the name step creates nothing', async () => {
@@ -147,7 +148,7 @@ test('suggested names avoid machines that already exist', () => {
 
 test('an unrecognised auto-pause answer cancels instead of guessing a default', async () => {
   const api = boxApi()
-  const ask = async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Auto-pause' ? 'sometimes' : q.header === 'Spec' ? 'large · 40 GiB' : q.options[0]?.label ?? '' }))
+  const ask = async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Auto-pause' ? 'sometimes' : q.header === 'Spec' ? 'large · 100 GiB' : q.options[0]?.label ?? '' }))
   const result = await sandboxGuide(ask, async () => api).dispatch(call)
   expect(result.content[0]?.text).toContain('Cancelled')
   expect(api.mock.calls.filter(c => c[1])).toEqual([])
