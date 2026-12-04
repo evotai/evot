@@ -668,7 +668,9 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
             }
           }
           if (deps.coordinatedHost && !current) {
-            status?.finish('info', 'Remote enabled. Waiting for the service host; run /remote again for the QR code.')
+            const problem = st.serviceHost?.controller.problem
+            if (problem) status?.finish('error', `Remote is enabled, but the service host could not start: ${problem}`)
+            else status?.finish('info', 'Remote enabled. Waiting for the service host; run /remote again for the QR code.')
             return
           }
           status?.phase(account ? 'Connecting to evot Connect…' : 'Starting device approval…')

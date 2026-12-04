@@ -21,10 +21,17 @@ export class ServiceHost {
   private waitUntil = 0
   private retry = 0
   private check = 0
+  private failure: string | null = null
   private pending?: Promise<void>
   private closing?: Promise<void>
   constructor(private election: HostElection, private services: Services, private explicit: boolean) {}
   get owner() { return this.serving }
+  /** Why services are not running: this window's last failed start, else the
+   * error the previously elected window left on the ballot. */
+  get problem(): string | null {
+    if (this.failure) return this.failure
+    try { return this.election.ballot().error } catch (err) { return message(err) }
+  }
   /** /remote on is an invitation, never a takeover. It can fill an empty slot
    * (including from tmux) or wake this owner without waiting for maintenance. */
   invite() {
@@ -56,6 +63,7 @@ export class ServiceHost {
       this.requested = null
     }
     if (b.target !== e.id) {
+      if (b.target) this.failure = null // another window is responsible now
       if (this.physical) {
         try { await this.release() }
         catch (err) { if (!this.disposed && b.previous === e.id) e.reject(b,message(err)); return }
@@ -84,12 +92,13 @@ export class ServiceHost {
     try {
       const label = await s.start(current)
       if (!current() || !e.ready(b.epoch)) return // next tick drains; never publish stale success
-      this.serving = true; this.check = Date.now() + 5000
+      this.serving = true; this.failure = null; this.check = Date.now() + 5000
       if (this.requested !== null) s.notice(`Hosting ${label} in this window.`)
       this.requested = null
     } catch (err) {
       if (this.disposed) return
       const reason = message(err)
+      this.failure = reason // a silent automatic retry must still be explainable to /remote
       // Fence rollback before draining, but hold the physical lease until both stop.
       if (e.reject(b,reason)) {
         if (this.requested !== null || this.serving) s.notice(`Could not host services: ${reason}`)

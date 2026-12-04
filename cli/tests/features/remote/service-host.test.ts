@@ -82,6 +82,17 @@ test('a failed gateway start releases the partial Console and restores the last 
   await a.tick(); expect([...f.physical]).toEqual(['a:console','a:remote'])
 })
 
+test('an invited window that fails to start reports why, and clears it once it serves', async () => {
+  const f = fixture(), a = f.window('a')
+  a.w.fail = true
+  expect(a.controller.invite()).toBe(true); await a.tick()
+  expect(a.controller.owner).toBe(false); expect(a.w.notices).toEqual([])
+  expect(a.controller.problem).toBe('gateway failed')
+  a.w.fail = false
+  expect(a.controller.invite()).toBe(true); await a.tick()
+  expect(a.controller.owner).toBe(true); expect(a.controller.problem).toBeNull()
+})
+
 test('a failed takeover during restart preserves the original reservation and can restore it', async () => {
   const f = fixture(), a = f.window('a'), b = f.window('b',true), idle = f.window('idle')
   await a.tick(); await a.close(true)
