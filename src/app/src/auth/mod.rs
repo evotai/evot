@@ -1,6 +1,7 @@
 pub mod client;
 pub mod logout;
 pub mod recovery;
+pub mod renew;
 pub mod store;
 pub mod types;
 
@@ -13,6 +14,11 @@ pub use client::CatalogOutcome;
 pub use client::PollOutcome;
 pub use client::DEFAULT_SERVER_URL;
 pub use logout::logout;
+pub use renew::clear_refused_login;
+pub use renew::current_auth;
+pub use renew::fetch_catalog_refreshing;
+pub use renew::refresh_login;
+pub use renew::RefreshOutcome;
 pub use store::auth_file_path;
 pub use store::clear_auth;
 pub use store::load_auth;

@@ -43,7 +43,8 @@ pub fn spawn(config: &Config, agent: Arc<Agent>, cancel: CancellationToken) -> J
             if cancel.is_cancelled() {
                 return;
             }
-            let auth = match crate::auth::load_auth() {
+            // Rotate here too: a headless gateway may have no TUI keeping it alive.
+            let auth = match crate::auth::current_auth().await {
                 Ok(Some(auth)) => auth,
                 Ok(None) => {
                     wait(&cancel, RETRY_INTERVAL).await;

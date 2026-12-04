@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "server_base_url": "http://127.0.0.1:1",
+  "user": {"id": "u1", "name": "bo", "email": "bo@test.dev"},
+  "cli_token": "legacy-access",
+  "refresh_token": "legacy-refresh",
+  "models_synced_at": 0
+}

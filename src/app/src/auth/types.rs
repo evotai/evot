@@ -27,6 +27,10 @@ pub struct AuthState {
     pub cli_token: String,
     #[serde(rename = "refresh_token")]
     pub refresh_token: String,
+    /// Local epoch ms when the CLI token and refresh token expire. Absent in
+    /// files written before rotation existed; such a login rotates once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_token_expires_at: Option<i64>,
     pub models_synced_at: i64,
 }
 

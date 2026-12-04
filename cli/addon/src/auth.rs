@@ -65,9 +65,19 @@ pub async fn auth_sync_notices() -> NapiResult<String> {
 }
 
 async fn sync_models_inner() -> evot::api::Result<evot::api::auth::ModelsCache> {
-    let state =
-        auth::load_auth()?.ok_or_else(|| evot::api::EvotError::Conf("not logged in".into()))?;
-    let response = auth::sync_models(&state).await?;
+    // The periodic sync is what keeps an idle TUI's login rotated before expiry.
+    let state = auth::current_auth()
+        .await?
+        .ok_or_else(|| evot::api::EvotError::Conf("not logged in".into()))?;
+    let response = match auth::fetch_catalog_refreshing(state).await.1 {
+        auth::CatalogOutcome::Ready(response) => response,
+        auth::CatalogOutcome::Refused => {
+            return Err(evot::api::EvotError::Conf(
+                "sync models: cloud login refused".into(),
+            ))
+        }
+        auth::CatalogOutcome::Unavailable(error) => return Err(evot::api::EvotError::Conf(error)),
+    };
     let cache = evot::api::auth::ModelsCache::new(now_ms(), response);
     auth::save_models_cache(&cache)?;
     Ok(cache)
@@ -87,29 +97,34 @@ pub fn auth_whoami() -> Option<String> {
 /// Repair a cloud session the LLM gateway rejected by re-minting the scoped key.
 ///
 /// - `recovered`: a fresh scoped key was cached; the caller can retry.
-/// - `login_required`: the CLI token itself was refused; the dead credential is
-///   cleared here.
+/// - `login_required`: the CLI token was refused and could not be rotated; the
+///   dead credential is cleared here.
 /// - `unavailable`: server unreachable, so nothing is cleared.
 #[napi]
 pub async fn auth_refresh_session() -> NapiResult<String> {
-    let Some(state) = auth::load_auth().map_err(to_napi)? else {
+    let Some(state) = auth::current_auth().await.map_err(to_napi)? else {
         return to_json(&serde_json::json!({ "status": "login_required", "user": null }));
     };
-    match auth::fetch_catalog(&state).await {
+    let (state, outcome) = auth::fetch_catalog_refreshing(state).await;
+    match outcome {
         auth::CatalogOutcome::Ready(response) => {
             let cache = evot::api::auth::ModelsCache::new(now_ms(), response);
             auth::save_models_cache(&cache).map_err(to_napi)?;
             to_json(&serde_json::json!({ "status": "recovered", "user": state.user }))
         }
-        auth::CatalogOutcome::Refused => {
+        auth::CatalogOutcome::Refused => match auth::clear_refused_login(&state).await {
+            // Another process stored a newer login meanwhile; adopt it.
+            Ok(false) => to_json(&serde_json::json!({
+                "status": "recovered",
+                "user": auth::load_auth().ok().flatten().map(|latest| latest.user),
+            })),
             // A failed cleanup must still report `login_required`.
-            let cleanup_error = auth::logout().err().map(|error| error.to_string());
-            to_json(&serde_json::json!({
+            cleared => to_json(&serde_json::json!({
                 "status": "login_required",
                 "user": null,
-                "cleanup_error": cleanup_error,
-            }))
-        }
+                "cleanup_error": cleared.err().map(|error| error.to_string()),
+            })),
+        },
         auth::CatalogOutcome::Unavailable(error) => to_json(&serde_json::json!({
             "status": "unavailable",
             "user": state.user,

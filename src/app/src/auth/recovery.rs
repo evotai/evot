@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::fetch_catalog;
+use super::current_auth;
+use super::fetch_catalog_refreshing;
 use super::load_auth;
 use super::load_models_cache;
 use super::save_models_cache;
@@ -123,12 +124,14 @@ async fn refreshed_key(provider: &str, config: &StreamConfig) -> Result<String, 
             return Ok(key);
         }
     }
-    let state = load_auth()
+    let state = current_auth()
+        .await
         .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?
         .ok_or_else(|| {
             ProviderError::Auth("session_revoked: cloud login required; run /login".into())
         })?;
-    match fetch_catalog(&state).await {
+    let (state, outcome) = fetch_catalog_refreshing(state).await;
+    match outcome {
         CatalogOutcome::Ready(response) => {
             let cache = ModelsCache::new(evot_engine::now_ms() as i64, response);
             let key = select(&cache)

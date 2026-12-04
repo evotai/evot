@@ -100,6 +100,11 @@ pub async fn poll_status(base_url: &str, code: &str, expires_at: i64) -> Result<
                 user: parse_field(&response, "user")?,
                 cli_token: string_field(&response, "cli_token")?,
                 refresh_token: string_field(&response, "refresh_token")?,
+                cli_token_expires_at: super::renew::expires_at(
+                    response
+                        .get("expires_in_ms")
+                        .and_then(|value| value.as_i64()),
+                ),
                 models_synced_at: 0,
             };
             Ok(PollOutcome::Success { user })

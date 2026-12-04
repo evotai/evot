@@ -25,6 +25,8 @@ mod architecture_test;
 mod assistant_content_preservation_test;
 #[path = "auth/auth_recovery_test.rs"]
 mod auth_recovery_test;
+#[path = "auth/auth_renew_test.rs"]
+mod auth_renew_test;
 #[path = "auth/auth_test.rs"]
 mod auth_test;
 #[path = "agent/auto_compact_test.rs"]
