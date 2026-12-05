@@ -46,7 +46,7 @@ export async function personalBox() {
     if (current.id !== id) throw Error('Account changed. Reopen /sandbox.')
     const { access_token: ticket } = await json(`${ACCOUNT}/v1/box/cli-token`, current.token, {})
     if (typeof ticket !== 'string' || !ticket) throw Error('No personal Box ticket in issuer response.')
-    const lifecycle = body && (path === '/api/machines' || /\/(pause|delete)$/.test(path))
+    const lifecycle = body && (path === '/api/machines' || /\/(pause|stop|resume|delete)$/.test(path))
     return json(BOX + path, `boxcli.${ticket}`, body, lifecycle ? 7 * 60_000 : 120_000)
   }
 }

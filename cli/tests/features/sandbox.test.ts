@@ -85,13 +85,62 @@ test('locked image cannot be launched by typing its name', async () => {
   expect(api.mock.calls).toEqual([['/api/machines'], ['/api/images']])
 })
 
+test('evot sandbox internal joins or leaves the internal network by name', async () => {
+  const api = mock(async (_path: string, _body?: object) => ({ machines: [box] }))
+  const show = mock((_text: string) => {})
+  const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
+  for (const args of [['internal', 'smoke'], ['internal', 'smoke', 'other'], ['internal', 'bad name!', 'default'], ['internal', 'smoke', 'default', 'x']]) expect(await run(args)).toBe(2)
+  expect(api).not.toHaveBeenCalled()
+  expect(await run(['internal', 'smoke', 'default'])).toBe(0)
+  expect(show.mock.calls.at(-1)?.[0]).toContain('smoke.internal')
+  expect(await run(['internal', 'smoke', 'none'])).toBe(0)
+  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/internal`, { internal: 'default' }], [`/api/machines/${box.id}/internal`, { internal: null }]])
+})
+
+test('lifecycle and auto-pause act on the named machine; bad arguments send nothing', async () => {
+  const api = mock(async (_path: string, _body?: object) => ({ machines: [box] }))
+  const show = mock((_text: string) => {})
+  const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
+  for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-pause', 'smoke'], ['auto-pause', 'smoke', '15'], ['auto-pause', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
+    expect(await run(args)).toBe(2)
+  }
+  expect(api).not.toHaveBeenCalled()
+  for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-pause', 'smoke', 'off'], ['auto-pause', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
+  expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-pause: off.', 'smoke auto-pause: after 30 min idle.', 'Unpublished smoke port 3000.'])
+  expect(api.mock.calls.filter(c => c[1])).toEqual([
+    [`/api/machines/${box.id}/stop`, {}], [`/api/machines/${box.id}/resume`, {}],
+    [`/api/machines/${box.id}/auto-pause`, { idleSeconds: 0 }], [`/api/machines/${box.id}/auto-pause`, { idleSeconds: 1800 }],
+    [`/api/machines/${box.id}/unpublish`, { port: 3000 }],
+  ])
+})
+
+test('publish prints the address Box gave the port; list shows every published port', async () => {
+  let published: object = { ports: [] }
+  const api = mock(async (path: string, body?: object) => {
+    if (path === '/api/me') return { previewSuffix: '.preview.evot.ai', privateSuffix: null }
+    if (path.endsWith('/publish')) { published = { ports: [3000, 8080], publicPorts: { 3000: '0123abcd0123456789abcdef' } }; return { ok: true } }
+    return body ? { ok: true } : { machines: [{ ...box, ...published }] }
+  })
+  const show = mock((_text: string) => {})
+  const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
+  expect(await run(['publish', 'smoke', '3000', 'public'])).toBe(0)
+  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/publish`, { port: 3000, public: true, private: false }]])
+  expect(show.mock.calls.at(-1)?.[0]).toBe('Published smoke port 3000. 3000 public: https://3000-0123abcd0123456789abcdef.preview.evot.ai')
+  expect(await run(['publish', 'smoke', '8080'])).toBe(0)
+  expect(api.mock.calls.at(-3)).toEqual([`/api/machines/${box.id}/publish`, { port: 8080, public: false, private: false }])
+  expect(show.mock.calls.at(-1)?.[0]).toContain(`8080 workspace preview: https://box.evot.ai/port/${box.id}/8080/ (opens for someone signed in`)
+  expect(await run(['list'])).toBe(0)
+  expect(show.mock.calls.at(-1)?.[0]).toContain('\n  Port 3000 public: https://3000-0123abcd0123456789abcdef.preview.evot.ai\n  Port 8080 workspace preview:')
+})
+
 test('list shows allocated resources and policy, not template defaults', async () => {
-  const api = async () => ({machines:[{...box, cpu:2, memory:1536, disk:100, network:'blocked', idleSeconds:0}]})
+  const api = async () => ({machines:[{...box, cpu:2, memory:1536, disk:100, network:'blocked', idleSeconds:0}, {...box, name:'db', internal:'default'}]})
   const show = mock((_text: string) => {})
   expect(await sandboxCommand(['list'], show, async () => false, async () => api)).toBe(0)
   expect(show.mock.calls[0]?.[0]).toContain('2 vCPU · 1.5 GiB RAM · 100 GiB disk')
   expect(show.mock.calls[0]?.[0]).toContain('\n  https://box.evot.ai/machines?open=0123456789abcdef')
-  expect(show.mock.calls[0]?.[0]).toContain('Network: blocked · Auto-pause: off')
+  expect(show.mock.calls[0]?.[0]).toContain('Network: blocked · Internal network: none · Auto-pause: off')
+  expect(show.mock.calls[0]?.[0]).toContain('Internal network: default')
 })
 
 test('list keys bind to selection: search is inert, p pauses, d twice deletes, n opens guide', async () => {

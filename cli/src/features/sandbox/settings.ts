@@ -5,8 +5,8 @@ interface Choice<T> { label: string; description: string; value: T }
 
 export interface MachineSettings { idleSeconds: number }
 
-// Box accepts exactly these at creation; the evot ticket cannot change it
-// afterwards, so it is the user's choice rather than a silent default.
+// Box accepts exactly these. It is the user's choice rather than a silent
+// default; `evot sandbox auto-pause` changes it later.
 const AUTO_PAUSE: Choice<number>[] = [
   { label: 'After 5 min idle', description: 'Box default. Pausing keeps memory and disk; SSH wakes it.', value: 300 },
   { label: 'After 10 min idle', description: 'Pause after 10 idle minutes.', value: 600 },
@@ -25,6 +25,6 @@ export const autoPauseLabel = (seconds: number) => `after ${seconds / 60} min id
  *  `NETWORK` in guide.ts. */
 export async function chooseSettings(ask: Ask, active: () => boolean): Promise<MachineSettings | null> {
   if (!active()) return null
-  const idleSeconds = await pick(ask, 'Auto-pause', 'When should the sandbox pause itself? evot cannot change this later; the Box console can.', AUTO_PAUSE)
+  const idleSeconds = await pick(ask, 'Auto-pause', 'When should the sandbox pause itself? Change it later with `evot sandbox auto-pause`.', AUTO_PAUSE)
   return idleSeconds === null || !active() ? null : { idleSeconds }
 }

@@ -1,17 +1,63 @@
-import { personalBox } from './client.js'
-import { findMachine, listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, validName } from './machines.js'
+import { personalBox, type BoxRequest } from './client.js'
+import {
+  findMachine, listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, PORT_LINKS, portDomains, portLines,
+  publishPort, setAutoPause, setInternal, unpublishPort, validInternal, validName, validPort, type PortLink, type SandboxMachine,
+} from './machines.js'
 import { sandboxSsh } from './ssh.js'
 import { SANDBOX_USAGE } from './usage.js'
 
 type Ssh = typeof sandboxSsh
 
+/** Minutes of idleness before auto-pause, as Box accepts them. */
+const AUTO_PAUSE: Record<string, number> = { '5': 300, '10': 600, '30': 1800, off: 0 }
+
+/** A change to one named machine: what it sends, then what it reports. */
+type Change = (api: BoxRequest, target: SandboxMachine) => Promise<string>
+
+/** Parses `ACTION NAME ...ARGS` into a change, or null when it is not one. */
+function change(action: string, args: string[]): Change | null {
+  const [value, extra] = args
+  if ((action === 'pause' || action === 'stop' || action === 'resume') && args.length === 0) {
+    const done = { pause: 'Paused', stop: 'Stopped', resume: 'Resumed' }[action]
+    return async (api, target) => { await mutateMachine(api, target, action); return `${done} ${target.name}.` }
+  }
+  if (action === 'auto-pause' && args.length === 1 && Object.hasOwn(AUTO_PAUSE, value!)) {
+    const seconds = AUTO_PAUSE[value!]!
+    return async (api, target) => {
+      await setAutoPause(api, target, seconds)
+      return `${target.name} auto-pause: ${seconds ? `after ${seconds / 60} min idle` : 'off'}.`
+    }
+  }
+  if (action === 'internal' && args.length === 1 && validInternal(value)) {
+    return async (api, target) => {
+      await setInternal(api, target, value)
+      return value === 'none' ? `${target.name} left the internal network; no other sandbox reaches it.`
+        : `${target.name} joined internal network ${value}; other running sandboxes in it reach ${target.name}.internal on any TCP port.`
+    }
+  }
+  const port = Number(value)
+  if (action === 'publish' && (args.length === 1 || args.length === 2) && validPort(port) && (extra === undefined || PORT_LINKS.includes(extra as PortLink))) {
+    const link = (extra ?? 'workspace') as PortLink
+    return async (api, target) => {
+      await publishPort(api, target, port, link)
+      const [published, domains] = await Promise.all([findMachine(api, target.name), portDomains(api)])
+      const line = portLines({ ...published, ports: [port] }, domains)[0]!
+      return `Published ${target.name} port ${port}. ${line}` + (line.includes(' workspace preview: ') ? ' (opens for someone signed in to the Box console)' : '')
+    }
+  }
+  if (action === 'unpublish' && args.length === 1 && validPort(port)) {
+    return async (api, target) => { await unpublishPort(api, target, port); return `Unpublished ${target.name} port ${port}.` }
+  }
+  return null
+}
+
 /** Management plus SSH on an existing machine. Creation stays in the chat
  *  guide, where the user confirms the slot it takes. */
 export async function sandboxCommand(argv: string[], show: (text: string) => void, confirmDelete: (name: string) => Promise<boolean>, connect = personalBox, ssh: Ssh = sandboxSsh): Promise<number> {
-  const [action = 'list', name] = argv
+  const [action = 'list', name, ...args] = argv
   if (argv.length === 1 && (action === '--help' || action === 'help')) { show(SANDBOX_USAGE); return 0 }
   if (action === 'ssh') {
-    const command = argv[2] === '--' ? argv.slice(3).join(' ') : ''
+    const command = args[0] === '--' ? args.slice(1).join(' ') : ''
     if (!validName(name) || !command.trim()) { show(SANDBOX_USAGE); return 2 }
     try {
       const api = await connect()
@@ -23,21 +69,23 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
     }
   }
   const list = action === 'list' && argv.length <= 1
-  if (!list && !((action === 'pause' || action === 'delete') && argv.length === 2 && validName(name))) {
-    show(SANDBOX_USAGE); return 2
-  }
+  const remove = action === 'delete' && args.length === 0
+  const edit = validName(name) ? change(action, args) : null
+  if (!list && !(remove && validName(name)) && !edit) { show(SANDBOX_USAGE); return 2 }
   try {
     const api = await connect()
     if (list) {
       const machines = await listMachines(api)
-      show(machines.length ? machines.map(m => `${m.name} · ${machineSummary(m)}\n  ${machineSettings(m)}\n  ${machineUrl(m)}`).join('\n') : 'No personal sandboxes. Describe what you need in the evot chat.')
-    } else {
-      const target = await findMachine(api, name!)
-      if (action === 'delete' && !await confirmDelete(target.name)) { show('Deletion cancelled.'); return 1 }
-      if (action !== 'delete' && action !== 'pause') return 2
-      await mutateMachine(api, target, action)
-      show(`${action === 'pause' ? 'Paused' : 'Deleted'} ${target.name}.`)
+      const domains = machines.some(m => m.ports?.length) ? await portDomains(api) : {}
+      show(machines.length ? machines.map(m => [`${m.name} · ${machineSummary(m)}`, machineSettings(m), ...portLines(m, domains).map(p => `Port ${p}`), machineUrl(m)].join('\n  ')).join('\n')
+        : 'No personal sandboxes. Describe what you need in the evot chat.')
+      return 0
     }
+    const target = await findMachine(api, name!)
+    if (edit) { show(await edit(api, target)); return 0 }
+    if (!await confirmDelete(target.name)) { show('Deletion cancelled.'); return 1 }
+    await mutateMachine(api, target, 'delete')
+    show(`Deleted ${target.name}.`)
     return 0
   } catch (error) {
     show(error instanceof Error ? error.message : 'Sandbox command failed.')
