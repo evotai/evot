@@ -202,7 +202,12 @@ describe('directory layering', () => {
         if (to > from) upward.push(`${relative(root, file)} -> ${relative(root, target)}`)
       }
     }
-    expect(upward).toEqual([])
+    expect(upward, `allowed layers (lowest -> highest): ${LAYERS.join(' -> ')}`).toEqual([])
+  })
+
+  test('no inline test files under cli/src', () => {
+    const inlineTests = sources(root).filter(file => /\.(?:test|spec)\.(?:ts|tsx)$/.test(file))
+    expect(inlineTests, 'tests belong under cli/tests/, never inline in cli/src/').toEqual([])
   })
 })
 

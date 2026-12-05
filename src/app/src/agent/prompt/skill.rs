@@ -278,18 +278,14 @@ fn write_if_changed(path: &Path, content: &str) -> Result<(), SkillLoadError> {
         return Ok(());
     }
 
-    let temp_path = path.with_extension(format!(
-        "tmp-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::write(&temp_path, content).map_err(|source| SkillLoadError::Io {
-        path: temp_path.clone(),
-        source,
-    })?;
-    fs::rename(&temp_path, path).map_err(|source| SkillLoadError::Io {
-        path: path.to_path_buf(),
-        source,
+    crate::base::atomic_file::write_atomic(path, content.as_bytes()).map_err(|error| {
+        SkillLoadError::Io {
+            path: path.to_path_buf(),
+            source: match error {
+                crate::base::error::EvotError::Io(source) => source,
+                other => std::io::Error::other(other.to_string()),
+            },
+        }
     })
 }
 

@@ -804,6 +804,97 @@ fn historical_settings_readers_and_current_writer_agree() -> TestResult {
 }
 
 #[test]
+fn privacy_settings_rust_and_ts_contracts_match() -> TestResult {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let policy_src = std::fs::read_to_string(manifest.join("src/privacy/policy.rs"))?;
+    let parsed = syn::parse_file(&policy_src)?;
+    let mut rust_fields = BTreeSet::new();
+    for item in parsed.items {
+        let syn::Item::Struct(def) = item else {
+            continue;
+        };
+        if def.ident != "PrivacySettings" {
+            continue;
+        }
+        if let syn::Fields::Named(named) = def.fields {
+            for field in named.named {
+                if let Some(ident) = field.ident {
+                    rust_fields.insert(ident.to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        !rust_fields.is_empty(),
+        "failed to locate PrivacySettings struct fields in src/app/src/privacy/policy.rs"
+    );
+
+    let ts_path = manifest.join("../../cli/src/native/contracts/privacy.ts");
+    let ts_src = std::fs::read_to_string(&ts_path)?;
+
+    let extract_ts_keys = |marker: &str| -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+        let Some(start) = ts_src.find(marker) else {
+            return Err(format!("missing `{marker}` in {}", ts_path.display()).into());
+        };
+        let rest = &ts_src[start + marker.len()..];
+        let Some(open) = rest.find('{') else {
+            return Err(format!("missing opening brace after `{marker}`").into());
+        };
+        let body_start = &rest[open + 1..];
+        let mut depth = 1usize;
+        let mut end = None;
+        for (idx, ch) in body_start.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return Err(format!("unclosed block after `{marker}`").into());
+        };
+        let body = &body_start[..end];
+        let mut keys = BTreeSet::new();
+        for segment in body.split(['\n', ',']) {
+            let trimmed = segment.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                continue;
+            }
+            if let Some((raw_key, _)) = trimmed.split_once(':') {
+                let key = raw_key.trim().trim_end_matches('?').trim();
+                if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    keys.insert(key.to_string());
+                }
+            }
+        }
+        Ok(keys)
+    };
+
+    let ts_interface_fields = extract_ts_keys("export interface PrivacySettings")?;
+    let ts_schema_fields =
+        extract_ts_keys("export const privacySettings: Schema<PrivacySettings> = object(")?;
+
+    assert_eq!(
+        rust_fields, ts_interface_fields,
+        "Rust PrivacySettings fields drifted from TypeScript interface in cli/src/native/contracts/privacy.ts (update both and cli/tests/commands/privacy-command.test.ts)"
+    );
+    assert_eq!(
+        rust_fields, ts_schema_fields,
+        "Rust PrivacySettings fields drifted from TypeScript schema in cli/src/native/contracts/privacy.ts (update both and cli/tests/commands/privacy-command.test.ts)"
+    );
+    Ok(())
+}
+
+#[test]
 fn colliding_historical_tokens_fail_without_rebinding() -> TestResult {
     // Precomputed HMAC collision using only the public synthetic test key.
     // No brute-force search, live credentials, or format changes in the test.

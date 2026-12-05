@@ -93,17 +93,17 @@ async fn refreshed_key(provider: &str, config: &StreamConfig) -> Result<String, 
     let lock_path = super::models_cache_path()
         .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?
         .with_extension("refresh.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?;
-    let _file_lock =
-        tokio::task::spawn_blocking(move || fs2::FileExt::lock_exclusive(&lock).map(|_| lock))
-            .await
-            .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?
-            .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?;
+    let _file_lock = crate::base::blocking::blocking_io("auth refresh lock", move |_| {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        Ok(lock)
+    })
+    .await
+    .map_err(|_| ProviderError::Auth("Cloud credentials could not be read".into()))?;
     let select = |cache: &ModelsCache| {
         cache
             .response

@@ -237,6 +237,7 @@ async fn mixed_text_and_multiple_images_keep_their_order() -> TestResult {
     let tmp = TempDir::new()?;
     let (mut client, calls) = start(&tmp).await?;
     let session = new_session(&mut client, &tmp).await?;
+    // Synthetic 1x1 RGB (255, 0, 0) 8-bit PNG distinguishing two images in order.
     let red =
         base64::engine::general_purpose::STANDARD.encode(include_bytes!("../fixtures/acp/red.png"));
     let (response, _) = client
@@ -299,6 +300,7 @@ async fn oversized_image_is_resized_before_reaching_the_model() -> TestResult {
     let tmp = TempDir::new()?;
     let (mut client, calls) = start(&tmp).await?;
     let session = new_session(&mut client, &tmp).await?;
+    // Synthetic 2400x1200 solid RGB (64, 128, 192) 8-bit PNG exercising the 2000px resize cap.
     let wide = base64::engine::general_purpose::STANDARD
         .encode(include_bytes!("../fixtures/acp/wide.png"));
     let (response, _) = client

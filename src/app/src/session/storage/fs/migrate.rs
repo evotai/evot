@@ -116,16 +116,7 @@ fn write_migration(path: &Path, original: &[u8], migrated: &[u8]) -> Result<()> 
         Err(error) => return Err(EvotError::Io(error)),
     }
 
-    let temporary = appended_path(path, ".migrate.tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&temporary)?;
-    file.write_all(migrated)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, path)?;
+    crate::base::atomic_file::write_private_atomic(path, migrated)?;
     Ok(())
 }
 

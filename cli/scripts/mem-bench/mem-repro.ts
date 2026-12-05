@@ -1,9 +1,27 @@
-// Drive the real evot binary in a PTY against the fake OpenAI server and
-// sample RSS over a long tool-heavy session.
+// Drive the real `dist/evot` binary in a PTY against `fake-openai.ts` (one
+// large `bash` tool call per turn; requests without `tools` answer as
+// compaction summaries) and sample RSS/`footprint` every 5 s.
+// Run with `--help` for usage and environment knobs.
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log(`Usage: make build && cd cli && [ENV...] bun run scripts/mem-bench/mem-repro.ts
+
+Examples:
+  bun run scripts/mem-bench/mem-repro.ts                       # 300 turns, 200k window
+  CTX=1000000 FAKE_TURNS=400 bun run scripts/mem-bench/mem-repro.ts
+  EXPANDED=1 bun run scripts/mem-bench/mem-repro.ts            # ctrl+o view
+  KEEP_HOME=1 bun run scripts/mem-bench/mem-repro.ts           # keep logs for inspection
+  MallocStackLogging=malloc INSPECT_SECONDS=600 bun run scripts/mem-bench/mem-repro.ts
+    # then: malloc_history <pid> -callTree -invert
+
+Knobs: EVOT_TEST_BIN, FAKE_TURNS, FAKE_LINES, CTX, EXPANDED, MAX_SECONDS,
+       INSPECT_SECONDS, FAKE_PORT, DUMP_PTY, KEEP_HOME, MallocStackLogging`)
+  process.exit(0)
+}
 
 const EVOT_BIN = process.env.EVOT_TEST_BIN || join(import.meta.dirname, '..', '..', 'dist', 'evot')
 const PORT = Number(process.env.FAKE_PORT ?? 8787)

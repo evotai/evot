@@ -21,7 +21,7 @@ use Layer::Group;
 use Layer::Peers;
 
 /// A layered module: its path below `src` (empty for the crate root) and its
-/// layers, lowest first. Mirrors the Layering section of AGENTS.md.
+/// layers, lowest first. Source of truth for crate and submodule layering.
 struct Scope {
     path: &'static [&'static str],
     layers: &'static [Layer],
@@ -161,7 +161,7 @@ fn modules_only_depend_downward() -> TestResult {
     violations.dedup();
     assert!(
         violations.is_empty(),
-        "upward or sideways dependencies:\n{}",
+        "upward or sideways dependencies (see SCOPES in src/app/tests/base/architecture_test.rs):\n{}",
         violations.join("\n")
     );
     Ok(())
@@ -232,6 +232,212 @@ fn addon_uses_only_the_api_facade() -> TestResult {
         bypasses.is_empty(),
         "addon must reach the app through evot::api:\n{}",
         bypasses.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn mod_and_lib_files_contain_only_declarations_and_reexports() -> TestResult {
+    let roots = [
+        (
+            "src/app/src",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        ),
+        (
+            "cli/addon/src",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/addon/src"),
+        ),
+    ];
+    let mut violations = Vec::new();
+    for (label, root) in roots {
+        let mut files = Vec::new();
+        collect(&root, &mut files)?;
+        for file in files {
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !matches!(name, "mod.rs" | "lib.rs") {
+                continue;
+            }
+            let relative = file.strip_prefix(&root)?;
+            let text = std::fs::read_to_string(&file)?;
+            for item in dependency_paths::mod_file_logic_items(&text)? {
+                violations.push(format!("{label}/{}: {item}", relative.display()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "mod.rs / lib.rs must contain only module declarations and re-exports:\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn no_inline_tests_in_src() -> TestResult {
+    let roots = [
+        (
+            "src/app/src",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        ),
+        (
+            "cli/addon/src",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/addon/src"),
+        ),
+    ];
+    let mut violations = Vec::new();
+    for (label, root) in roots {
+        let mut files = Vec::new();
+        collect(&root, &mut files)?;
+        for file in files {
+            let relative = file.strip_prefix(&root)?;
+            let text = std::fs::read_to_string(&file)?;
+            for item in dependency_paths::inline_test_items(&text)? {
+                violations.push(format!("{label}/{}: {item}", relative.display()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "tests belong under tests/, never inline in src/:\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+struct AppIoGuard {
+    check_spawn_blocking: bool,
+    check_direct_writes: bool,
+    violations: Vec<String>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for AppIoGuard {
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        let segments: Vec<_> = node.segments.iter().map(|s| s.ident.to_string()).collect();
+        let refs: Vec<_> = segments.iter().map(String::as_str).collect();
+        if self.check_spawn_blocking && refs.last() == Some(&"spawn_blocking") {
+            self.violations.push("spawn_blocking".into());
+        }
+        if self.check_direct_writes {
+            match refs.as_slice() {
+                [.., "fs", "write"] => self.violations.push("fs::write".into()),
+                [.., "File", "create"] => self.violations.push("File::create".into()),
+                _ => {}
+            }
+        }
+        syn::visit::visit_path(self, node);
+    }
+
+    fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
+        if self.check_spawn_blocking {
+            if let syn::UseTree::Name(name) = tree {
+                if name.ident == "spawn_blocking" {
+                    self.violations.push("use spawn_blocking".into());
+                }
+            }
+        }
+        syn::visit::visit_use_tree(self, tree);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if self.check_direct_writes && node.method == "truncate" {
+            if let Some(syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Bool(flag),
+                ..
+            })) = node.args.first()
+            {
+                if flag.value {
+                    self.violations.push(".truncate(true)".into());
+                }
+            }
+        }
+        syn::visit::visit_expr_method_call(self, node);
+    }
+}
+
+#[test]
+fn blocking_work_uses_blocking_io() -> TestResult {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&src, &mut files)?;
+    let mut violations = Vec::new();
+    for file in files {
+        let relative = file.strip_prefix(&src)?;
+        if relative == Path::new("base/blocking.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)?;
+        let parsed = syn::parse_file(&text)?;
+        let mut guard = AppIoGuard {
+            check_spawn_blocking: true,
+            check_direct_writes: false,
+            violations: Vec::new(),
+        };
+        syn::visit::visit_file(&mut guard, &parsed);
+        for hit in guard.violations {
+            violations.push(format!("{}: {hit}", relative.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "in src/app, enter blocking filesystem work via crate::base::blocking::blocking_io(label, worker) (poll cancel.is_cancelled() and return crate::base::blocking::cancelled(label) on multi-file scans), never tokio::task::spawn_blocking directly:\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn state_writes_use_atomic_file() -> TestResult {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&src, &mut files)?;
+    let mut violations = Vec::new();
+    for file in files {
+        let relative = file.strip_prefix(&src)?;
+        if relative == Path::new("base/atomic_file.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)?;
+        let parsed = syn::parse_file(&text)?;
+        let mut guard = AppIoGuard {
+            check_spawn_blocking: false,
+            check_direct_writes: true,
+            violations: Vec::new(),
+        };
+        syn::visit::visit_file(&mut guard, &parsed);
+        for hit in guard.violations {
+            violations.push(format!("{}: {hit}", relative.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "in src/app, replace persistent files via crate::base::atomic_file (same-dir temp, flush/sync, atomic rename), never fs::write, File::create, or .truncate(true):\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn clean_test_modules_forbid_unwrap_and_expect() -> TestResult {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let clean_dirs = ["base", "privacy", "suggestion", "types", "unit"];
+    let mut files = Vec::new();
+    for dir in clean_dirs {
+        collect(&tests.join(dir), &mut files)?;
+    }
+    let mut violations = Vec::new();
+    for file in files {
+        let relative = file.strip_prefix(&tests)?;
+        let text = std::fs::read_to_string(&file)?;
+        for call in dependency_paths::unwrap_or_expect_calls(&text)? {
+            violations.push(format!("src/app/tests/{}: {call}", relative.display()));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "return TestResult and use `?` instead of unwrap()/expect() in clean test modules:\n{}",
+        violations.join("\n")
     );
     Ok(())
 }
