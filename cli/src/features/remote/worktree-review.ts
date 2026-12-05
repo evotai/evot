@@ -5,7 +5,7 @@ import { basename, resolve, sep } from 'node:path'
 import { html, parse } from 'diff2html'
 
 const fileLimit = 96, patchLimit = 128 * 1024, lineLimit = 2000
-export interface ReviewFile { name: string; status: string; note?: string; unified?: string; split?: string }
+export interface ReviewFile { name: string; status: string; lines?: { added:number; deleted:number }; note?: string; unified?: string; split?: string }
 export interface WorktreeReview { folder: string; branch: string; files: ReviewFile[]; message?: string }
 
 /** No request paths or shell commands: the shared terminal supplies its own cwd. */
@@ -53,8 +53,9 @@ export async function worktreeReview(cwd: string): Promise<WorktreeReview> {
           if (buf.includes(0)) { file.note = 'Binary file.'; continue }
           let text: string
           try { text = new TextDecoder('utf-8',{fatal:true}).decode(buf) } catch { file.note = 'Binary file.'; continue }
-          if (!text) { file.note = 'Empty file.'; continue }
-          const lines = text.replace(/\n$/,'').split('\n')
+          const lines = text ? text.replace(/\n$/,'').split('\n') : []
+          file.lines = {added:lines.length,deleted:0}
+          if (!lines.length) { file.note = 'Empty file.'; continue }
           if (lines.length > Math.min(700,linesLeft)) { file.note = 'Too large to preview.'; continue }
           patch = `diff --git a/file b/file\n--- /dev/null\n+++ b/file\n@@ -0,0 +1,${lines.length} @@\n${lines.map(s=>'+'+s).join('\n')}\n`
         } finally { await fd.close() }
@@ -64,6 +65,7 @@ export async function worktreeReview(cwd: string): Promise<WorktreeReview> {
       if (patch.length > bytesLeft || lines > Math.min(700,linesLeft) || patch.split('\n').some(s=>s.length>8000)) { file.note = 'Too large to preview.'; continue }
       bytesLeft -= patch.length; linesLeft -= lines
       const parsed = parse(patch)
+      file.lines = parsed.reduce((sum,f) => ({added:sum.added+f.addedLines,deleted:sum.deleted+f.deletedLines}), {added:0,deleted:0})
       if (!parsed.some(f=>f.blocks.length)) { file.note = 'No text changes.'; continue }
       const opts = {drawFileList:false, maxLineLengthHighlight:512, matchingMaxComparisons:1000}
       file.unified = html(parsed,{...opts,outputFormat:'line-by-line'})

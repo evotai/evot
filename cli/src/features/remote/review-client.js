@@ -15,23 +15,76 @@ function diffFragment(markup) {
   }
   return template.content;
 }
+function lineStats({added,deleted}) {
+  const stats = document.createElement('span'); stats.className = 'line-stats';
+  const plus = document.createElement('span'), minus = document.createElement('span');
+  plus.textContent = '+' + added; minus.textContent = '−' + deleted;
+  stats.title = `${added} lines added, ${deleted} lines deleted`;
+  stats.append(plus,' ',minus); return stats;
+}
+// Older terminals send only diff2html markup. Each real +/- line has one prefix
+// in either layout; word highlights, gutters and split placeholders do not count.
+function reviewLines(file, body) {
+  if (file.lines) return file.lines;
+  if (file.unified) return {
+    added:body.querySelectorAll('td.d2h-ins .d2h-code-line-prefix').length,
+    deleted:body.querySelectorAll('td.d2h-del .d2h-code-line-prefix').length,
+  };
+  if (file.note === 'No text changes.' || file.note === 'Empty file.') return {added:0,deleted:0};
+}
+function paintTotal(added, deleted, counted) {
+  const total = el('total'), n = added + deleted, files = snapshot.files.length;
+  total.replaceChildren();
+  if (!files && snapshot.message) return; // not a working tree
+  if (files && !counted) { total.textContent = 'Line count unavailable'; return; }
+  const partial = counted < files || !!snapshot.message;
+  total.append(`${n} ${n === 1 ? 'line' : 'lines'} ${partial ? 'counted' : 'changed'} · `, lineStats({added,deleted}));
+  if (partial) el('message').append(` ${counted} of ${files} listed files counted.`);
+}
+function expand(row, open) {
+  row.querySelector('.file-body').hidden = !open;
+  row.querySelector('.file-toggle').setAttribute('aria-expanded', String(open));
+}
+function jumpTo(index) {
+  const row = el('files').children[index]; expand(row,true);
+  row.querySelector('.file-toggle').focus({preventScroll:true}); row.scrollIntoView();
+}
+function stepButton(index, direction) {
+  const btn = document.createElement('button'); btn.className = 'file-step';
+  btn.textContent = direction > 0 ? '↓' : '↑';
+  btn.title = btn.ariaLabel = direction > 0 ? 'Next file' : 'Previous file';
+  const target = index + direction;
+  btn.disabled = target < 0 || target >= snapshot.files.length;
+  btn.onclick = () => jumpTo(target); return btn;
+}
 function paint() {
   const files = el('files'), jump = el('jump'); files.replaceChildren(); jump.replaceChildren(new Option('Files ('+snapshot.files.length+')',''));
   jump.hidden = snapshot.files.length < 2; el('layout').hidden = !snapshot.files.some(f=>f.unified);
   el('count').textContent = `${snapshot.files.length} ${snapshot.files.length === 1 ? 'file' : 'files'}`;
-  el('unified').setAttribute('aria-pressed',String(!split)); el('split').setAttribute('aria-pressed',String(split));
+  let added = 0, deleted = 0, counted = 0;
+  paintLayoutButtons();
   el('folder').textContent = [snapshot.folder,snapshot.branch].filter(Boolean).join(' · ');
   el('message').textContent = snapshot.message || (snapshot.files.length ? '' : 'Working tree clean.');
   for (const [i,file] of snapshot.files.entries()) {
-    const row = document.createElement('details'), title = document.createElement('summary'); row.open = true;
+    const row = document.createElement('section'), bar = document.createElement('div'), title = document.createElement('button'), body = document.createElement('div');
+    row.className = 'file'; bar.className = 'file-bar'; title.className = 'file-toggle'; body.className = 'file-body';
+    body.id = 'diff-' + i; title.setAttribute('aria-controls',body.id); title.setAttribute('aria-expanded','true');
+    title.onclick = () => expand(row,body.hidden);
     const name = document.createElement('span'), badge = document.createElement('span');
     name.className = 'filename'; name.textContent = file.name;
     badge.className = 'status'; badge.dataset.kind = file.status; badge.textContent = ({'?':'New',A:'Added',M:'Modified',D:'Deleted',R:'Renamed',T:'Type changed'})[file.status] || file.status;
-    title.append(name,badge); row.append(title);
-    if (file.unified) row.append(diffFragment(split ? file.split : file.unified));
-    else { const note = document.createElement('p'); note.className='note'; note.textContent=file.note; row.append(note); }
-    files.append(row); jump.add(new Option(file.name,String(i)));
+    title.append(name,badge);
+    bar.append(title); if (snapshot.files.length > 1) bar.append(stepButton(i,-1),stepButton(i,1));
+    if (file.unified) body.append(diffFragment(split ? file.split : file.unified));
+    else { const note = document.createElement('p'); note.className='note'; note.textContent=file.note; body.append(note); }
+    const lines = reviewLines(file,body);
+    if (lines) { added += lines.added; deleted += lines.deleted; counted++; title.append(lineStats(lines)); }
+    row.append(bar,body); files.append(row); jump.add(new Option(file.name,String(i)));
   }
+  paintTotal(added,deleted,counted);
+}
+function paintLayoutButtons() {
+  el('unified').setAttribute('aria-pressed',String(!split)); el('split').setAttribute('aria-pressed',String(split));
 }
 async function refresh() {
   el('refresh').disabled = true; el('message').textContent = 'Loading changes…';
@@ -39,7 +92,7 @@ async function refresh() {
     const token = sessionStorage.getItem('evot.remote'); if (!token || !terminal) throw Error('Open Changes from a connected chat.');
     const r = await fetch('/changes/snapshot',{headers:{Authorization:'Bearer '+token,'X-Evot-Terminal':terminal},cache:'no-store',signal:AbortSignal.timeout(20000)});
     if (!r.ok) {
-      if ([401,403,409].includes(r.status)) { snapshot=null; el('files').replaceChildren(); el('jump').hidden=el('layout').hidden=true; }
+      if ([401,403,409].includes(r.status)) { snapshot=null; for (const id of ['files','jump','count','total','folder']) el(id).replaceChildren(); el('jump').hidden=el('layout').hidden=true; }
       throw Error(r.status===404 ? 'Update the selected evot window to review changes.' : r.status===401 ? 'Reconnect in chat to review changes.' : 'Changes unavailable. Return to chat or try again.');
     }
     snapshot = await r.json(); paint();
@@ -47,11 +100,11 @@ async function refresh() {
   finally { el('refresh').disabled=false; }
 }
 el('refresh').onclick=refresh;
-el('jump').onchange=e=>{if(e.target.value!==''){const row=el('files').children[Number(e.target.value)];row.open=true;row.scrollIntoView();e.target.value='';}};
+el('jump').onchange=e=>{if(e.target.value!==''){jumpTo(Number(e.target.value));e.target.value='';}};
 for (const id of ['unified','split']) el(id).onclick=()=>{
   if (split === (id==='split')) return;
-  const rows = [...el('files').children], collapsed = rows.map(row=>!row.open);
-  split=id==='split';paint(); collapsed.forEach((closed,i)=>{if(closed)el('files').children[i].open=false;});
+  split=id==='split'; paintLayoutButtons();
+  snapshot.files.forEach((file,i)=>{if (file.unified) el('diff-'+i).replaceChildren(diffFragment(split ? file.split : file.unified));});
 };
 el('back').onclick=()=>{if(parent!==window)parent.postMessage('evot-close-changes', location.origin);else location.assign('/');};
 void refresh();
