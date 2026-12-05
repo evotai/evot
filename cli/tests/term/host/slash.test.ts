@@ -107,6 +107,23 @@ test.each([false, true])('skill commands reconcile metadata even when output fai
   expect(refreshed).toEqual(['skills', 'banner'])
 })
 
+test('sandbox list mirrors fresh text without opening a selector; requests keep the guided flow', async () => {
+  const h = harness(), actions: string[] = []
+  Object.assign(h.deps, {
+    backgroundTerminals: { guardSessionSwitch: () => false },
+    sandboxList: { describe: async () => ({title:'Sandboxes', rows:[], note:'No machines'}), open: () => actions.push('selector') },
+    startSandboxGuide: (text: string) => actions.push(text),
+    replCommands: { requestRender() {} },
+  })
+  Object.assign(h.deps.scrollback, { commandOutput: () => ({
+    commitLines: (lines: { text: string }[]) => actions.push(...lines.map(l => l.text)), requestRender() {},
+  }) })
+  await h.ctl.handleSlashInput('/sandbox list')
+  await h.ctl.handleSlashInput('/sandbox create a dev box')
+  await h.ctl.handleSlashInput('/sandbox')
+  expect(actions).toEqual(['Sandboxes\nNo machines', '/sandbox create a dev box', 'selector'])
+})
+
 test('bare /log, /_mem and /done opt into mirrored notices for Remote', async () => {
   const h = harness()
   const mirrored: [string, string, boolean | undefined][] = []

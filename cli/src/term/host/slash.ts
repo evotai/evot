@@ -2,6 +2,7 @@ import chalk from 'chalk'
 import { resolveCommand } from '../../commands/index.js'
 import { currentSessionShareMode } from '../../commands/share.js'
 import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/models/options.js'
+import { createCommandOutput } from '../widgets/command-output.js'
 import type { SandboxList } from '../../features/sandbox/list.js'
 import type { AskController } from './ask.js'
 import type { LoopSession } from '../../features/loop/session.js'
@@ -277,7 +278,11 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         deps.taskSession.create(text.trim(), args)
       }
     } else if (name === '/sandbox') {
-      if (args) deps.startSandboxGuide(text.trim())
+      if (args === 'list') {
+        const output = createCommandOutput(deps.scrollback.commandOutput(deps.replCommands.requestRender), 'sandbox')
+        const listing = await deps.sandboxList.describe()
+        if (listing !== null) output.list('sys-sandbox-list', listing)
+      } else if (args) deps.startSandboxGuide(text.trim())
       else void deps.sandboxList.open()
     } else if (name === '/loop') {
       deps.loopSession.handleCommand(text.trim(), args)

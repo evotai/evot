@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util'
-import { noticeHref } from '../../../ui/notice-layout.js'
+import { commandListText, noticeHref } from '../../../ui/notice-layout.js'
 import type { RemoteBlock, RemoteDiffRow, RemoteMessage } from '../../../features/remote/protocol.js'
 import type { OutputLine } from '../../../render/output.js'
 import { statusLineSlot } from '../status-line.js'
@@ -118,6 +118,13 @@ function commandNotice(lines: readonly OutputLine[]): RemoteMessage | null {
   const card = lines[0]?.toolCard
   if (card) return { role: 'notice', text, blocks: [{ kind: 'tool', state: card.state, text }] }
   const command: NonNullable<RemoteMessage['command']> = lines[0]?.preStyled ? { styled: true } : {}
+  const list = lines.length === 1 && lines[0]?.noticeList
+  // Only enrich the same bounded, public text that a legacy phone receives.
+  if (list && commandListText(list) === text) {
+    const {title, rows, note, error} = list
+    command.list = {title, rows:rows.map(({name, badge, detail, meta, url}) => ({name, badge, detail, meta, url})),
+      ...(note ? {note} : {}), ...(error ? {error:true} : {})}
+  }
   const spans = lines.length === 1 ? lines[0]?.noticeSpans : undefined
   if (spans && spans.length <= 128) {
     const visible = spans.map(({ text: raw, tone, link }) => {

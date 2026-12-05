@@ -2,9 +2,10 @@ import { browseWindow, handleBrowseListKey } from '../../ui/browse-window.js'
 import type { KeyEvent } from '../../ui/keys.js'
 import { createAppSelectorState } from '../../ui/selector-identity.js'
 import { wrapHyperlink } from '../../ui/hyperlink.js'
+import type { CommandList } from '../../ui/notice-layout.js'
 import type { SelectorState } from '../../ui/selector.js'
 import { personalBox, type BoxRequest } from './client.js'
-import { listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, resources, type SandboxMachine } from './machines.js'
+import { listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, resources, sandboxListing, type SandboxMachine } from './machines.js'
 
 const hints = [
   { keys: ['up', 'down'], action: 'select' }, { keys: '/', action: 'search' },
@@ -71,6 +72,15 @@ export class SandboxList {
     this.#listener = null
     this.host.show(this.#state(focus))
     if (!this.#api) await this.#load(focus)
+  }
+
+  /** Text surface: fresh read, no keyboard selector. Never publish across an account reset. */
+  async describe(): Promise<CommandList | null> {
+    const generation = this.#generation
+    let list: CommandList
+    try { list = sandboxListing(await listMachines(await this.connect()), 12) }
+    catch (error) { list = {title:'Personal sandboxes', rows:[], note:message(error), error:true} }
+    return generation === this.#generation ? list : null
   }
 
   async #load(focus?: string) {

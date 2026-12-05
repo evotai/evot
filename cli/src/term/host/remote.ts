@@ -681,6 +681,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
             active,
             host: remoteHost,
             workspace: phoneWorkspace(st.terminalBus, {
+              loadTranscript: id => deps.agent.loadTranscript(id),
               listSessions: limit => deps.agent.listSessions(limit),
               listSessionsWithText: limit => deps.agent.listSessionsWithText(limit),
               // Mirror the picker's `d`: cloud copy, local copy, then every cached list this TUI shows.

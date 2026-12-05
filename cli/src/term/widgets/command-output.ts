@@ -1,6 +1,6 @@
 import type { OutputLine } from '../../render/output.js'
 import { renderNoticeSpans } from '../../ui/command-notice.js'
-import type { NoticeSpan } from '../../ui/notice-layout.js'
+import { commandListText, type CommandList, type NoticeSpan } from '../../ui/notice-layout.js'
 import { createProgressBar, type ProgressBar, type ProgressBarOptions } from '../../ui/progress-bar.js'
 import { createProgressLine, type ProgressLine } from '../../ui/progress-line.js'
 
@@ -44,6 +44,10 @@ export function createCommandOutput(port: CommandOutputPort, command: string) {
   return {
     commit,
     progress,
+    list(id: string, list: CommandList) {
+      port.commitLines([{ ...commandOutputLine(id, commandListText(list)), noticeList:list }])
+      port.requestRender()
+    },
     bar: (options: ProgressBarOptions): ProgressBar => createProgressBar(progress(), options),
   }
 }

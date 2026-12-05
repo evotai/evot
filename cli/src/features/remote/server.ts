@@ -66,7 +66,7 @@ export function listenRemote(
         ...headers, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':reviewPage.csp,
       } })
       const enrollment = ['/device/challenge', '/device/prove', '/device/poll'].includes(path)
-      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
+      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/prompts', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
       const auth = req.headers.get('authorization'),
         authorized = () => !closed && (!options.active || options.active()) && access.authorized(auth)
       const unauthorized = () => fail(401, 'Pair again on the computer.')
@@ -76,6 +76,25 @@ export function listenRemote(
       const other = workspace && target && target !== workspace.bus.id ? target : null
       const shared = () => !workspace || !!other || workspace.bus.shared
       if ((path === '/state' || path === '/action') && !shared()) return fail(409, 'Terminal no longer shared.')
+      if (path === '/prompts') {
+        if (req.method !== 'GET') return fail(405,'Method not allowed')
+        const session = url.searchParams.get('session'), raw = url.searchParams.get('before')
+        if (!session || !/^[\w-]{1,128}$/.test(session) || (raw !== null && !/^\d{1,10}$/.test(raw))) return fail(400,'Invalid prompt history request.')
+        if (!workspace || !target || !shared()) return fail(409,'Select a shared window.')
+        // A private window's badge may name its session for occupancy purposes,
+        // but only a shared badge includes phase. Never read a caller-selected session by ID alone.
+        const selected = async () => {
+          const r = await workspace.bus.request(target,'/badge')
+          if (!r.ok) return false
+          const badge = await r.json()
+          return !!badge.phase && badge.session === session
+        }
+        if (!await selected()) return fail(409,'Window or session no longer shared.')
+        const page = await workspace.promptPage(session,raw === null ? null : Number(raw))
+        if (!await selected() || !shared()) return fail(409,'Window or session no longer shared.')
+        if (!authorized()) return unauthorized()
+        return page ? Response.json(page,{headers}) : fail(404,'Prompt history unavailable.')
+      }
       if (path === '/changes/snapshot') {
         if (req.method !== 'GET') return fail(405,'Method not allowed')
         if (!target || !workspace || !shared()) return fail(409,'Window no longer shared.')

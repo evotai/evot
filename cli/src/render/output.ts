@@ -308,6 +308,7 @@ export interface OutputLine {
   preStyled?: boolean
   /** Device-neutral presentation of a pre-styled command row. */
   noticeSpans?: readonly import('../ui/notice-layout.js').NoticeSpan[]
+  noticeList?: import('../ui/notice-layout.js').CommandList
   /** Explicitly safe counterpart of a transient local status line. */
   remoteStatusText?: string
   /** Tool line that is one row of a rendered diff; added/removed rows get

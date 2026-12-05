@@ -8,6 +8,18 @@ export interface NoticeSpan {
   link?: true
 }
 
+/** Display-only list shared by terminal text and compact browser cards. */
+export interface CommandList {
+  title: string
+  rows: { name: string; badge: string; detail: string; meta: string; url: string }[]
+  note?: string
+  error?: true
+}
+
+export function commandListText(list: CommandList): string {
+  return [list.title, ...list.rows.map(r => `${r.name} · ${r.badge}\n  ${r.detail}\n  ${r.meta}\n  ${r.url}`), list.note].filter(Boolean).join('\n')
+}
+
 export interface CommandNotice {
   message: string
   state?: 'info' | 'progress' | 'success' | 'error'

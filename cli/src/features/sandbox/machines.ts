@@ -1,3 +1,4 @@
+import type { CommandList } from '../../ui/notice-layout.js'
 import { BOX, type BoxRequest } from './client.js'
 
 export const validName = (name: unknown): name is string => typeof name === 'string' && /^[a-z0-9][a-z0-9._-]{0,47}$/i.test(name)
@@ -51,6 +52,14 @@ export async function listMachines(api: BoxRequest): Promise<SandboxMachine[]> {
   const { machines } = await api('/api/machines')
   if (!Array.isArray(machines)) throw Error('Invalid machine list from Box.')
   return machines.map(machine)
+}
+
+export function sandboxListing(machines: SandboxMachine[], limit = machines.length): CommandList {
+  const rows = machines.slice(0, limit).map(m => ({ name: m.name, badge: m.state,
+    detail: [m.source, resources(m)].filter(Boolean).join(' · '), meta: machineSettings(m), url: machineUrl(m) }))
+  const note = !rows.length ? 'No personal sandboxes. Describe what you need in the evot chat.'
+    : rows.length < machines.length ? `Showing ${rows.length} of ${machines.length} sandboxes.` : undefined
+  return { title: 'Personal sandboxes', rows, ...(note ? {note} : {}) }
 }
 
 export async function mutateMachine(api: BoxRequest, target: SandboxMachine, action: 'delete' | 'pause') {

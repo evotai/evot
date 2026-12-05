@@ -13,6 +13,7 @@ import { taskKeys } from './phone-task-keys.js';
 import { lastDraft, pendingDrafts, queueStrip } from './phone-queue.js';
 import { sessionOverview } from './phone-directory.js';
 import { renderHistory, updateToolAt } from './phone-history.js';
+import { promptPreview } from './phone-prompt-preview.js';
 import { conversationScroll } from './phone-scroll.js';
 import { fitConversationViewport } from './phone-viewport.js';
 import { navigation } from './phone-navigation.js';
@@ -41,8 +42,12 @@ const messageField = installTouchDraft($('draft'), max => notice(`Message limit:
 const renderCommandGhost = inlineCommandGhost(messageField, $('draftGhost'));
 fitConversationViewport($('conversation'));
 const compactComposer = $('compactComposer');
+const prompts = promptPreview({load:async (session,before) => {
+  const params = new URLSearchParams({session}); if (before != null) params.set('before',String(before));
+  return (await api('/prompts?'+params)).json();
+}, previous:$('previousTurn'), next:$('nextTurn'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText')});
 const transcript = conversationScroll({chat:$('chat'), seat:$('seat'), editor:$('composerContent'),
-  dock:compactComposer, write:$('writeMessage'), writeLabel:$('writeLabel'), jump:$('jump'), draft:messageField, isComposing:() => tab.composing, compactChanged:value => { shortcuts.setCompact(value); tab.setCompact(value); }});
+  dock:compactComposer, write:$('writeMessage'), writeLabel:$('writeLabel'), jump:$('jump'), draft:messageField, isComposing:() => tab.composing, compactChanged:value => { shortcuts.setCompact(value); tab.setCompact(value); prompts.setCompact(value); }});
 const askPanel = questionPanel($('questions'), action);
 const reminder = completionReminder($('completionSound'), () => inventory(), notice);
 const pickStart = new WeakMap();
@@ -278,6 +283,7 @@ function controls() {
   $('effort').disabled = !switchable || !$('effort').options.length;
   $('compose').hidden = !!view?.ask;
   askPanel.render(view?.ask, view?.generation, busy || !connected);
+  prompts.update(input && !view.ask && !busy && empty && !photos.count && !messageField.readOnly && $('commandMenu').hidden ? view : null);
   transcript.update(!!view && !view.ask, !empty || !!photos.count);
 }
 function models(m) {
@@ -470,7 +476,7 @@ async function api(path, body, extra = {}, signal, progress) {
     headers.Authorization = 'Bearer ' + token;
     if (touchMac) headers['X-Evot-Touch-Mac'] = '1';
   }
-  if (terminal && (path === '/state' || path === '/action' || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
+  if (terminal && (path === '/state' || path === '/action' || path.startsWith('/prompts?') || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
   if (path === '/state' && background.selected) headers['X-Evot-Background'] = background.selected;
   const binary = body instanceof Blob;
   if (body) headers['Content-Type'] = binary ? body.type : 'application/json';
@@ -798,6 +804,11 @@ function pullDraft(draftId) {
   })
     .finally(() => { item.pulling = false; $('draft').readOnly = false; $('draft').focus({preventScroll:true}); });
 }
+// Blurring the mobile editor can dismiss the keyboard and move Send between
+// pointerdown and click. Keep the draft focused; click alone admits the turn.
+$('send').onpointerdown = e => {
+  if (e.button === 0 && document.activeElement === messageField && !tab.composing) e.preventDefault();
+};
 $('send').onclick = () => submitMessage(view?.input, currentSuggestion()?.candidate);
 function bubblePhotos(bubble, previews) {
   bubble.querySelector('.bubble-images')?.remove();

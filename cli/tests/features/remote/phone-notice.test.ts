@@ -23,7 +23,10 @@ class Node {
 function render(text: string, command: NonNullable<RemoteMessage['command']>) {
   const root = new Node('div')
   paintCommandNotice(root, text, command)
-  return { root, nodes:root.childNodes.filter(node => node instanceof Node) }
+  const [heading, body] = root.childNodes as Node[]
+  expect(root.classList.has('command-notice')).toBe(true)
+  expect(heading?.text).toBe('Command result')
+  return { root:body!, nodes:body!.childNodes.filter(node => node instanceof Node) }
 }
 
 test('paints the shared layout literally, including tone, labels and detail whitespace', () => {
@@ -41,6 +44,20 @@ test('reads the legacy styled notice, while a new payload never infers meaning f
   expect(root.text).toBe(legacy.text)
   expect(nodes[0]?.dataset.tone).toBe('error')
   expect(render(legacy.text, {styled:true,spans:noticeResult(legacy.text)}).nodes[0]?.dataset.tone).toBe('body')
+})
+
+test('list cards keep three rows visible, safely link the console and fold the rest in place', () => {
+  const root = new Node('div'), row = {name:'<dev>', badge:'paused', detail:'1 vCPU', meta:'Auto-pause: off', url:'https://example.test/dev'}
+  paintCommandNotice(root, 'legacy', {list:{title:'Sandboxes', rows:[row,{...row,url:'javascript:alert(1)'},row,row]}})
+  const [head, first, unsafe, , more] = root.childNodes as Node[]
+  expect(head?.text).toBe('Sandboxes4')
+  expect((first?.childNodes.at(-1) as Node).href).toBe(row.url)
+  expect((unsafe?.childNodes as Node[]).some(n => n.tag === 'a')).toBe(false)
+  expect(more?.tag).toBe('details')
+  expect((more?.childNodes[0] as Node).tag).toBe('summary')
+  const error = new Node('div')
+  paintCommandNotice(error, '', {list:{title:'Sandboxes', rows:[], error:true, note:'Sign in first'}})
+  expect(error.childNodes[1]).toMatchObject({tag:'p',textContent:'Sign in first',dataset:{tone:'error'}})
 })
 
 test('both contracts only create links from visible valid destinations', () => {

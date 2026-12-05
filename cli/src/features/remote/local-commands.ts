@@ -13,6 +13,7 @@ export type RemoteLocalCommand =
   | 'update'
   | 'restart'
   | 'skill'
+  | 'sandbox'
   | 'privacy'
   | 'env'
 
@@ -47,6 +48,7 @@ const REMOTE_LOCAL_COMMANDS: Readonly<Record<string, RemoteCommandPolicy>> = {
   '/clip': { kind: 'clip', foreground: false, args: 'any' },
   '/update': { kind: 'update', foreground: true, args: 'none' },
   '/restart': { kind: 'restart', foreground: false, args: ['now', 'cancel'], usage: '/restart [now | cancel]' },
+  '/sandbox': { kind: 'sandbox', foreground: false, args: 'any' },
   '/skill': { kind: 'skill', foreground: true, args: 'any' },
   '/privacy': { kind: 'privacy', foreground: true, args: 'any' },
   '/env': { kind: 'env', foreground: true, args: 'any' },

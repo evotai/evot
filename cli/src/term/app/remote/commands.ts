@@ -70,6 +70,10 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
       || (policy.args === 'none' ? !cmd.args : !cmd.args || policy.args.includes(cmd.args))
     if (!accepted) throw new RemoteConflict(`Usage: ${policy.usage ?? cmd.name}`)
     switch (kind) {
+      case 'sandbox':
+        // The bare TUI command opens a keyboard selector. The phone needs its output, not the overlay.
+        if (!cmd.args || cmd.args.toLowerCase() === 'list') return {kind:'slash',text:'/sandbox list',foreground:true}
+        break
       case 'version':
         return { kind }
       case 'share': {

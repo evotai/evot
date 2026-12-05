@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
-import type { SessionMeta, SessionWithText } from '../../native/index.js'
+import { promptHistoryPage } from './prompt-history.js'
+import type { SessionMeta, SessionWithText, TranscriptItem } from '../../native/index.js'
 import { newestSessionsFirst } from '../../session/cloud-sessions.js'
 import { isInteractiveSession, sanitizeSessionTitle, shortenSessionCwd } from '../../session/resume.js'
 import { profileKey, validTerminal, type TerminalBus } from './discovery.js'
@@ -9,6 +10,7 @@ import { RemoteConflict } from './protocol.js'
 import { makePhoneTerminalRoom, phoneTerminalSlots } from './phone-terminal-slots.js'
 
 export interface WorkspaceSource {
+  loadTranscript?(session: string): Promise<TranscriptItem[]>
   listSessions(limit: number): Promise<SessionMeta[]>
   /** The same transcript text the TUI picker searches when the user types in /resume. */
   listSessionsWithText(limit: number): Promise<SessionWithText[]>
@@ -226,6 +228,10 @@ export function phoneWorkspace(
     }
     throw new RemoteConflict('The window is still starting or failed. Check Sessions before retrying.')
   }
-  return { bus, list, catalog, resolveSession, open, remove, folders: async () => (await folders()).list }
+  async function promptPage(session: string, before: number | null) {
+    if (!source.loadTranscript) return null
+    return promptHistoryPage(await source.loadTranscript(session),before)
+  }
+  return { bus, list, catalog, resolveSession, open, remove, promptPage, folders: async () => (await folders()).list }
 }
 export type PhoneWorkspace = ReturnType<typeof phoneWorkspace>

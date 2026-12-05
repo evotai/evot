@@ -183,7 +183,8 @@ export function sessionOverview({ api, selected, selectedSession, choose, closeD
     heading.append(title);
     if (r.gateway === true) {
       const badge = document.createElement('span');
-      badge.className = 'terminal-gateway'; badge.textContent = 'Gateway';
+      badge.className = 'terminal-gateway';
+      badge.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1.5"/><rect x="2" y="9" width="12" height="5" rx="1.5"/><path d="M4.5 4.5h2m-2 7h2"/></svg>Gateway';
       badge.title = 'Hosts the Remote gateway'; heading.append(badge);
     }
     const badge = document.createElement('span');

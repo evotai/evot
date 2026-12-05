@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { RemoteMessage } from '../../../../src/features/remote/protocol.js'
 import { renderNoticeSpans } from '../../../../src/ui/command-notice.js'
-import { layoutCommandNotice, noticeResult } from '../../../../src/ui/notice-layout.js'
+import { commandListText, layoutCommandNotice, noticeResult } from '../../../../src/ui/notice-layout.js'
 import { ConversationTail } from '../../../../src/term/app/remote/conversation.js'
 import legacyNotice from '../../../fixtures/contracts/remote-notice-legacy.json'
 
@@ -44,6 +44,20 @@ test('the projection carries only visible text with safe styles and links', () =
   expect(history.messages[0]).toEqual({role:'notice',text:link,command:{styled:true}})
   history.replaceCommand('progress', 'javascript:alert(1)', [{text:'javascript:alert(1)',link:true}])
   expect(history.messages[0]?.command).toEqual({styled:true,spans:[{text:'javascript:alert(1)'}]})
+})
+
+test('list cards are additive to the historical notice contract and never bypass text projection', () => {
+  const history = new ConversationTail()
+  const list = {title:'Personal sandboxes', rows:[{name:'dev', badge:'paused', detail:'1 vCPU', meta:'Network: open', url:'https://example.test/dev'}]}
+  const text = commandListText(list)
+  const line = {id:'list', kind:'system' as const, text, preStyled:true, noticeList:list}
+  history.commitCommand([line])
+  const current = JSON.parse(JSON.stringify(history.messages[0])) as RemoteMessage
+  expect(current.command?.list).toEqual(list)
+  // Strictly compare the fields consumed by the historical reader (no knowledge of list).
+  expect({role:current.role, text:current.text, command:{styled:current.command?.styled}}).toStrictEqual({role:'notice', text:'Personal sandboxes\ndev · paused\n  1 vCPU\n  Network: open\n  https://example.test/dev', command:{styled:true}})
+  history.commitCommand([{...line, text:'Public summary'}])
+  expect(history.messages.at(-1)?.command?.list).toBeUndefined()
 })
 
 test('large outputs fall back to bounded plain text without hidden spans', () => {
