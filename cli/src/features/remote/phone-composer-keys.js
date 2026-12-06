@@ -15,8 +15,9 @@ export function draftHintText(empty, view, preview, queuedCount) {
   if (!empty) return '';
   if (preview) return preview.text;
   if (queuedCount) return `${queuedCount} ${queuedCount === 1 ? 'message' : 'messages'} queued`;
+  if (view && !view.input) return 'Waiting for computer…';
   if (view?.input === 'steer') return 'Steer the active run…';
-  return view?.slashHints || view?.commands?.length ? 'Ask anything, or type / for commands…' : 'Ask anything about this project…';
+  return view?.slashHints || view?.commands?.length ? 'Ask anything, / for commands' : 'Ask anything about this project…';
 }
 
 export function tabIntent(view, draft, cursor, {choices, photos, ghost}) {

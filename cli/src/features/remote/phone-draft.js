@@ -10,9 +10,14 @@ export function installTouchDraft(textarea, limitReached) {
   class MessageDraft extends HTMLElement {
     get value() { return draftLayout(this).text; }
     set value(text) {
-      this.textContent = text;
+      const value = String(text ?? '');
+      const active = document.activeElement === this;
+      this.textContent = value;
       // Represent the final empty line separately from the real newline in the text.
-      if (text.endsWith('\n')) this.append(document.createElement('br'));
+      if (value.endsWith('\n')) this.append(document.createElement('br'));
+      // Match native textarea: assigning `.value` moves the caret to the end so
+      // programmatic shortcuts (`/help`, `/model `, `/resume `) keep the panel open.
+      if (active) this.setSelectionRange(value.length, value.length);
     }
     get maxLength() { return textarea.maxLength; }
     get readOnly() { return this.contentEditable === 'false'; }

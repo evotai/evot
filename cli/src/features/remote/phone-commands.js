@@ -3,6 +3,7 @@ import { isSessionIdPrefix, normalizeResumeQuery } from '../../session/resume-qu
 import { matchCatalogPrefix, resolveSpelling, slashCompletion } from '../composer/slash-completion.js';
 import { argumentCompletion } from '../composer/command-arguments.js';
 import { remoteLocalCommand } from './local-commands.js';
+import { commandIcon, menuIcon, pickerTarget } from './phone-picker.js';
 
 function legacyCommand(token, commands) {
   return commands?.find(c => token.startsWith(c.prefix) && c.name.toLowerCase().startsWith(token));
@@ -22,11 +23,16 @@ export function phoneLocalCommand(text, hints) {
   const name = hints ? currentCommand(token, hints)?.name : token;
   return remoteLocalCommand(name) ? name : null;
 }
-export function phoneShortcut(text, commands, hints) {
-  const [token, ...rest] = text.trim().split(/\s+/), key = token.toLowerCase();
+/** The phone control a command token maps to (`sessions`, `new`, `model`, `help`), if any. */
+export function shortcutKind(token, commands, hints) {
+  const key = token.toLowerCase();
   const canonical = hints && currentCommand(key, hints)?.name;
   const command = hints ? commands?.find(c => c.name === canonical) : legacyCommand(key, commands);
-  const kind = command?.shortcut;
+  return command?.shortcut ?? null;
+}
+export function phoneShortcut(text, commands, hints) {
+  const [token, ...rest] = text.trim().split(/\s+/);
+  const kind = shortcutKind(token, commands, hints);
   if (!kind) return null;
   const args = rest.join(' ');
   if (kind === 'sessions') {
@@ -52,7 +58,12 @@ export function sharedChoices(text, cursor, hints) {
   if (args) return {items: args.items.map(item => ({label:item.label, detail:item.description, value:item.value})),
     hint, note:args.note, start:args.start, end:args.end, replacement:null};
   const start = lineStart + indent + (slash?.wordStart ?? 0);
-  return {items:slash?.choices ?? [], hint, start, end:cursor, replacement:slash?.replacement ?? null};
+  const items = (slash?.choices ?? []).map(item => {
+    if (item.detail || item.label.startsWith('/')) return item;
+    const match = catalog.find(c => c.name === `/${item.label}`);
+    return match ? { ...item, detail: match.description } : item;
+  });
+  return {items, hint, start, end:cursor, replacement:slash?.replacement ?? null};
 }
 
 // Fallback for windows predating the shared grammar; the original field is unchanged.
@@ -84,6 +95,45 @@ export function commandChoices(text, commands, models = []) {
   return { items, hint };
 }
 
+/** Commands available in Remote, grouped for the /help sheet. */
+export function helpEntries(view, query = '') {
+  const q = String(query ?? '').trim().toLowerCase().replace(/^\//, '');
+  const catalog = view?.slashHints?.catalog;
+  const forked = !!view?.slashHints?.forked;
+  const raw = catalog?.length
+    ? catalog.filter(c => {
+      if (c.hintWhenForked && !forked && !q) return false;
+      if (c.name === '/_mem' && !q) return false;
+      return c.handler === 'skill' || !!shortcutKind(c.name, view.commands, view.slashHints) || !!remoteLocalCommand(c.name);
+    })
+    : (view?.commands ?? []).map(c => ({
+      name: c.name, description: c.description || '', arguments: c.arguments,
+      handler: c.shortcut ? 'builtin' : 'skill', aliases: [],
+    }));
+  const seen = new Set();
+  const entries = [];
+  for (const c of raw) {
+    if (seen.has(c.name)) continue;
+    seen.add(c.name);
+    const shortcut = shortcutKind(c.name, view?.commands, view?.slashHints);
+    if (shortcut === 'help' && !q) continue;
+    const hay = [c.name, ...(c.aliases ?? []), c.description].join(' ').toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    const args = (c.arguments ?? []).join(' · ');
+    entries.push({
+      name: c.name,
+      description: c.description || '',
+      args,
+      shortcut,
+      group: c.handler === 'skill' ? 'Skills' : shortcut ? 'Quick pickers' : 'Commands',
+      icon: commandIcon(c.name, c.handler),
+    });
+  }
+  const order = { 'Quick pickers': 0, Commands: 1, Skills: 2 };
+  entries.sort((a, b) => order[a.group] - order[b.group]);
+  return entries;
+}
+
 export function phoneCompletion(text, cursor, end, view) {
   if (!view || cursor !== end) return null;
   if (view.slashHints) return sharedChoices(text, cursor, view.slashHints);
@@ -95,10 +145,30 @@ export function phoneCompletion(text, cursor, end, view) {
     hint:suffix || (hint ? `  ${hint}` : items.length > 1 ? `  [${items.map(item => item.label).join('  ')}]` : '')};
 }
 
-/** A passive ghost is never a menu. Only Tab (or the touch completion key)
- * opens choices, so typing, Enter, and caret navigation stay native. */
-export function commandMenu(draft, panel, changed) {
+/** The menu opens by itself while the first word is a command or one literal
+ * argument is being typed, as on the TUI's slash line. A longer line is prose. */
+export function autoOpens(text, cursor, end) {
+  return cursor === end && cursor === text.length && /^\/\S*(?:\s\S*)?$/u.test(text);
+}
+
+function catalogHandler(label, view) {
+  const token = label.toLowerCase();
+  const hint = view?.slashHints?.catalog?.find(c => c.name === token || c.aliases?.includes(token));
+  if (hint) return hint.handler;
+  const legacy = view?.commands?.find(c => c.name === token);
+  return legacy && !legacy.shortcut ? 'skill' : 'builtin';
+}
+
+/**
+ * The one panel above the composer. Commands, their literal arguments and the
+ * pickers that choose something (sessions, models, folders) share its rows:
+ * icon, name, a muted detail and an optional right-hand note. The draft is the
+ * search field; Esc, a tap elsewhere or editing past the command closes it.
+ */
+export function commandMenu(draft, panel, changed, pickers = null) {
   let painted = '', source = '', dismissed = null, opened = false, selected = 0, edit = null;
+  let forced = null, picker = null, rows = [], listKey = '';
+  const doc = panel.ownerDocument;
   function highlight(scroll) {
     const buttons = panel.querySelectorAll('button');
     buttons.forEach((b,i) => b.toggleAttribute('data-current', i === selected));
@@ -111,63 +181,144 @@ export function commandMenu(draft, panel, changed) {
     opened = false;
     draft.focus({preventScroll:true}); applyEdit(draft,{start,end,text}); changed();
   }
+  function pick(i) {
+    const row = rows[i];
+    if (!row || row.disabled) return;
+    if (!picker) { apply(row.value); return; }
+    const target = picker;
+    forced = null; pickers.run(target, row); changed();
+  }
+  function row(item, i, view) {
+    const b = doc.createElement('button'); b.type = 'button'; b.id = `completion-${i}`;
+    if (item.disabled) b.disabled = true;
+    if (item.current) b.setAttribute('aria-current', 'true');
+    const icon = doc.createElement('i'); icon.className = 'menu-icon';
+    icon.innerHTML = menuIcon(item.icon ?? (item.label.startsWith('/') ? commandIcon(item.label, catalogHandler(item.label, view)) : 'option'));
+    const name = doc.createElement('strong'); name.textContent = picker ? item.label : item.label.replace(/^\//, '');
+    b.append(icon, name);
+    if (item.detail) { const detail = doc.createElement('span'); detail.textContent = item.detail; b.append(detail); }
+    // agy's trailing label: the row's own note (a time, a count), else its group.
+    const handler = !picker && item.label.startsWith('/') ? catalogHandler(item.label, view) : null;
+    const trailing = item.meta || item.group || (handler === 'skill' ? 'Skill' : '');
+    if (trailing || item.current) {
+      const end = doc.createElement('small'); end.className = 'menu-end';
+      if (trailing) {
+        const label = doc.createElement('span'); label.className = 'menu-trailing'; label.textContent = trailing;
+        if (!item.meta) label.dataset.group = '';
+        end.append(label);
+      }
+      if (item.current) { const check = doc.createElement('span'); check.className = 'menu-check'; check.textContent = '✓'; end.append(check); }
+      b.append(end);
+    }
+    b.onmousedown = e => e.preventDefault(); // keep the software keyboard and caret
+    b.onclick = () => pick(i);
+    b.onfocus = b.onmouseenter = () => { selected = i; highlight(false); };
+    return b;
+  }
   function render(view) {
     const {value, selectionStart:cursor, selectionEnd:end} = draft;
     const next = JSON.stringify([value,cursor,end]);
+    if (source !== next) forced = null;
     if (source !== next || !view) { source = next; opened = false; }
+    if (!view) forced = null;
     if (dismissed !== source) dismissed = null;
-    edit = dismissed === null ? phoneCompletion(value,cursor,end,view) : null;
-    const items = opened ? edit?.items ?? [] : [], note = opened ? edit?.note : '';
-    const key = JSON.stringify([items, note]);
+    const shortcut = token => shortcutKind(token, view?.commands, view?.slashHints);
+    picker = view && dismissed === null && pickers ? forced ?? pickerTarget(value, cursor, end, shortcut) : null;
+    edit = !picker && dismissed === null ? phoneCompletion(value,cursor,end,view) : null;
+    let note = '', status = null;
+    if (picker) {
+      const list = pickers.list(picker, view);
+      rows = list.rows; status = list.status ? {text:list.status, loading:!!list.loading} : null;
+    } else {
+      pickers?.close();
+      const shown = opened || (!!view && autoOpens(value, cursor, end));
+      rows = shown ? edit?.items ?? [] : []; note = shown ? edit?.note ?? '' : '';
+    }
+    const key = JSON.stringify([picker, rows, note, status]);
     if (key === painted) return;
     painted = key;
-    panel.replaceChildren(); panel.hidden = !items.length && !note;
-    const doc = panel.ownerDocument;
+    const list = picker ? `${picker.kind}:${picker.query}` : source;
+    const fresh = list !== listKey; listKey = list;
+    const scroll = panel.scrollTop;
+    panel.replaceChildren(); panel.hidden = !rows.length && !note && !status;
+    panel.toggleAttribute('data-picker', !!picker);
     if (note) {
-      const line = doc.createElement('small'); line.textContent = note; panel.append(line);
+      const line = doc.createElement('small'); line.className = 'menu-status'; line.textContent = note; panel.append(line);
     }
-    selected = 0;
-    for (const [i,item] of items.entries()) {
-      const b = doc.createElement('button'); b.type = 'button'; b.id = `completion-${i}`;
-      const name = doc.createElement('strong'); name.textContent = item.label; b.append(name);
-      if (item.detail) { const detail = doc.createElement('span'); detail.textContent = item.detail; b.append(detail); }
-      b.onmousedown = e => e.preventDefault(); // keep the software keyboard and caret
-      b.onclick = () => apply(item.value);
-      b.onfocus = () => { selected = i; highlight(false); };
-      panel.append(b);
+    for (const [i,item] of rows.entries()) panel.append(row(item, i, view));
+    if (status) {
+      const line = doc.createElement('div'); line.className = 'menu-status'; line.setAttribute('role', 'status');
+      if (rows.length) line.dataset.afterRows = '';
+      if (status.loading) {
+        const glyph = doc.createElement('evot-activity'); glyph.setAttribute('data-running', ''); glyph.setAttribute('aria-hidden', 'true');
+        line.append(glyph);
+      }
+      line.append(status.text); panel.append(line);
     }
-    panel.scrollTop = 0; highlight(false);
+    if (fresh) { selected = 0; panel.scrollTop = 0; }
+    else { selected = Math.min(selected, Math.max(0, rows.length - 1)); panel.scrollTop = scroll; }
+    highlight(false); edges();
+  }
+  // Fade only the edge that has more to scroll, as agy's menu does.
+  function edges() {
+    const more = panel.scrollHeight > panel.clientHeight;
+    panel.toggleAttribute('data-fade-top', more && panel.scrollTop > 4);
+    panel.toggleAttribute('data-fade-bottom', more && panel.scrollTop + panel.clientHeight < panel.scrollHeight - 4);
+  }
+  function close() {
+    if (panel.hidden && !edit?.hint) return false;
+    dismissed = source; forced = null; opened = false; changed(); return true;
   }
   function dismiss() {
-    if (panel.hidden && !edit?.hint) return false;
-    dismissed = source; opened = false; draft.focus({preventScroll:true}); changed(); return true;
+    if (!close()) return false;
+    draft.focus({preventScroll:true}); return true;
   }
   function browse() {
     if (!edit?.items.length && !edit?.note) return false;
     opened = true; changed(); return true;
   }
   function complete() {
-    if (opened && edit?.items[selected]) apply(edit.items[selected].value);
+    if (picker) pick(selected);
+    else if (!panel.hidden && rows[selected]) apply(rows[selected].value);
     else if (edit?.replacement != null && edit.replacement !== draft.value.slice(edit.start,edit.end)) {
       const many = edit.items.length > 1;
       apply(edit.replacement);
       if (many) browse();
     } else browse();
   }
+  /** Open a picker without touching the draft, as the model button does. A second tap closes it. */
+  function open(kind) {
+    if (forced?.kind === kind && !panel.hidden) { close(); return; }
+    forced = {kind, query:'', forced:true}; dismissed = null; changed();
+  }
   function keydown(e) {
     if (e.isComposing || e.keyCode === 229 || panel.hidden || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return false;
-    const count = edit?.items.length ?? 0;
+    const count = rows.length;
     if (!count) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
       draft.focus({preventScroll:true}); highlight(true);
     } else if (e.key === 'Enter' && e.target === draft) {
+      // A fully typed choice runs as typed; Enter only completes a partial word.
+      const typed = !picker && edit && rows[selected]?.value.trim().toLowerCase() === draft.value.slice(edit.start, edit.end).trim().toLowerCase();
+      if (typed) return false;
       if (!e.repeat) complete();
     } else return false;
     e.preventDefault(); return true;
   }
   panel.addEventListener('keydown', keydown);
-  return { render, keydown, dismiss, complete, browse,
+  // Paging: the end of a picker list loads the next page.
+  panel.addEventListener('scroll', () => {
+    edges();
+    if (picker && panel.scrollHeight > panel.clientHeight && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 24) pickers.more(picker);
+  }, {passive:true});
+  // A tap outside the panel and the draft closes it, without raising the keyboard.
+  doc.addEventListener?.('pointerdown', e => {
+    if (panel.hidden || panel.contains(e.target) || e.target === draft || draft.contains?.(e.target)
+      || e.target.closest?.('[data-picker-trigger],#send')) return;
+    close();
+  });
+  return { render, keydown, dismiss, complete, browse, open,
     get hint() { return panel.hidden ? edit?.hint || '' : ''; },
-    get hasChoices() { return !!(edit?.items.length || edit?.note); } };
+    get hasChoices() { return picker ? rows.length > 0 : !!(edit?.items.length || edit?.note); } };
 }

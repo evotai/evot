@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import { enterIntent } from '../../../src/features/remote/phone-editor.js'
-import { commandMenu, phoneCompletion } from '../../../src/features/remote/phone-commands.js'
+import { commandMenu, helpEntries, phoneCompletion } from '../../../src/features/remote/phone-commands.js'
 import { composerTab, draftHintText, inlineSuggestion, tabIntent } from '../../../src/features/remote/phone-composer-keys.js'
-import { phoneCommandHints } from '../../../src/term/app/remote/commands.js'
+import { phoneCommandHints, phoneCommands } from '../../../src/term/app/remote/commands.js'
 import old from '../../fixtures/contracts/remote-composer-legacy.json'
 
 const running = {...old,input:'steer',composerKeys:{queue:true},commands:[{name:'/review',prefix:'/rev'}]}
@@ -28,6 +28,7 @@ test('only one line of guidance owns the empty field, and none paints over typin
   expect(draftHintText(true, running, {text:'· nothing to suggest · ⇥ retry'}, 0)).toBe('· nothing to suggest · ⇥ retry')
   expect(draftHintText(true, running, null, 2)).toBe('2 messages queued')
   expect(draftHintText(true, running, null, 0)).toBe('Steer the active run…')
+  expect(draftHintText(true, {...old, input:null}, null, 0)).toBe('Waiting for computer…')
 })
 
 test('Tab never submits an idle/legacy draft, an unfinished command or a file completion', () => {
@@ -92,19 +93,26 @@ test('tapping a suggestion inserts only the current candidate, without cycling o
   draft.value = ''; tab.render(old,true,0,'Second'); tab.accept(); expect(draft.value).toBe('')
 })
 
-test('slash hints stay inline; only explicit completion opens a menu or edits the draft', () => {
+function menuHarness(view: object, pickers: unknown = null) {
   const doc = {createElement: (tag: string) => new Element(tag)}
   class Element {
     ownerDocument = doc
     children: Element[] = []
+    attributes: Record<string, string> = {}
     hidden = true
+    disabled = false
     textContent = ''
+    innerHTML = ''
+    className = ''
+    dataset: Record<string, string> = {}
+    scrollTop = 0
     onclick?: () => void
     constructor(readonly tag: string) {}
     addEventListener() {}
-    append(child: Element) { this.children.push(child) }
+    append(...children: (Element | string)[]) { for (const child of children) if (typeof child !== 'string') this.children.push(child) }
     replaceChildren() { this.children.length = 0 }
     querySelectorAll(tag: string) { return this.children.filter(child => child.tag === tag) }
+    setAttribute(name: string, value: string) { this.attributes[name] = value }
     toggleAttribute() {}
     scrollIntoView() {}
   }
@@ -116,25 +124,64 @@ test('slash hints stay inline; only explicit completion opens a menu or edits th
       this.value = this.value.slice(0,start) + text + this.value.slice(end)
       this.setSelectionRange(start+text.length,start+text.length)
     }}
-  const view = {slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
-  const commands = commandMenu(draft,panel,() => commands.render(view))
+  const commands = commandMenu(draft,panel,() => commands.render(view),pickers as never)
   const type = (text: string) => { draft.value = text; draft.setSelectionRange(text.length,text.length); commands.render(view) }
   const press = (key:string) => commands.keydown({key,target:draft,preventDefault(){}})
+  const labels = () => panel.querySelectorAll('button').map(b => b.children.find(c => c.tag === 'strong')?.textContent)
+  return {panel, draft, commands, type, press, labels}
+}
+
+test('the command panel opens while the first word or one argument is typed; prose stays inline', () => {
+  const view = {slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
+  const {panel, draft, commands, type, press, labels} = menuHarness(view)
+  type('/sha')
+  expect(panel.hidden).toBe(false); expect(labels()).toEqual(['share']) // the slash is already in the draft
   type('/share pu')
-  expect(commands.hint).toBe('blic'); expect(panel.hidden).toBe(true)
-  expect(press('Enter')).toBe(false); expect(press('ArrowDown')).toBe(false)
-  expect(draft.value).toBe('/share pu')
-  commands.complete()
+  expect(panel.hidden).toBe(false); expect(commands.hint).toBe(''); expect(labels()).toEqual(['public'])
+  expect(press('Enter')).toBe(true)
   expect(draft.value).toBe('/share public '); expect(panel.hidden).toBe(true)
+  type('/share public')
+  expect(press('Enter')).toBe(false) // a fully typed choice runs as typed
   type('/share ')
-  expect(commands.hint).toBe('  [public  team  private  off  list]'); expect(panel.hidden).toBe(true)
-  commands.complete()
-  expect(panel.hidden).toBe(false); expect(commands.hint).toBe(''); expect(draft.value).toBe('/share ')
+  expect(labels()).toEqual(['public','team','private','off','list'])
   expect(press('ArrowDown')).toBe(true); expect(press('Enter')).toBe(true)
   expect(draft.value).toBe('/share team '); expect(panel.hidden).toBe(true)
-  type('/share pr'); expect(commands.dismiss()).toBe(true); expect(commands.hint).toBe('')
+  type('/share pr'); expect(commands.dismiss()).toBe(true); expect(panel.hidden).toBe(true)
   expect(draft.value).toBe('/share pr')
-  type('/share p'); expect(commands.hint).toContain('private')
+  type('/share p'); expect(panel.hidden).toBe(false) // editing reopens it
+  type('/share pu with more words'); expect(panel.hidden).toBe(true)
+  type('note\n/share pu'); expect(panel.hidden).toBe(true)
+})
+
+test('picker commands list their choices in the same panel, and a row runs its action', () => {
+  const view = {commands:phoneCommands([]),slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
+  const runs: string[] = [], targets: unknown[] = []
+  const pickers = {
+    list: (target: {kind: string, query: string}) => { targets.push(target); return {rows:[
+      {key:'a', icon:'model', label:`${target.kind} one`, group:'local', current:true},
+      {key:'b', icon:'model', label:`${target.kind} two`, group:'local', detail:'slow'},
+    ], status:''} },
+    run: (target: {kind: string, forced?: boolean}, row: {label: string}) => { runs.push(`${target.kind}${target.forced ? '!' : ''}:${row.label}`) },
+    more: () => false, close: () => {},
+  }
+  const {panel, type, press, commands, labels} = menuHarness(view, pickers)
+  type('/resume ab')
+  expect(targets.at(-1)).toEqual({kind:'sessions', query:'ab'}); expect(labels()).toEqual(['sessions one','sessions two'])
+  // agy's trailing label: a row's group sits at its right edge, after any current-choice check.
+  const end = (i: number) => panel.querySelectorAll('button')[i]!.children.find(c => c.className === 'menu-end')!
+  expect(end(0).children.map(c => [c.className, c.textContent])).toEqual([['menu-trailing','local'], ['menu-check','✓']])
+  expect(end(1).children.map(c => c.textContent)).toEqual(['local'])
+  expect(panel.querySelectorAll('button')[0]?.attributes['aria-current']).toBe('true')
+  expect(press('ArrowDown')).toBe(true); expect(press('Enter')).toBe(true)
+  expect(runs).toEqual(['sessions:sessions two'])
+  type('/model '); expect(labels()).toEqual(['model one','model two'])
+  type('/new '); expect(targets.at(-1)).toEqual({kind:'new', query:''})
+  type('/compact '); expect(labels()).not.toContain('new one')
+  type('draft text'); commands.open('model')
+  expect(labels()).toEqual(['model one','model two'])
+  panel.querySelectorAll('button')[1]!.onclick!()
+  expect(runs.at(-1)).toBe('model!:model two'); expect(panel.hidden).toBe(true)
+  commands.open('model'); commands.open('model'); expect(panel.hidden).toBe(true) // a second tap closes it
 })
 
 test('selected text and unavailable views suppress inline completion; old windows still work', () => {
@@ -151,4 +198,23 @@ test('ordinary desktop Enter keeps continuation, software Return and modified En
   expect(enterIntent(enter,'steer','a\\',2,true)).toBe('submit')
   expect(enterIntent(enter,'send','hi',2,false)).toBeNull()
   for (const prop of ['isComposing','shiftKey','metaKey','altKey','ctrlKey']) expect(enterIntent({...enter,[prop]:true},'send','hi',2,true)).toBeNull()
+})
+
+test('helpEntries lists Remote-runnable commands grouped cleanly and /help arguments carry descriptions', () => {
+  const skills = [{ name: 'harden', dir: '/private/fixture', command: { description: 'Review a plan' } }]
+  const view = { commands: phoneCommands(skills), slashHints: { catalog: phoneCommandHints(skills), forked: false, inventory: { models: [], sessions: [] } } }
+  const all = helpEntries(view, '')
+  const names = all.map(e => e.name)
+  expect(names).toContain('/resume')
+  expect(names).toContain('/model')
+  expect(names).toContain('/sandbox')
+  expect(names).toContain('/harden')
+  expect(names).not.toContain('/login')
+  expect(names).not.toContain('/_mem')
+  expect(all.find(e => e.name === '/model')?.group).toBe('Quick pickers')
+  expect(all.find(e => e.name === '/sandbox')?.group).toBe('Commands')
+  expect(all.find(e => e.name === '/harden')?.group).toBe('Skills')
+  expect(helpEntries(view, 'sandbox').map(e => e.name)).toEqual(['/sandbox'])
+  const helpArgs = phoneCompletion('/help sa', 8, 8, view)
+  expect(helpArgs?.items).toEqual([{ label: 'sandbox', value: 'sandbox ', detail: expect.stringContaining('Personal sandboxes') }])
 })

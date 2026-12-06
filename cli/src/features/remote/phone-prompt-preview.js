@@ -1,6 +1,6 @@
 // The live tail opens instantly. Only reaching its oldest prompt reads the
 // selected session's archive. Older pages prepend without changing the draft.
-export function promptPreview({previous, next, close, panel, label, body, load}) {
+export function promptPreview({previous, older, next, close, panel, label, body, load}) {
   let messages, session, compact = false, entries = [], index = -1;
   let before = null, loading = false, generation = 0, error = '', archivePossible = false;
   function paint() {
@@ -8,14 +8,16 @@ export function promptPreview({previous, next, close, panel, label, body, load})
     panel.hidden = !open; next.hidden = index < 0;
     previous.hidden = compact || (!entries.length && !messages?.some(m => m.role === 'user' && m.text) && !archivePossible);
     previous.disabled = loading || (index === 0 && !archivePossible) || (index <= 0 && before === 0);
+    previous.setAttribute?.('aria-expanded', String(open));
+    if (older) older.disabled = previous.disabled;
     const text = entries[index] || '';
     if (body.textContent !== text) { body.textContent = text; body.scrollTop = 0; }
     const offset = before || 0;
     label.textContent = loading ? 'Loading earlier prompts…' : error || (open ? `Your prompts · ${offset+index+1} / ${offset+entries.length}` : '');
   }
   function reset() { generation++; loading = false; error = ''; before = null; entries = []; index = -1; }
-  for (const button of [previous,next,close]) button.onpointerdown = e => e.preventDefault();
-  previous.onclick = async () => {
+  for (const button of [previous,older,next,close]) if (button) button.onpointerdown = e => e.preventDefault();
+  async function stepOlder() {
     if (previous.hidden || previous.disabled) return;
     error = '';
     if (index < 0 && !entries.length) {
@@ -51,7 +53,9 @@ export function promptPreview({previous, next, close, panel, label, body, load})
     } catch {
       if (request === generation) error = 'Could not load earlier prompts. Tap Prev to retry.';
     } finally { if (request === generation) { loading = false; paint(); } }
-  };
+  }
+  previous.onclick = stepOlder;
+  if (older) older.onclick = stepOlder;
   next.onclick = () => {
     if (index < 0) return;
     generation++; loading = false; error = '';

@@ -164,6 +164,52 @@ export function updateToolAt(toggle, s) {
   paintBlock(node, block, !!s.expanded, s);
   return true;
 }
+// agy's ChangedFilesCard: what one run changed, under that run's footer. The
+// header toggles the file list in place; Review and each file open the run's
+// diff. Counts are the host's numstat; names are display text only.
+export function changesCard(changes) {
+  const card = document.createElement('section'), head = document.createElement('div');
+  card.className = 'turn-changes'; card.dataset.turn = changes.id;
+  head.className = 'turn-changes-head';
+  const toggle = document.createElement('button'), list = document.createElement('div');
+  const listId = `turn-files-${changes.id}`;
+  toggle.type = 'button'; toggle.className = 'turn-changes-toggle'; toggle.dataset.turnToggle = '';
+  toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', listId);
+  const count = document.createElement('span');
+  count.textContent = `${changes.files} ${changes.files === 1 ? 'file' : 'files'} changed`;
+  toggle.append(count, lineDelta(changes.added, changes.deleted));
+  const review = document.createElement('button');
+  review.type = 'button'; review.className = 'turn-changes-review'; review.dataset.turnReview = changes.id;
+  review.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l4 4v12H8zM16 4v4h4M4 8v12h4M11 12h6M11 16h6"/></svg>';
+  review.append('Review');
+  review.ariaLabel = `Review changes from this run`;
+  head.append(toggle, review);
+  list.className = 'turn-changes-files'; list.id = listId; list.hidden = true;
+  changes.list.forEach(file => {
+    const row = document.createElement('button');
+    row.type = 'button'; row.dataset.turnReview = changes.id; row.dataset.turnFile = file.name;
+    const name = document.createElement('span'); name.className = 'turn-file-name';
+    const slash = file.name.lastIndexOf('/', file.name.includes(' → ') ? file.name.indexOf(' → ') - 1 : undefined);
+    const dir = document.createElement('small'); dir.textContent = slash > 0 ? file.name.slice(0, slash + 1) : '';
+    name.append(dir, slash > 0 ? file.name.slice(slash + 1) : file.name);
+    row.append(name, file.binary ? Object.assign(document.createElement('small'), {className:'line-delta', textContent:'binary'}) : lineDelta(file.added, file.deleted));
+    list.append(row);
+  });
+  if (changes.files > changes.list.length) {
+    const more = document.createElement('small'); more.className = 'turn-changes-more';
+    more.textContent = `${changes.files - changes.list.length} more in Review`; list.append(more);
+  }
+  card.append(head, list);
+  return card;
+}
+function lineDelta(added, deleted) {
+  const delta = document.createElement('span'), plus = document.createElement('span'), minus = document.createElement('span');
+  delta.className = 'line-delta'; plus.className = 'delta-add'; minus.className = 'delta-del';
+  plus.textContent = '+' + added; minus.textContent = '-' + deleted;
+  delta.append(plus, minus);
+  delta.ariaLabel = `${added} lines added, ${deleted} lines deleted`;
+  return delta;
+}
 export function renderHistory(root, s, photos, thumbnail) {
   const rows = [...s.messages];
   if (s.live || s.liveBlocks?.length) rows.push({ role: 'assistant', text: s.live, blocks: s.liveBlocks });
@@ -181,7 +227,7 @@ export function renderHistory(root, s, photos, thumbnail) {
     }
     if (m.role !== 'assistant' && !(m.role === 'notice' && m.blocks?.length)) {
       const images = m.role === 'user' && photos?.get(m.photoId);
-      const source = m.command ? JSON.stringify([m.text, m.command]) : m.text;
+      const source = m.command || m.changes ? JSON.stringify([m.text, m.command, m.changes]) : m.text;
       if (el.source === source && el.photos === images) return;
       el.photos = images; el.source = source;
       const body = document.createElement('div');
@@ -193,6 +239,7 @@ export function renderHistory(root, s, photos, thumbnail) {
         strip.append(...images.map(thumbnail)); body.append(strip);
       }
       el.replaceChildren(body);
+      if (m.role === 'footer' && m.changes) el.append(changesCard(m.changes));
       return;
     }
     el.source = null; // A later plain notice at the same index must paint again.

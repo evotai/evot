@@ -21,7 +21,8 @@ function transcript(reducedMotion = false) {
   const writeLabel = {textContent:'Message…'}
   const write = { focus() { document.activeElement = this }, ariaLabel: 'Open composer', title: 'Open composer', get textContent() { return `${writeLabel.textContent}ModelHigh` }, onclick() {} }
   const dock = { inert: true, contains(node: object | null) { return node === write } }
-  const jump = { hidden: true, onclick() {} }
+  const badge = { hidden: true, textContent: '' }
+  const jump = { hidden: true, ariaLabel: 'Scroll to latest', title: '', onclick() {}, querySelector: () => badge }
   const draft = { scrollTop:0, selectionStart:2, selectionEnd:2, closest:(s:string) => s === '#draft', value: 'A draft for later', focus() { document.activeElement = this } }
   const editor = { inert:false, contains(node:object | null) { return node === draft } }
   const seat = {
@@ -45,7 +46,7 @@ function transcript(reducedMotion = false) {
   controller.update(true, true)
   controller.latest()
   return {
-    controller, chat, seat, editor, document, draft, dock, write, jump, events,
+    controller, chat, seat, editor, document, draft, dock, write, jump, badge, events,
     get reading() { return reading },
     get bottom() { return Math.max(0, chat.scrollHeight - chat.clientHeight) },
     scrollTo(top: number) { chat.scrollTop = top; events.get('scroll')?.() },
@@ -387,4 +388,20 @@ test('a pending question can replace the compact composer without snapping to th
   ui.controller.update(true, false)
   expect(ui.reading).toBe(true)
   expect(ui.write.ariaLabel).toBe('Open composer')
+})
+
+test('Latest counts the messages that arrived while reading back, and clears once the reader returns', () => {
+  const ui = transcript(true)
+  const mark = (total: number) => ({ total, countSince: (index: number) => Math.max(0, total - index) })
+  ui.controller.paintHistory(() => {}, mark(10))
+  ui.scrollBack(600)
+  expect(ui.jump.hidden).toBe(false); expect(ui.badge.hidden).toBe(true); expect(ui.jump.ariaLabel).toBe('Scroll to latest')
+  ui.controller.paintHistory(() => {}, mark(12))
+  expect(ui.badge.hidden).toBe(false); expect(ui.badge.textContent).toBe('2'); expect(ui.jump.ariaLabel).toBe('Scroll to latest (2 unread)')
+  ui.controller.paintHistory(() => {}, mark(130))
+  expect(ui.badge.textContent).toBe('99+')
+  ui.jump.onclick()
+  expect(ui.jump.hidden).toBe(true); expect(ui.badge.hidden).toBe(true)
+  ui.scrollBack(600); ui.controller.paintHistory(() => {}, mark(131))
+  expect(ui.badge.textContent).toBe('1') // counted from what the reader last saw
 })

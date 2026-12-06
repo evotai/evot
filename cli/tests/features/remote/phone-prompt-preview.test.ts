@@ -2,21 +2,26 @@ import {expect,test} from 'bun:test'
 import {promptPreview} from '../../../src/features/remote/phone-prompt-preview.js'
 
 function setup(load?: (session:string,before:number|null)=>Promise<{before:number;prompts:string[]}>) {
-  const button = () => ({hidden:true,disabled:false,onclick(){}})
-  const previous=button(), next=button(), close=button(), panel={hidden:true}, label={textContent:''}, body={textContent:'',scrollTop:0}
-  const preview=promptPreview({previous,next,close,panel,label,body,load})
+  const button = () => {
+    const attrs: Record<string, string> = {}
+    return {hidden:true,disabled:false,attrs,setAttribute(k:string,v:string){attrs[k]=v},onclick(){}}
+  }
+  const previous=button(), older=button(), next=button(), close=button(), panel={hidden:true}, label={textContent:''}, body={textContent:'',scrollTop:0}
+  const preview=promptPreview({previous,older,next,close,panel,label,body,load})
   const view={sessionId:'one',messages:[{role:'user',text:'first'},{role:'assistant',text:'reply'},{role:'user',text:'latest\nquestion'}]}
   preview.update(view)
-  return {preview,view,previous,next,close,panel,label,body}
+  return {preview,view,previous,older,next,close,panel,label,body}
 }
 
 test('preview pages from the newest prompt in place and an incoming turn does not shift the open history',()=>{
-  const {preview,view,previous,next,panel,body,label}=setup()
-  expect(previous.hidden).toBe(false); expect(next.hidden).toBe(true)
+  const {preview,view,previous,older,next,panel,body,label}=setup()
+  expect(previous.hidden).toBe(false); expect(next.hidden).toBe(true); expect(previous.attrs['aria-expanded']).toBe('false')
   previous.onclick(); expect(body.textContent).toBe('latest\nquestion'); expect(label.textContent).toContain('2 / 2')
+  expect(previous.attrs['aria-expanded']).toBe('true'); expect(older.disabled).toBe(false)
   preview.update({...view,messages:[...view.messages,{role:'user',text:'new arrival'}]})
-  previous.onclick(); expect(body.textContent).toBe('first'); expect(previous.disabled).toBe(true)
-  next.onclick(); expect(body.textContent).toBe('latest\nquestion'); next.onclick(); expect(panel.hidden).toBe(true)
+  older.onclick(); expect(body.textContent).toBe('first'); expect(previous.disabled).toBe(true); expect(older.disabled).toBe(true)
+  next.onclick(); expect(body.textContent).toBe('latest\nquestion'); expect(older.disabled).toBe(false)
+  next.onclick(); expect(panel.hidden).toBe(true); expect(previous.attrs['aria-expanded']).toBe('false')
   previous.onclick(); expect(body.textContent).toBe('new arrival')
 })
 

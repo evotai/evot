@@ -20,7 +20,8 @@ import { navigation } from './phone-navigation.js';
 import { imageTray, pastePhotos } from './phone-images.js';
 import { apiError, closeFailureMessage } from './phone-api-error.js';
 import { CONFIRM_MS, delivered, photoExpired, refused, requestTimeout, uploadRequest } from './phone-send.js';
-import { commandMenu, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
+import { commandMenu, helpEntries, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
+import { createPickers, menuIcon } from './phone-picker.js';
 import { displayedModel, selectModelFeedback } from './phone-models.js';
 import { remoteSessionSwitchCommand } from './local-commands.js';
 import { draftCarry, reloadForRecovery } from './phone-update.js';
@@ -45,7 +46,7 @@ const compactComposer = $('compactComposer');
 const prompts = promptPreview({load:async (session,before) => {
   const params = new URLSearchParams({session}); if (before != null) params.set('before',String(before));
   return (await api('/prompts?'+params)).json();
-}, previous:$('previousTurn'), next:$('nextTurn'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText')});
+}, previous:$('previousTurn'), older:$('olderPrompt'), next:$('nextTurn'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText')});
 const transcript = conversationScroll({chat:$('chat'), seat:$('seat'), editor:$('composerContent'),
   dock:compactComposer, write:$('writeMessage'), writeLabel:$('writeLabel'), jump:$('jump'), draft:messageField, isComposing:() => tab.composing, compactChanged:value => { shortcuts.setCompact(value); tab.setCompact(value); prompts.setCompact(value); }});
 const askPanel = questionPanel($('questions'), action);
@@ -57,6 +58,7 @@ const nav = navigation(null, !!returnTicket, history, sessionStorage);
 let terminal = nav.target?.terminal ?? null, newRequest = null, pairing = false, leaving = false, connected = false;
 let expectSessionSwitch = null;
 let linkStatus = null;
+let runningCommand = null;
 const starting = turnStartFeedback(paintRunStatus);
 const stopping = runInterrupt({
   lock(locked) { busy = locked || sendingMessage; paintRunStatus(); controls(); },
@@ -79,6 +81,7 @@ const keepDraft = () => drafts.keep(terminal, $('draft').value);
 let dismissed = '';
 function selectTarget(id, session) {
   expectSessionSwitch = null;
+  runningCommand = null;
   recovery.reset();
   stopping.clear(); starting.clear();
   nav.select(id, session);
@@ -100,7 +103,28 @@ function dismissHint() {
   if (preview) { dismissed = preview.key; controls(); }
 }
 const shortcuts = taskKeys($('escapeKey'), {pull:pullDraft, dismissMenu:dismissHint, clear:clearDraft, interruptAsk:askPanel.interrupt, act:action});
-const commands = commandMenu($('draft'), $('commandMenu'), resize);
+const setDraft = value => {
+  const d = $('draft');
+  d.value = value;
+  d.setSelectionRange?.(value.length, value.length);
+  resize();
+};
+// Sessions, models and folders are chosen in the command panel, like any other completion.
+const pickers = createPickers({ api, changed:() => resize(),
+  selection:() => ({ terminal:connected ? terminal : null, session:connected ? view?.sessionId ?? null : null }),
+  choose:(id, session, folder, current) => {
+    setDraft('');
+    if (current) { notice('Already in this session.'); return; }
+    void choose(id, session, folder);
+  },
+  selectModel:(spec, fromButton) => {
+    if (!view) return;
+    const submitted = $('draft').value;
+    void action({kind:'select-model', generation:view.generation, revision:view.models.revision, spec}, () => {
+      if (!fromButton && $('draft').value === submitted) setDraft('');
+    });
+  } });
+const commands = commandMenu($('draft'), $('commandMenu'), resize, pickers);
 const tab = composerTab($('draft'),$('tabKey'), {commands, changed:resize, queue:() => submitMessage('queue'),
   suggest:() => action({kind:'suggest'}), disarm:shortcuts.disarm});
 $('useSuggestion').onclick = () => tab.accept();
@@ -222,6 +246,7 @@ function paired(yes) {
     overview.reset();
     clearOutbox(); photos.clear();
     background.render(null);
+    place(null);
     $('threadTitle').textContent = 'evot remote';
     $('history').replaceChildren();
     $('draft').value = '';
@@ -238,10 +263,12 @@ function paired(yes) {
     $('statusDetail').textContent = '';
     $('welcome').hidden = true;
     background.render(null);
+    place(null);
     $('threadTitle').textContent = 'Session';
     $('chatLoading').hidden = false;
   }
   if (yes && !terminal) {
+    place(null);
     $('threadTitle').textContent = 'Your sessions';
   }
   transcript.latest();
@@ -250,7 +277,7 @@ function paired(yes) {
 function controls() {
   const input = connected ? view?.input : null,
     switchable = connected && !!(input || view?.ask) && !busy;
-  commands.render(input && !busy && !tab.composing ? view : null);
+  commands.render(input && !busy && !tab.composing && !view?.ask ? view : null);
   paintChangesButton($('openChanges'), connected && !!token, view);
   overview.lock(busy || !token);
   $('openOverview').disabled = busy || !token;
@@ -262,7 +289,7 @@ function controls() {
   const queueLabel = [queuedCount > paused && `${queuedCount - paused} queued`, paused && `${paused} paused`].filter(Boolean).join(' · ');
   if (queueSummary.textContent !== queueLabel) queueSummary.textContent = queueLabel;
   queueSummary.hidden = !queuedCount;
-  $('send').textContent = busy ? '…' : input === 'steer' ? '↱' : '↑';
+  paintSend(busy ? 'busy' : input === 'steer' ? 'steer' : 'send');
   $('send').toggleAttribute('aria-busy', busy);
   $('newSession').disabled = $('newInFolder').disabled = !token || busy;
   $('send').ariaLabel = $('send').title = candidate ? 'Send suggestion' : input === 'steer' ? 'Steer active run' : 'Send message';
@@ -279,35 +306,29 @@ function controls() {
     input && hintKind, sendingMessage && !stopping.pending);
   tab.render(connected ? view : null, busy, photos.count, candidate);
   background.setConnected(connected);
-  $('models').disabled = !switchable || !view.models.options.length;
+  $('modelButton').disabled = !switchable || !view.models.options.length;
   $('effort').disabled = !switchable || !$('effort').options.length;
   $('compose').hidden = !!view?.ask;
+  $('compose').toggleAttribute('data-locked', connected && !!view && !input);
   askPanel.render(view?.ask, view?.generation, busy || !connected);
   prompts.update(input && !view.ask && !busy && empty && !photos.count && !messageField.readOnly && $('commandMenu').hidden ? view : null);
   transcript.update(!!view && !view.ask, !empty || !!photos.count);
 }
+// agy's SendButton: one glyph per state, swapped only when the state changes.
+const sendGlyphs = {
+  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  steer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v6a4 4 0 0 0 4 4h9M15 11l4 4-4 4"/></svg>',
+  busy: '<evot-activity data-running aria-hidden="true"></evot-activity>',
+};
+function paintSend(state) {
+  const send = $('send');
+  if (send.dataset.glyph !== state) { send.dataset.glyph = state; send.innerHTML = sendGlyphs[state]; }
+}
 function models(m) {
-  const key = JSON.stringify(m.options),
-    select = $('models');
-  if (catalogKey !== key) {
-    catalogKey = key;
-    select.replaceChildren();
-    const groups = new Map();
-    for (const o of m.options) {
-      if (!groups.has(o.group)) {
-        const g = document.createElement('optgroup');
-        g.label = o.group;
-        groups.set(o.group, g);
-        select.append(g);
-      }
-      groups.get(o.group).append(new Option(o.label + (o.warning ? ' · ' + o.warning : ''), o.spec));
-    }
-  }
   const shown = displayedModel(m);
-  select.value = shown.spec;
   $('modelLabel').textContent = shown.label || 'Model';
   $('compactModel').textContent = shown.label;
-  select.title = shown.option?.spec || shown.spec;
+  $('modelButton').title = shown.option?.spec || shown.spec;
   const levels = shown.levels,
     lk = JSON.stringify(levels);
   if (levelsKey !== lk) {
@@ -327,14 +348,16 @@ function setLinkStatus(label, spinning = false) {
   paintRunStatus();
 }
 function paintRunStatus() {
-  const pending = stopping.pending ? 'Stopping…' : starting.label;
+  const pending = stopping.pending ? 'Stopping…' : starting.label || runningCommand?.label;
   const label = linkStatus?.label ?? pending ?? view?.status ?? '';
   if ($('status').textContent !== label) $('status').textContent = label;
   $('statusDetail').textContent = linkStatus || pending ? '' : view?.statusDetail ?? '';
+  const busyHost = !!view && !view.input && !view.ask;
+  const showStatus = !!linkStatus || !!pending || !!view?.active || busyHost || (!!label && label !== 'Ready' && label !== 'Completed');
   $('activity').toggleAttribute('data-running', linkStatus?.spinning ?? (!!pending || (!!view?.active && !view.ask)));
   const line = document.querySelector('.run-line');
   line.toggleAttribute('data-connection', !!linkStatus);
-  line.toggleAttribute('data-active', !!linkStatus || !!pending || !!view?.active);
+  line.toggleAttribute('data-active', showStatus);
 }
 function render(s) {
   if (expectSessionSwitch && (expectSessionSwitch.terminal !== terminal || Date.now() > expectSessionSwitch.until)) {
@@ -380,14 +403,24 @@ function render(s) {
   background.render(s.background);
   overview.observe(s, terminal, !s.ask && !stopping.pending);
   settleOutbox(s);
+  const offset = s.messageOffset ?? 0;
+  const total = offset + s.messages.length;
+  if (runningCommand) {
+    if (!s.input) runningCommand.sawBusy = true;
+    else if (runningCommand.sawBusy || total > runningCommand.seenTotal || s.sessionId !== runningCommand.session || Date.now() > runningCommand.until) {
+      runningCommand = null;
+      paintRunStatus();
+    }
+  }
   transcript.paintHistory(() => {
     $('welcome').hidden = !!renderHistory($('history'), s, sentPhotos, viewer.thumbnail) || !!s.ask || s.active || outbox.length > 0;
-  });
+  }, { total,
+    countSince: index => s.messages.filter((m, i) => offset + i >= index && (m.role === 'assistant' || m.role === 'user' || m.role === 'notice')).length });
   controls();
   transcript.keepLatest();
 }
-// Where this window runs, in the status line: folder and branch. The computer's
-// name sits at the foot of the session overview.
+// Where this window runs, under the conversation title: folder and branch. The
+// computer's name sits at the foot of the session overview.
 function place(p) {
   $('place').hidden = !p;
   if (!p) return;
@@ -426,6 +459,58 @@ async function startIn(folder, button) {
 }
 $('closeFolders').onclick = () => folderPanel.close();
 folderPanel.onclick = (e) => { if (e.target === folderPanel) folderPanel.close(); };
+const bgPanel = $('bgPanel');
+bgPanel.onclick = (e) => { if (e.target === bgPanel) bgPanel.close(); };
+const helpPanel = $('helpPanel');
+function showHelp(query = '') {
+  const entries = helpEntries(view, query);
+  const sub = $('helpSubtitle'), list = $('helpList'), msg = $('helpMessage');
+  sub.textContent = query ? `Filtered by "${query}"` : 'Tap a command to use it in the composer.';
+  sub.hidden = false;
+  list.replaceChildren();
+  msg.textContent = entries.length ? '' : `No commands matching "${query}".`;
+  let group = '';
+  for (const item of entries) {
+    if (item.group !== group) {
+      group = item.group;
+      const heading = document.createElement('h3');
+      heading.className = 'help-group';
+      heading.textContent = group;
+      list.append(heading);
+    }
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'help-row';
+    const icon = document.createElement('i'); icon.className = 'menu-icon'; icon.innerHTML = menuIcon(item.icon);
+    const copy = document.createElement('div'); copy.className = 'help-copy';
+    const head = document.createElement('div'); head.className = 'help-head';
+    const name = document.createElement('strong'); name.textContent = item.name;
+    head.append(name);
+    if (item.args) {
+      const args = document.createElement('small'); args.className = 'help-args'; args.textContent = item.args;
+      head.append(args);
+    }
+    copy.append(head);
+    if (item.description) {
+      const desc = document.createElement('span'); desc.className = 'help-desc'; desc.textContent = item.description;
+      copy.append(desc);
+    }
+    b.append(icon, copy);
+    b.onclick = () => {
+      helpPanel.close();
+      if (item.shortcut && item.shortcut !== 'help') {
+        runShortcut({ kind: item.shortcut, args: '' }, item.name);
+      } else {
+        const next = item.args ? `${item.name} ` : item.name;
+        $('draft').focus();
+        setDraft(next);
+      }
+    };
+    list.append(b);
+  }
+  if (!helpPanel.open) helpPanel.showModal();
+}
+$('closeHelp').onclick = () => helpPanel.close();
+helpPanel.onclick = (e) => { if (e.target === helpPanel) helpPanel.close(); };
 // A browser the computer already approved reconnects by itself: after the gateway
 // restarts, the tab was suspended, or the network came back. Only an explicit
 // denial or a storage failure hands control back to the button.
@@ -693,7 +778,7 @@ async function action(payload, done, failed, command = false, dispatch = message
   const generation = view.generation;
   if (payload.kind === 'suggest') dismissed = ''; // an explicit retry may return the same candidate
   controls();
-  const feedback = command ? ['Running command…', ''] : payload.kind === 'select-model'
+  const feedback = command ? null : payload.kind === 'select-model'
     ? selectModelFeedback(payload, view)
     : {
       'cancel-ask': ['Cancelling question…', 'Question cancelled.'],
@@ -722,7 +807,8 @@ async function action(payload, done, failed, command = false, dispatch = message
     controls();
   }
 }
-for (const el of [$('models'), $('effort')]) {
+{
+  const el = $('effort');
   const capture = () => {
     if (view)
       pickStart.set(el, { generation: view.generation, revision: view.models.revision, spec: view.models.pending?.spec || view.models.active });
@@ -740,10 +826,11 @@ for (const el of [$('models'), $('effort')]) {
     void action({
       kind: 'select-model',
       ...intent,
-      ...(el === $('models') ? { spec: el.value } : { effort: el.value }),
+      effort: el.value,
     });
   };
 }
+$('modelButton').onclick = () => commands.open('model');
 $('pair').onsubmit = (e) => {
   e.preventDefault();
   void pair();
@@ -840,12 +927,15 @@ function submitMessage(kind, suggested) {
   if (!text.trim() && !photos.count) return;
   if (text.length > messageField.maxLength) { notice(`Message is too long (${text.length}/${messageField.maxLength}). Shorten it before sending.`); return; }
   const shortcut = phoneShortcut(text, view.commands, view.slashHints);
-  if (shortcut) { if (kind !== 'queue') runShortcut(shortcut); return; }
+  if (shortcut) { if (kind !== 'queue') runShortcut(shortcut, text); return; }
   const command = phoneLocalCommand(text, view.slashHints);
   if (command) {
     if (photos.count) { notice('Remove the photos before running this command.'); return; }
     if (kind !== 'send') { notice(`Wait for the current run to finish before running ${command}.`); return; }
     const target = terminal, session = view.sessionId;
+    const cmdRun = { label: `Running ${command}…`, session, seenTotal: (view.messageOffset ?? 0) + view.messages.length, sawBusy: false, until: Date.now() + 15000 };
+    runningCommand = cmdRun;
+    paintRunStatus();
     // A local command yields notices, not a user-message bubble. Retain the
     // draft on rejection, or if the user starts typing again while admission is pending.
     void action({kind, text: text.trim()}, () => {
@@ -856,8 +946,16 @@ function submitMessage(kind, suggested) {
         if ($('draft').value === text) {
           $('draft').value = ''; resize();
         }
+        transcript.submitted({ followLatest: true });
       }
-    }, undefined, true);
+    }, () => {
+      if (runningCommand === cmdRun) { runningCommand = null; paintRunStatus(); }
+      return false;
+    }, true).finally(() => {
+      if (runningCommand === cmdRun && connected && view?.input && !view.active) {
+        runningCommand = null; paintRunStatus();
+      }
+    });
     return;
   }
   if (text && text === view.suggestion) dismissed = text; // sent: do not offer it again
@@ -932,31 +1030,28 @@ function submitMessage(kind, suggested) {
   });
 }
 // These commands already have native phone controls. Never open an invisible overlay in the followed TUI.
-function runShortcut({kind, args}) {
+// A picker command keeps its spelling in the draft, which then filters the panel's list.
+function runShortcut({kind, args}, text) {
   if (photos.count) { notice('Remove the photos before running this command.'); return; }
-  const setDraft = value => { $('draft').value = value; resize(); };
-  if (kind === 'sessions') { setDraft(''); overview.showOverview(true, args); }
-  if (kind === 'new') { if (args) { notice('Usage: /new'); return; } void showFolders(); }
-  if (kind === 'help') {
-    setDraft(args ? '/' + args.replace(/^\//, '') : '/'); $('draft').focus();
-    if (!commands.browse() && !commands.hint) notice('No matching command in this window. Type / to browse.');
+  const token = text.trim().split(/\s+/, 1)[0];
+  if (kind === 'sessions' || kind === 'new' || (kind === 'model' && !args)) {
+    if (kind === 'new' && args) { notice('Usage: /new'); return; }
+    $('draft').focus(); setDraft(`${token} ${args}`);
+    if (kind === 'model' && $('modelButton').disabled) notice('No models available in this window.');
   }
-  if (kind === 'model') {
-    const select = $('models');
-    if (select.disabled) { notice('No models available in this window.'); return; }
-    if (!args) {
-      setDraft(''); select.focus();
-      try { select.showPicker(); } catch { notice('Tap the model name below the message to choose.'); }
-    } else {
-      if (args === 'n' && !view.models.next) { notice('No next model in this window.'); return; }
-      const exact = view.models.options.find(o => o.spec === (args === 'n' ? view.models.next : args));
-      const matches = exact ? [exact] : view.models.options.filter(o => o.spec.slice(o.spec.indexOf(':') + 1) === args);
-      if (matches.length !== 1) { notice('Choose a configured model from the picker or type its full provider:model name.'); return; }
-      const submitted = $('draft').value;
-      void action({kind:'select-model', spec:matches[0].spec, revision:view.models.revision}, () => {
-        if ($('draft').value === submitted) setDraft('');
-      });
-    }
+  if (kind === 'help') {
+    setDraft('');
+    showHelp(args);
+  }
+  if (kind === 'model' && args) {
+    if (args === 'n' && !view.models.next) { notice('No next model in this window.'); return; }
+    const exact = view.models.options.find(o => o.spec === (args === 'n' ? view.models.next : args));
+    const matches = exact ? [exact] : view.models.options.filter(o => o.spec.slice(o.spec.indexOf(':') + 1) === args);
+    if (matches.length !== 1) { notice('Choose a configured model from the list or type its full provider:model name.'); return; }
+    const submitted = $('draft').value;
+    void action({kind:'select-model', spec:matches[0].spec, revision:view.models.revision}, () => {
+      if ($('draft').value === submitted) setDraft('');
+    });
   }
 }
 function resize() {
@@ -1004,6 +1099,14 @@ $('welcome').onclick = (e) => {
   }
 };
 $('history').onclick = async (e) => {
+  const toggleFiles = e.target.closest('[data-turn-toggle]');
+  if (toggleFiles) {
+    const list = toggleFiles.closest('.turn-changes').querySelector('.turn-changes-files'), open = list.hidden;
+    list.hidden = !open; toggleFiles.setAttribute('aria-expanded', String(open));
+    return;
+  }
+  const turnReview = e.target.closest('[data-turn-review]');
+  if (turnReview) { syncReview.open(turnReview.dataset.turnReview, turnReview.dataset.turnFile); return; }
   const sessionCard = e.target.closest('[data-open-session]');
   if (sessionCard) {
     const targetSession = sessionCard.dataset.openSession;

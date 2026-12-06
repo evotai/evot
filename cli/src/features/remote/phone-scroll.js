@@ -10,6 +10,15 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
   let lastTop = 0, backFrom = 0, lastHeight = 0, touchStart = null, touchScroll = false;
   const { ownerDocument } = chat, window = ownerDocument.defaultView;
   let jumpFrame = null, pendingPaint = null;
+  // Messages the reader has not seen: counted from the last transcript painted at the bottom.
+  let seen = null, pendingMark = null, unread = 0;
+  const badge = jump.querySelector?.('.jump-badge');
+  // Fade the transcript into its edges only where there is more to scroll, as agy's AutoScroll does.
+  function edges() {
+    const top = scrollTop();
+    chat.toggleAttribute?.('data-fade-top', top > 4);
+    chat.toggleAttribute?.('data-fade-bottom', bottom() - top > 4);
+  }
   function observeBackwardScroll() {
     // A fold/keyboard resize may run before the native scroll event. Clamping
     // to a shorter bottom is layout; moving farther back is the reader.
@@ -19,11 +28,15 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
   }
   // Keep one latest frame, not a growing backlog. The host sends a bounded
   // tail: repainting it while reading could evict the very row on screen.
-  function paintHistory(paint) {
+  function paintHistory(paint, mark) {
     // Native scrollTop can change before its scroll event is delivered.
     observeBackwardScroll();
-    if (following) paint();
-    else { pendingPaint = paint; showLatest = true; layout(); }
+    if (following) { paint(); seen = mark?.total ?? seen; unread = 0; }
+    else {
+      pendingPaint = paint; pendingMark = mark ?? pendingMark;
+      if (mark && seen !== null) unread = mark.countSince(seen);
+      showLatest = true; layout();
+    }
   }
   // Safari can report negative or past-bottom positions during rubber-banding.
   const bottom = () => Math.max(0, chat.scrollHeight - chat.clientHeight);
@@ -38,6 +51,10 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
     }
     dock.inert = !folded;
     jump.hidden = hideJump;
+    const count = hideJump ? 0 : unread, label = count ? `Scroll to latest (${count} unread)` : 'Scroll to latest';
+    if (badge) { badge.hidden = !count; badge.textContent = count > 99 ? '99+' : String(count); }
+    if (jump.ariaLabel !== undefined && jump.ariaLabel !== label) jump.ariaLabel = jump.title = label;
+    edges();
     editor.inert = folded;
     if (shownCompact !== folded) {
       shownCompact = folded;
@@ -50,6 +67,7 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
     if (!following) return;
     chat.scrollTop = bottom();
     rememberPosition();
+    edges();
   }
   function stopJump() {
     if (jumpFrame === null) return;
@@ -62,12 +80,15 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
     following = true;
     const paint = pendingPaint; pendingPaint = null;
     paint?.();
+    if (pendingMark) seen = pendingMark.total;
+    pendingMark = null; unread = 0;
     showLatest = false;
     layout();
     keepLatest();
   }
   function latest() {
     pendingPaint = null; // Resetting or changing the session discards the old view.
+    pendingMark = null; seen = null; unread = 0;
     stopJump();
     compact = false;
     followBottom();
@@ -111,6 +132,7 @@ export function conversationScroll({ chat, seat, editor, dock, write, writeLabel
     layout();
   }
   chat.addEventListener('scroll', () => {
+    edges();
     if (!chat.clientHeight || jumpFrame !== null) return;
     if (chat.clientHeight !== lastHeight) { observeBackwardScroll(); rememberPosition(); return; }
     const top = scrollTop(), previous = lastTop, gap = bottom() - top;
