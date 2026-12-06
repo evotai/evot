@@ -725,6 +725,7 @@ describe('LoopSession', () => {
       notify: () => {},
       requestRender: () => {},
       backgroundTasks: () => running,
+      tickMs: 10,
     })
     const realNow = Date.now
     try {
@@ -735,9 +736,9 @@ describe('LoopSession', () => {
       expect(turns[0]).toContain('Background shell still running: abcd1234 (2m) gh pr checks --watch.')
       await extension.dispatch(call({ delay_seconds: 60, reason: 'watching checks', noop: true }))
       s.endRun('ok')
-      // Fire the wakeup via the 1s timer once the delay has elapsed.
+      // Fire the wakeup via the timer once the delay has elapsed.
       now += 61_000
-      await new Promise(resolve => setTimeout(resolve, 1_100))
+      await new Promise(resolve => setTimeout(resolve, 40))
       expect(turns).toHaveLength(2)
       expect(turns[1]).toContain('Background shell still running: abcd1234 (2m) gh pr checks --watch.')
       expect(turns[1]).toContain('1 no-op tick since')
@@ -746,7 +747,7 @@ describe('LoopSession', () => {
       await extension.dispatch(call({ delay_seconds: 60, reason: 'watching checks', noop: true }))
       s.endRun('ok')
       now += 61_000
-      await new Promise(resolve => setTimeout(resolve, 1_100))
+      await new Promise(resolve => setTimeout(resolve, 40))
       expect(turns).toHaveLength(3)
       expect(turns[2]).toContain('No background shell is running.')
       expect(turns[2]).toContain('2 no-op ticks since')

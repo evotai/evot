@@ -48,14 +48,14 @@ test('the projection carries only visible text with safe styles and links', () =
 
 test('list cards are additive to the historical notice contract and never bypass text projection', () => {
   const history = new ConversationTail()
-  const list = {title:'Personal sandboxes', rows:[{name:'dev', badge:'paused', detail:'1 vCPU', meta:'Network: open', url:'https://example.test/dev'}]}
+  const list = {title:'Personal sandboxes', rows:[{name:'dev', badge:'suspended', detail:'1 vCPU', meta:'Network: open', url:'https://example.test/dev'}]}
   const text = commandListText(list)
   const line = {id:'list', kind:'system' as const, text, preStyled:true, noticeList:list}
   history.commitCommand([line])
   const current = JSON.parse(JSON.stringify(history.messages[0])) as RemoteMessage
   expect(current.command?.list).toEqual(list)
   // Strictly compare the fields consumed by the historical reader (no knowledge of list).
-  expect({role:current.role, text:current.text, command:{styled:current.command?.styled}}).toStrictEqual({role:'notice', text:'Personal sandboxes\ndev · paused\n  1 vCPU\n  Network: open\n  https://example.test/dev', command:{styled:true}})
+  expect({role:current.role, text:current.text, command:{styled:current.command?.styled}}).toStrictEqual({role:'notice', text:'Personal sandboxes\ndev · suspended\n  1 vCPU\n  Network: open\n  https://example.test/dev', command:{styled:true}})
   history.commitCommand([{...line, text:'Public summary'}])
   expect(history.messages.at(-1)?.command?.list).toBeUndefined()
 })

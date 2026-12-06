@@ -62,7 +62,7 @@ export async function personalBox() {
     if (typeof ticket !== 'string' || !ticket) throw Error('No personal Box ticket in issuer response.')
     const resolved = method ?? (body !== undefined ? 'POST' : 'GET')
     const lifecycle = (resolved === 'DELETE' && /^\/api\/v1\/machines\/[^/]+$/.test(path))
-      || (resolved === 'POST' && (path === '/api/v1/machines' || /\/(pause|stop|resume)$/.test(path)))
+      || (resolved === 'POST' && (path === '/api/v1/machines' || /\/(suspend|stop|resume)$/.test(path)))
     const timeout = lifecycle ? 7 * 60_000 : resolved === 'GET' ? 20_000 : 120_000
     return json(BOX + path, `boxcli.${ticket}`, body, timeout, resolved)
   }

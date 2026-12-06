@@ -6,11 +6,11 @@ interface Choice<T> { label: string; description: string; value: T }
 export interface MachineSettings { idleSeconds: number }
 
 // Box accepts exactly these. It is the user's choice rather than a silent
-// default; `evot sandbox auto-pause` changes it later.
-const AUTO_PAUSE: Choice<number>[] = [
-  { label: 'After 5 min idle', description: 'Box default. Pausing keeps memory and disk; SSH wakes it.', value: 300 },
-  { label: 'After 10 min idle', description: 'Pause after 10 idle minutes.', value: 600 },
-  { label: 'After 30 min idle', description: 'Pause after 30 idle minutes.', value: 1800 },
+// default; `evot sandbox auto-suspend` changes it later.
+const AUTO_SUSPEND: Choice<number>[] = [
+  { label: 'After 5 min idle', description: 'Box default. Suspending keeps memory and disk; SSH wakes it.', value: 300 },
+  { label: 'After 10 min idle', description: 'Suspend after 10 idle minutes.', value: 600 },
+  { label: 'After 30 min idle', description: 'Suspend after 30 idle minutes.', value: 1800 },
 ]
 
 async function pick<T>(ask: Ask, header: string, question: string, choices: Choice<T>[]): Promise<T | null> {
@@ -19,12 +19,12 @@ async function pick<T>(ask: Ask, header: string, question: string, choices: Choi
   return choices.find(c => c.label.toLowerCase() === answer)?.value ?? null
 }
 
-export const autoPauseLabel = (seconds: number) => `after ${seconds / 60} min idle`
+export const autoSuspendLabel = (seconds: number) => `after ${seconds / 60} min idle`
 
-/** Step 3 of creation: auto-pause. Network is not a choice; see
+/** Step 3 of creation: auto-suspend. Network is not a choice; see
  *  `NETWORK` in guide.ts. */
 export async function chooseSettings(ask: Ask, active: () => boolean): Promise<MachineSettings | null> {
   if (!active()) return null
-  const idleSeconds = await pick(ask, 'Auto-pause', 'When should the sandbox pause itself? Change it later with `evot sandbox auto-pause`.', AUTO_PAUSE)
+  const idleSeconds = await pick(ask, 'Auto-suspend', 'When should the sandbox suspend itself? Change it later with `evot sandbox auto-suspend`.', AUTO_SUSPEND)
   return idleSeconds === null || !active() ? null : { idleSeconds }
 }

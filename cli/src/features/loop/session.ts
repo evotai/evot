@@ -15,6 +15,8 @@ export interface LoopSessionDeps {
   /** Background shells still running, read at each wakeup so the prompt
    *  states what is actually alive instead of what the agent remembers. */
   backgroundTasks?: () => readonly RunningBackgroundTask[]
+  /** Override timer cadence for fast deterministic tests (defaults to 1000ms). */
+  tickMs?: number
 }
 
 const TICK_MS = 1000
@@ -164,7 +166,7 @@ export class LoopSession {
 
   #ensureTimer(): void {
     if (this.#timer) return
-    this.#timer = setInterval(() => this.#tick(), TICK_MS)
+    this.#timer = setInterval(() => this.#tick(), this.#deps.tickMs ?? TICK_MS)
     ;(this.#timer as unknown as { unref?: () => void }).unref?.()
   }
 

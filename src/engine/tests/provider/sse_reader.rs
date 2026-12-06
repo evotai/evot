@@ -172,12 +172,19 @@ async fn exact_frame_limit_accepts_split_separator() -> TestResult {
 #[test]
 fn providers_use_pull_reader_instead_of_detached_parser_queues() {
     for source in [
+        include_str!("../../src/provider/stream/sse.rs"),
         include_str!("../../src/provider/anthropic/sse_decode.rs"),
         include_str!("../../src/provider/openai_compat/sse_decode.rs"),
         include_str!("../../src/provider/openai_responses/sse_decode.rs"),
     ] {
-        assert!(source.contains("SseReader::new(response)"));
         assert!(!source.contains("unbounded_channel"));
         assert!(!source.contains("tokio::spawn"));
+    }
+    for source in [
+        include_str!("../../src/provider/anthropic/sse_decode.rs"),
+        include_str!("../../src/provider/openai_compat/sse_decode.rs"),
+        include_str!("../../src/provider/openai_responses/sse_decode.rs"),
+    ] {
+        assert!(source.contains("SseReader::start(response"));
     }
 }

@@ -1,15 +1,15 @@
 import { personalBox, type BoxRequest } from './client.js'
 import {
   findMachine, listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, PORT_LINKS, portDomains, portLines,
-  publishPort, setAutoPause, setInternal, unpublishPort, validInternal, validName, validPort, type PortLink, type SandboxMachine,
+  publishPort, setAutoSuspend, setInternal, unpublishPort, validInternal, validName, validPort, type PortLink, type SandboxMachine,
 } from './machines.js'
 import { sandboxSsh } from './ssh.js'
 import { SANDBOX_USAGE } from './usage.js'
 
 type Ssh = typeof sandboxSsh
 
-/** Minutes of idleness before auto-pause, as Box accepts them. */
-const AUTO_PAUSE: Record<string, number> = { '5': 300, '10': 600, '30': 1800, off: 0 }
+/** Minutes of idleness before auto-suspend, as Box accepts them. */
+const AUTO_SUSPEND: Record<string, number> = { '5': 300, '10': 600, '30': 1800, off: 0 }
 
 /** A change to one named machine: what it sends, then what it reports. */
 type Change = (api: BoxRequest, target: SandboxMachine) => Promise<string>
@@ -17,15 +17,15 @@ type Change = (api: BoxRequest, target: SandboxMachine) => Promise<string>
 /** Parses `ACTION NAME ...ARGS` into a change, or null when it is not one. */
 function change(action: string, args: string[]): Change | null {
   const [value, extra] = args
-  if ((action === 'pause' || action === 'stop' || action === 'resume') && args.length === 0) {
-    const done = { pause: 'Paused', stop: 'Stopped', resume: 'Resumed' }[action]
+  if ((action === 'suspend' || action === 'stop' || action === 'resume') && args.length === 0) {
+    const done = { suspend: 'Suspended', stop: 'Stopped', resume: 'Resumed' }[action]
     return async (api, target) => { await mutateMachine(api, target, action); return `${done} ${target.name}.` }
   }
-  if (action === 'auto-pause' && args.length === 1 && Object.hasOwn(AUTO_PAUSE, value!)) {
-    const seconds = AUTO_PAUSE[value!]!
+  if (action === 'auto-suspend' && args.length === 1 && Object.hasOwn(AUTO_SUSPEND, value!)) {
+    const seconds = AUTO_SUSPEND[value!]!
     return async (api, target) => {
-      await setAutoPause(api, target, seconds)
-      return `${target.name} auto-pause: ${seconds ? `after ${seconds / 60} min idle` : 'off'}.`
+      await setAutoSuspend(api, target, seconds)
+      return `${target.name} auto-suspend: ${seconds ? `after ${seconds / 60} min idle` : 'off'}.`
     }
   }
   if (action === 'internal' && args.length === 1 && validInternal(value)) {

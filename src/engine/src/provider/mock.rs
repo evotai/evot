@@ -244,3 +244,36 @@ fn build_text_response(
         response_id: None,
     }
 }
+
+/// Closure-backed [`StreamProvider`] for concise test stubs.
+pub struct FnProvider<F>(pub F);
+
+/// Wrap an async closure as an `Arc<dyn StreamProvider>`.
+pub fn fn_provider<F, Fut>(f: F) -> std::sync::Arc<dyn StreamProvider>
+where
+    F: Fn(StreamConfig, mpsc::Sender<StreamEvent>, tokio_util::sync::CancellationToken) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    Fut: std::future::Future<Output = Result<StreamOutcome, ProviderError>> + Send + 'static,
+{
+    std::sync::Arc::new(FnProvider(f))
+}
+
+#[async_trait]
+impl<F, Fut> StreamProvider for FnProvider<F>
+where
+    F: Fn(StreamConfig, mpsc::Sender<StreamEvent>, tokio_util::sync::CancellationToken) -> Fut
+        + Send
+        + Sync,
+    Fut: std::future::Future<Output = Result<StreamOutcome, ProviderError>> + Send,
+{
+    async fn stream(
+        &self,
+        config: StreamConfig,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<StreamOutcome, ProviderError> {
+        (self.0)(config, tx, cancel).await
+    }
+}

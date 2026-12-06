@@ -5,6 +5,17 @@ use futures::Stream;
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
+use crate::provider::error::ProviderError;
+use crate::provider::stream::sink::StreamSink;
+use crate::provider::traits::StreamConfig;
+use crate::provider::traits::StreamEvent;
+use crate::provider::traits::StreamOutcome;
+use crate::time::now_ms;
+use crate::types::Content;
+use crate::types::Message;
+use crate::types::StopReason;
+use crate::types::Usage;
+
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -28,6 +39,26 @@ impl SseReader {
                 .map(|bytes| bytes.to_vec())
                 .map_err(|error| format!("Stream read error: {error}"))
         }))
+    }
+
+    /// Create an SSE reader from an HTTP response and emit `StreamEvent::Start`.
+    pub(crate) async fn start(response: reqwest::Response, tx: &StreamSink) -> Self {
+        let reader = Self::new(response);
+        let _ = tx.send(StreamEvent::Start).await;
+        reader
+    }
+
+    /// Read the next SSE event, honouring `cancel` with biased priority and
+    /// mapping transport errors to [`ProviderError::Network`].
+    pub(crate) async fn next_cancellable(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SseEvent>, ProviderError> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            event = self.next(cancel) => event.map_err(ProviderError::Network),
+        }
     }
 
     /// Stream injection for transport tests, without sockets or provider state.
@@ -127,4 +158,46 @@ fn parse_frame(frame: &[u8]) -> Option<SseEvent> {
         event,
         data: data.join("\n"),
     })
+}
+
+/// Final assembled assistant payload produced by a provider SSE decoder.
+pub(crate) struct AssembledAssistant {
+    pub content: Vec<Content>,
+    pub stop_reason: StopReason,
+    pub usage: Usage,
+    pub error_message: Option<String>,
+    pub response_id: Option<String>,
+    pub served_model: Option<String>,
+}
+
+/// Emit `StreamEvent::Done` and wrap an assembled assistant message in a
+/// [`StreamOutcome`].
+pub(crate) async fn finish_assistant_stream(
+    tx: &StreamSink,
+    config: &StreamConfig,
+    default_provider: &str,
+    assembled: AssembledAssistant,
+) -> Result<StreamOutcome, ProviderError> {
+    let message = Message::Assistant {
+        content: assembled.content,
+        stop_reason: assembled.stop_reason,
+        model: config.model.clone(),
+        provider: config
+            .model_config
+            .as_ref()
+            .map(|model| model.provider().to_string())
+            .unwrap_or_else(|| default_provider.into()),
+        usage: assembled.usage,
+        timestamp: now_ms(),
+        error_message: assembled.error_message,
+        response_id: assembled.response_id,
+    };
+
+    let _ = tx
+        .send(StreamEvent::Done {
+            message: message.clone(),
+        })
+        .await;
+
+    Ok(StreamOutcome::complete(message).served_by(assembled.served_model))
 }

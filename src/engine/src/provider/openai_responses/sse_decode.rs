@@ -8,10 +8,37 @@ use crate::provider::error::ProviderError;
 use crate::provider::json_repair::try_repair_json;
 use crate::provider::stream::http::SseEvent;
 use crate::provider::stream::sink::StreamSink;
+use crate::provider::stream::sse::finish_assistant_stream;
+use crate::provider::stream::sse::AssembledAssistant;
 use crate::provider::stream::sse::SseReader;
 use crate::provider::traits::*;
-use crate::time::now_ms;
 use crate::types::*;
+
+struct ResponsesSseState {
+    content: Vec<Content>,
+    slots: HashMap<usize, OutputSlot>,
+    usage: Usage,
+    response_id: Option<String>,
+    response_model: Option<String>,
+    stop_reason: StopReason,
+    incomplete_reason: Option<String>,
+    saw_terminal: bool,
+}
+
+impl Default for ResponsesSseState {
+    fn default() -> Self {
+        Self {
+            content: Vec::new(),
+            slots: HashMap::new(),
+            usage: Usage::default(),
+            response_id: None,
+            response_model: None,
+            stop_reason: StopReason::Stop,
+            incomplete_reason: None,
+            saw_terminal: false,
+        }
+    }
+}
 
 #[derive(Debug)]
 enum OutputSlot {
@@ -39,106 +66,65 @@ pub(crate) async fn decode_sse_stream(
     cancel: CancellationToken,
     config: &StreamConfig,
 ) -> Result<StreamOutcome, ProviderError> {
-    let mut reader = SseReader::new(response);
+    let mut reader = SseReader::start(response, &tx).await;
+    let mut state = ResponsesSseState::default();
 
-    let mut content = Vec::new();
-    let mut slots = HashMap::<usize, OutputSlot>::new();
-    let mut usage = Usage::default();
-    let mut response_id = None;
-    let mut response_model = None;
-    let mut stop_reason = StopReason::Stop;
-    let mut incomplete_reason = None;
-    let mut saw_terminal = false;
-    let _ = tx.send(StreamEvent::Start).await;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            event = reader.next(&cancel) => match event.map_err(ProviderError::Network)? {
-                None => break,
-                Some(event) if event.data == "[DONE]" => break,
-                Some(event) => process_event(
-                    &event,
-                    &tx,
-                    &mut content,
-                    &mut slots,
-                    &mut usage,
-                    &mut response_id,
-                    &mut response_model,
-                    &mut stop_reason,
-                    &mut incomplete_reason,
-                    &mut saw_terminal,
-                ).await?,
-            }
+    while let Some(event) = reader.next_cancellable(&cancel).await? {
+        if event.data == "[DONE]" {
+            break;
         }
+        process_event(&event, &tx, &mut state).await?;
     }
 
-    if !saw_terminal {
+    if !state.saw_terminal {
         return Err(ProviderError::ProtocolIncomplete(
             "OpenAI Responses stream ended before a terminal response event".into(),
         ));
     }
-    if stop_reason != StopReason::Length {
-        finish_pending_tools(&tx, &mut content, &mut slots).await?;
+    if state.stop_reason != StopReason::Length {
+        finish_pending_tools(&tx, &mut state.content, &mut state.slots).await?;
     }
 
     // Output stopped by the content filter is a safety refusal, not a length
     // truncation: surface it as an error so refusal recovery can compact.
-    let refused = incomplete_reason
+    let refused = state
+        .incomplete_reason
         .as_deref()
         .is_some_and(crate::provider::error::is_content_filter_reason);
     if refused {
-        stop_reason = StopReason::Error;
+        state.stop_reason = StopReason::Error;
     }
-    if stop_reason == StopReason::Stop
-        && content
+    if state.stop_reason == StopReason::Stop
+        && state
+            .content
             .iter()
             .any(|block| matches!(block, Content::ToolCall { .. }))
     {
-        stop_reason = StopReason::ToolUse;
+        state.stop_reason = StopReason::ToolUse;
     }
-    if !refused && content.is_empty() && usage.context_tokens() == 0 {
+    if !refused && state.content.is_empty() && state.usage.context_tokens() == 0 {
         return Err(ProviderError::Api(
             "Empty response from provider (OpenAI Responses: no content, no usage)".into(),
         ));
     }
-    let message = Message::Assistant {
-        content,
-        stop_reason,
-        model: config.model.clone(),
-        provider: config
-            .model_config
-            .as_ref()
-            .map(|model| model.provider().to_string())
-            .unwrap_or_else(|| "openai".into()),
-        usage,
-        timestamp: now_ms(),
-        error_message: incomplete_reason
+    finish_assistant_stream(&tx, config, "openai", AssembledAssistant {
+        content: state.content,
+        stop_reason: state.stop_reason,
+        usage: state.usage,
+        error_message: state
+            .incomplete_reason
             .as_deref()
             .map(crate::provider::error::incomplete_message),
-        response_id,
-    };
-    let _ = tx
-        .send(StreamEvent::Done {
-            message: message.clone(),
-        })
-        .await;
-    Ok(StreamOutcome::complete(message).served_by(response_model))
+        response_id: state.response_id,
+        served_model: state.response_model,
+    })
+    .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn process_event(
     sse: &SseEvent,
     tx: &StreamSink,
-    content: &mut Vec<Content>,
-    slots: &mut HashMap<usize, OutputSlot>,
-    usage: &mut Usage,
-    response_id: &mut Option<String>,
-    response_model: &mut Option<String>,
-    stop_reason: &mut StopReason,
-    incomplete_reason: &mut Option<String>,
-    saw_terminal: &mut bool,
+    state: &mut ResponsesSseState,
 ) -> Result<(), ProviderError> {
     let value: serde_json::Value = serde_json::from_str(&sse.data)
         .map_err(|error| ProviderError::Api(format!("Invalid OpenAI Responses event: {error}")))?;
@@ -161,21 +147,22 @@ async fn process_event(
     }
 
     if let Some(response) = value.get("response") {
-        capture_response_metadata(response, response_id, response_model);
+        capture_response_metadata(response, &mut state.response_id, &mut state.response_model);
     }
 
     match event_type {
         "response.output_item.added" => {
             let output_index = usize_field(&value, "output_index")?;
             if let Some(item) = value.get("item") {
-                create_slot(output_index, item, tx, content, slots).await;
+                create_slot(output_index, item, tx, &mut state.content, &mut state.slots).await;
             }
         }
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
             let output_index = usize_field(&value, "output_index")?;
             let delta = string_field(&value, "delta");
-            let content_index = ensure_thinking_slot(output_index, content, slots).await;
-            if let Some(Content::Thinking { thinking, .. }) = content.get_mut(content_index) {
+            let content_index =
+                ensure_thinking_slot(output_index, &mut state.content, &mut state.slots).await;
+            if let Some(Content::Thinking { thinking, .. }) = state.content.get_mut(content_index) {
                 thinking.push_str(delta);
             }
             if !delta.is_empty() {
@@ -189,8 +176,9 @@ async fn process_event(
         }
         "response.reasoning_summary_part.done" => {
             let output_index = usize_field(&value, "output_index")?;
-            let content_index = ensure_thinking_slot(output_index, content, slots).await;
-            if let Some(Content::Thinking { thinking, .. }) = content.get_mut(content_index) {
+            let content_index =
+                ensure_thinking_slot(output_index, &mut state.content, &mut state.slots).await;
+            if let Some(Content::Thinking { thinking, .. }) = state.content.get_mut(content_index) {
                 if !thinking.is_empty() {
                     thinking.push_str("\n\n");
                     let _ = tx
@@ -205,8 +193,9 @@ async fn process_event(
         "response.output_text.delta" | "response.refusal.delta" => {
             let output_index = usize_field(&value, "output_index")?;
             let delta = string_field(&value, "delta");
-            let content_index = ensure_text_slot(output_index, content, slots).await;
-            if let Some(Content::Text { text }) = content.get_mut(content_index) {
+            let content_index =
+                ensure_text_slot(output_index, &mut state.content, &mut state.slots).await;
+            if let Some(Content::Text { text }) = state.content.get_mut(content_index) {
                 text.push_str(delta);
             }
             if !delta.is_empty() {
@@ -228,7 +217,7 @@ async fn process_event(
                 arguments,
                 started,
                 ..
-            }) = slots.get_mut(&output_index)
+            }) = state.slots.get_mut(&output_index)
             {
                 // A delta that opens a new object after the buffer already
                 // closed one means several function calls' arguments are
@@ -270,7 +259,7 @@ async fn process_event(
         }
         "response.function_call_arguments.done" => {
             let output_index = usize_field(&value, "output_index")?;
-            if let Some(OutputSlot::Tool { arguments, .. }) = slots.get_mut(&output_index) {
+            if let Some(OutputSlot::Tool { arguments, .. }) = state.slots.get_mut(&output_index) {
                 arguments.clear();
                 arguments.push_str(string_field(&value, "arguments"));
             }
@@ -278,30 +267,30 @@ async fn process_event(
         "response.output_item.done" => {
             let output_index = usize_field(&value, "output_index")?;
             if let Some(item) = value.get("item") {
-                if !slots.contains_key(&output_index) {
-                    create_slot(output_index, item, tx, content, slots).await;
+                if !state.slots.contains_key(&output_index) {
+                    create_slot(output_index, item, tx, &mut state.content, &mut state.slots).await;
                 }
-                finish_slot(output_index, item, tx, content, slots).await;
+                finish_slot(output_index, item, tx, &mut state.content, &mut state.slots).await;
             }
         }
         "response.completed" => {
             if let Some(response) = value.get("response") {
-                update_usage(response, usage);
-                backfill_reasoning_metadata(response, content);
+                update_usage(response, &mut state.usage);
+                backfill_reasoning_metadata(response, &mut state.content);
             }
-            *saw_terminal = true;
+            state.saw_terminal = true;
         }
         "response.incomplete" => {
             if let Some(response) = value.get("response") {
-                update_usage(response, usage);
-                backfill_reasoning_metadata(response, content);
-                *incomplete_reason = response
+                update_usage(response, &mut state.usage);
+                backfill_reasoning_metadata(response, &mut state.content);
+                state.incomplete_reason = response
                     .pointer("/incomplete_details/reason")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string);
             }
-            *stop_reason = StopReason::Length;
-            *saw_terminal = true;
+            state.stop_reason = StopReason::Length;
+            state.saw_terminal = true;
         }
         _ => debug!("Ignoring OpenAI Responses event type={event_type}"),
     }

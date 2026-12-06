@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -6,25 +6,6 @@ import { executeInstall } from '../../src/update/install.js'
 
 const originalFetch = globalThis.fetch
 const originalExecPath = process.execPath
-let root = ''
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'evot-update-test-'))
-  process.env.EVOT_INSTALL_DIR = join(root, 'bin')
-  delete process.env.EVOT_HOME
-  // Collapse the install-script retry backoff, which is otherwise a fixed
-  // 1s + 2s of pure waiting in the test that covers the retry path.
-  process.env.EVOT_SCRIPT_RETRY_BASE_DELAY_MS = '1'
-})
-
-afterEach(() => {
-  globalThis.fetch = originalFetch
-  process.execPath = originalExecPath
-  delete process.env.EVOT_INSTALL_DIR
-  delete process.env.EVOT_HOME
-  delete process.env.EVOT_SCRIPT_RETRY_BASE_DELAY_MS
-  rmSync(root, { recursive: true, force: true })
-})
 
 function installScript(version: string): string {
   return `#!/bin/sh
@@ -36,6 +17,25 @@ chmod +x "$EVOT_INSTALL_DIR/evot"
 }
 
 describe('executeInstall', () => {
+  let root = ''
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'evot-update-test-'))
+    process.env.EVOT_INSTALL_DIR = join(root, 'bin')
+    delete process.env.EVOT_HOME
+    // Collapse the install-script retry backoff, which is otherwise a fixed
+    // 1s + 2s of pure waiting in the test that covers the retry path.
+    process.env.EVOT_SCRIPT_RETRY_BASE_DELAY_MS = '1'
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    process.execPath = originalExecPath
+    delete process.env.EVOT_INSTALL_DIR
+    delete process.env.EVOT_HOME
+    delete process.env.EVOT_SCRIPT_RETRY_BASE_DELAY_MS
+    rmSync(root, { recursive: true, force: true })
+  })
   test('older release scripts cannot accidentally install during staging', async () => {
     globalThis.fetch = async () => new Response(installScript('2026.7.19'))
     const result = await executeInstall('v2026.7.19', { EVOT_STAGE_DIR: join(root, 'stage') })
@@ -107,14 +107,29 @@ describe('executeInstall', () => {
 describe('install.sh', () => {
   const installShPath = join(import.meta.dir, '..', '..', '..', 'install.sh')
   const testBinding = 'evot-napi.linux-x64-gnu.node'
+  const sharedFixtureDir = mkdtempSync(join(tmpdir(), 'evot-install-shared-'))
+  const cachedArchives = new Map<string, string>()
+
+  afterAll(() => {
+    rmSync(sharedFixtureDir, { recursive: true, force: true })
+  })
+
+  async function withTempRoot<T>(fn: (root: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), 'evot-install-test-'))
+    try {
+      return await fn(dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 
   /**
    * Build a PATH shim so install.sh runs offline: `uname` reports a fixed
    * platform and `curl` serves a local archive. `curl` invocations with `-o`
    * are archive downloads; the rest are `fetch` calls (checksum, version).
    */
-  function fakeBin(curlBody: string): string {
-    const dir = mkdtempSync(join(root, 'fake-bin-'))
+  function fakeBin(baseDir: string, curlBody: string): string {
+    const dir = mkdtempSync(join(baseDir, 'fake-bin-'))
     writeFileSync(join(dir, 'uname'), `#!/bin/sh
 if [ "\${1:-}" = "-s" ]; then printf 'Linux\\n'; else printf 'x86_64\\n'; fi
 `)
@@ -140,13 +155,24 @@ done
 if [ -n "$output" ]; then cp "$TEST_ARCHIVE" "$output"; exit 0; fi
 exit 22
 `
+  const sharedServeBin = fakeBin(sharedFixtureDir, CURL_SERVES_ARCHIVE)
 
   function packArchive(
+    baseDir: string,
     version: string,
     opts: { libs?: string[]; binaryScript?: string } = {},
   ): string {
-    const archiveRoot = mkdtempSync(join(root, 'archive-'))
-    const archive = join(root, `release-${version}-${Math.random().toString(36).slice(2)}.tar.gz`)
+    const cacheKey = !opts.binaryScript
+      ? `${version}|${(opts.libs ?? [testBinding]).join(',')}`
+      : null
+    if (cacheKey) {
+      const hit = cachedArchives.get(cacheKey)
+      if (hit) return hit
+    }
+
+    const targetDir = cacheKey ? sharedFixtureDir : baseDir
+    const archiveRoot = mkdtempSync(join(targetDir, 'archive-'))
+    const archive = join(targetDir, `release-${version}-${Math.random().toString(36).slice(2)}.tar.gz`)
     mkdirSync(join(archiveRoot, 'bin'), { recursive: true })
     writeFileSync(
       join(archiveRoot, 'bin', 'evot'),
@@ -164,17 +190,18 @@ exit 22
 
     const tar = Bun.spawnSync(['tar', '-C', archiveRoot, '-czf', archive, ...members])
     expect(tar.exitCode).toBe(0)
+    if (cacheKey) cachedArchives.set(cacheKey, archive)
     return archive
   }
 
-  async function runInstallSh(env: Record<string, string>) {
+  async function runInstallSh(baseDir: string, env: Record<string, string>) {
     const proc = Bun.spawn(['sh', installShPath], {
       stdout: 'pipe',
       stderr: 'pipe',
       env: {
         ...process.env,
         // PATH setup must never touch the developer's real shell profiles.
-        HOME: join(root, 'home'),
+        HOME: join(baseDir, 'home'),
         SHELL: '/bin/sh',
         ZDOTDIR: '',
         XDG_CONFIG_HOME: '',
@@ -195,22 +222,22 @@ exit 22
     return { stdout, stderr, exitCode }
   }
 
-  test('missing publisher checksum stops before candidate execution', async () => {
+  test.concurrent('missing publisher checksum stops before candidate execution', () => withTempRoot(async (root) => {
     const marker = join(root, 'candidate-started')
-    const result = await runInstallSh({ FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE), NO_CHECKSUM: '1',
-      TEST_ARCHIVE: packArchive('2026.7.19', { binaryScript: `#!/bin/sh\ntouch '${marker}'\n` }),
+    const result = await runInstallSh(root, { FAKE_BIN: sharedServeBin, NO_CHECKSUM: '1',
+      TEST_ARCHIVE: packArchive(root, '2026.7.19', { binaryScript: `#!/bin/sh\ntouch '${marker}'\n` }),
       EVOT_INSTALL_DIR: join(root, 'installed', 'bin'), EVOT_INSTALL_VERSION: 'v2026.7.19' })
     expect(result.exitCode).not.toBe(0)
     expect(existsSync(marker)).toBe(false)
-  })
+  }))
 
-  test('stage-only validates the archive without changing the live install', async () => {
+  test.concurrent('stage-only validates the archive without changing the live install', () => withTempRoot(async (root) => {
     const installDir = join(root, 'installed', 'bin')
     mkdirSync(installDir, { recursive: true })
     writeFileSync(join(installDir, 'evot'), 'old binary')
     const stageDir = join(root, 'staged')
-    const result = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE), TEST_ARCHIVE: packArchive('2026.7.19'),
+    const result = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin, TEST_ARCHIVE: packArchive(root, '2026.7.19'),
       EVOT_INSTALL_DIR: installDir, EVOT_INSTALL_VERSION: 'v2026.7.19', EVOT_STAGE_DIR: stageDir,
     })
     expect(result.exitCode).toBe(0)
@@ -218,16 +245,17 @@ exit 22
     expect(existsSync(join(stageDir, 'evot-v2026.7.19-x86_64-unknown-linux-gnu.tar.gz.sha256'))).toBe(true)
     expect(existsSync(join(root, 'installed', 'install-state.json'))).toBe(false)
     expect(existsSync(join(root, 'home', '.profile'))).toBe(false)
-  })
+  }))
 
-  test('the current installer advertises the stage API the host checks for', async () => {
+  test('the current installer advertises the stage API the host checks for', () => withTempRoot(async (root) => {
     // The host refuses to stage through a script without this marker, so the
     // TypeScript check and the shell script must name the same token.
     const script = readFileSync(installShPath, 'utf8')
     expect(script).toContain('EVOT_INSTALLER_STAGE_API=1')
     const originalPath = process.env.PATH
-    process.env.PATH = `${fakeBin(CURL_SERVES_ARCHIVE)}:/usr/bin:/bin`
-    process.env.TEST_ARCHIVE = packArchive('2026.7.19')
+    process.env.EVOT_INSTALL_DIR = join(root, 'bin')
+    process.env.PATH = `${sharedServeBin}:/usr/bin:/bin`
+    process.env.TEST_ARCHIVE = packArchive(root, '2026.7.19')
     process.env.EVOT_DOWNLOAD_RETRY_BASE_DELAY = '0.01'
     globalThis.fetch = async () => new Response(script)
     try {
@@ -238,21 +266,23 @@ exit 22
       // Stage-only never verifies an installed binary: there is none.
       expect(existsSync(join(root, 'bin', 'evot'))).toBe(false)
     } finally {
+      globalThis.fetch = originalFetch
       process.env.PATH = originalPath
+      delete process.env.EVOT_INSTALL_DIR
       delete process.env.TEST_ARCHIVE
       delete process.env.EVOT_DOWNLOAD_RETRY_BASE_DELAY
     }
-  })
+  }))
 
-  test('validates the candidate before replacing the installed binary', async () => {
+  test.concurrent('validates the candidate before replacing the installed binary', () => withTempRoot(async (root) => {
     const installDir = join(root, 'installed', 'bin')
     mkdirSync(installDir, { recursive: true })
     writeFileSync(join(installDir, 'evot'), '#!/bin/sh\nprintf "evot vold\\n"\n')
     chmodSync(join(installDir, 'evot'), 0o755)
 
-    const archive = packArchive('2026.7.18')
-    const { stderr, exitCode } = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
+    const archive = packArchive(root, '2026.7.18')
+    const { stderr, exitCode } = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -262,16 +292,16 @@ exit 22
     expect(stderr).toContain('Downloaded version mismatch')
     const current = Bun.spawnSync([join(installDir, 'evot'), '--version'])
     expect(current.stdout.toString().trim()).toBe('evot vold')
-  })
+  }))
 
-  test('retries a failing download and succeeds', async () => {
+  test.concurrent('retries a failing download and succeeds', () => withTempRoot(async (root) => {
     const installDir = join(root, 'retry', 'bin')
     mkdirSync(installDir, { recursive: true })
     const counter = join(root, 'curl-attempts')
-    const archive = packArchive('2026.7.19')
+    const archive = packArchive(root, '2026.7.19')
 
     // Fail the first two download attempts, then serve the archive.
-    const curl = fakeBin(`#!/bin/sh
+    const curl = fakeBin(root, `#!/bin/sh
 output=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then output="$2"; shift 2; continue; fi
@@ -286,7 +316,7 @@ if [ "$attempts" -lt 3 ]; then exit 7; fi
 cp "$TEST_ARCHIVE" "$output"
 `)
 
-    const { stdout, exitCode } = await runInstallSh({
+    const { stdout, exitCode } = await runInstallSh(root, {
       FAKE_BIN: curl,
       TEST_ARCHIVE: archive,
       COUNTER: counter,
@@ -297,16 +327,16 @@ cp "$TEST_ARCHIVE" "$output"
     expect(exitCode).toBe(0)
     expect(readFileSync(counter, 'utf8')).toBe('3')
     expect(stdout).toContain('installed evot to')
-  })
+  }))
 
-  test('gives up after the attempt budget without touching the old binary', async () => {
+  test.concurrent('gives up after the attempt budget without touching the old binary', () => withTempRoot(async (root) => {
     const installDir = join(root, 'exhausted', 'bin')
     mkdirSync(installDir, { recursive: true })
     writeFileSync(join(installDir, 'evot'), '#!/bin/sh\nprintf "evot vold\\n"\n')
     chmodSync(join(installDir, 'evot'), 0o755)
     const counter = join(root, 'always-fail-attempts')
 
-    const curl = fakeBin(`#!/bin/sh
+    const curl = fakeBin(root, `#!/bin/sh
 output=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then output="$2"; shift 2; continue; fi
@@ -319,7 +349,7 @@ printf '%s' "$((attempts + 1))" > "$COUNTER"
 exit 7
 `)
 
-    const { stderr, exitCode } = await runInstallSh({
+    const { stderr, exitCode } = await runInstallSh(root, {
       FAKE_BIN: curl,
       COUNTER: counter,
       EVOT_INSTALL_DIR: installDir,
@@ -331,9 +361,9 @@ exit 7
     expect(readFileSync(counter, 'utf8')).toBe('3')
     const current = Bun.spawnSync([join(installDir, 'evot'), '--version'])
     expect(current.stdout.toString().trim()).toBe('evot vold')
-  })
+  }))
 
-  test('discards a corrupt archive instead of resuming it', async () => {
+  test.concurrent('discards a corrupt archive instead of resuming it', () => withTempRoot(async (root) => {
     const installDir = join(root, 'corrupt', 'bin')
     mkdirSync(installDir, { recursive: true })
     const corrupt = join(root, 'corrupt.tar.gz')
@@ -342,7 +372,7 @@ exit 7
 
     // Record the staged file size each attempt sees. A resumed corrupt payload
     // would grow; a discarded one is always downloaded from zero.
-    const curl = fakeBin(`#!/bin/sh
+    const curl = fakeBin(root, `#!/bin/sh
 output=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then output="$2"; shift 2; continue; fi
@@ -353,7 +383,7 @@ if [ -f "$output" ]; then wc -c < "$output" | tr -d ' ' >> "$SIZES"; else echo 0
 cp "$TEST_ARCHIVE" "$output"
 `)
 
-    const { stderr, exitCode } = await runInstallSh({
+    const { stderr, exitCode } = await runInstallSh(root, {
       FAKE_BIN: curl,
       TEST_ARCHIVE: corrupt,
       SIZES: sizes,
@@ -365,16 +395,16 @@ cp "$TEST_ARCHIVE" "$output"
     expect(stderr).toContain('Failed to download')
     // Three attempts, none of which found a leftover partial to resume.
     expect(readFileSync(sizes, 'utf8').trim().split('\n')).toEqual(['0', '0', '0'])
-  })
+  }))
 
-  test('cleans partial extraction output before retrying another archive', async () => {
+  test.concurrent('cleans partial extraction output before retrying another archive', () => withTempRoot(async (root) => {
     const installDir = join(root, 'clean-extract', 'bin')
     mkdirSync(installDir, { recursive: true })
-    const archive = packArchive('2026.7.19', {
+    const archive = packArchive(root, '2026.7.19', {
       libs: ['evot-napi.darwin-arm64.node'],
     })
     const tarAttempts = join(root, 'tar-attempts')
-    const tools = fakeBin(CURL_SERVES_ARCHIVE)
+    const tools = fakeBin(root, CURL_SERVES_ARCHIVE)
 
     // Simulate tar leaving the required binding behind before failing. The next
     // archive is otherwise valid but contains only a binding for another target.
@@ -399,7 +429,7 @@ exec /usr/bin/tar "$@"
 `)
     chmodSync(join(tools, 'tar'), 0o755)
 
-    const { stderr, exitCode } = await runInstallSh({
+    const { stderr, exitCode } = await runInstallSh(root, {
       FAKE_BIN: tools,
       TEST_ARCHIVE: archive,
       TAR_ATTEMPTS: tarAttempts,
@@ -411,17 +441,17 @@ exec /usr/bin/tar "$@"
     expect(readFileSync(tarAttempts, 'utf8')).toBe('2')
     expect(stderr).toContain(`Release archive does not contain lib/${testBinding}`)
     expect(existsSync(join(root, 'clean-extract', 'lib', testBinding))).toBe(false)
-  })
+  }))
 
-  test('recovers when the host refuses byte ranges', async () => {
+  test.concurrent('recovers when the host refuses byte ranges', () => withTempRoot(async (root) => {
     const installDir = join(root, 'noresume', 'bin')
     mkdirSync(installDir, { recursive: true })
-    const archive = packArchive('2026.7.19')
+    const archive = packArchive(root, '2026.7.19')
     const log = join(root, 'resume-log')
 
     // Mimic a host without Range support: curl exits 33 whenever --continue-at
     // is passed. The retry must drop the partial and refetch without resume.
-    const curl = fakeBin(`#!/bin/sh
+    const curl = fakeBin(root, `#!/bin/sh
 output=''
 resume=no
 for arg in "$@"; do
@@ -443,7 +473,7 @@ fi
 cp "$TEST_ARCHIVE" "$output"
 `)
 
-    const { exitCode } = await runInstallSh({
+    const { exitCode } = await runInstallSh(root, {
       FAKE_BIN: curl,
       TEST_ARCHIVE: archive,
       LOG: log,
@@ -457,9 +487,9 @@ cp "$TEST_ARCHIVE" "$output"
     expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['no', 'yes', 'no'])
     const installed = Bun.spawnSync([join(installDir, 'evot'), '--version'])
     expect(installed.stdout.toString().trim()).toBe('evot v2026.7.19')
-  })
+  }))
 
-  test('rejects an archive without the binding required by its target', async () => {
+  test.concurrent('rejects an archive without the binding required by its target', () => withTempRoot(async (root) => {
     const installRoot = join(root, 'wrong-binding')
     const installDir = join(installRoot, 'bin')
     const libDir = join(installRoot, 'lib')
@@ -469,11 +499,11 @@ cp "$TEST_ARCHIVE" "$output"
     chmodSync(join(installDir, 'evot'), 0o755)
     writeFileSync(join(libDir, testBinding), 'old-binding')
 
-    const archive = packArchive('2026.7.19', {
+    const archive = packArchive(root, '2026.7.19', {
       libs: ['evot-napi.darwin-arm64.node'],
     })
-    const { stderr, exitCode } = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
+    const { stderr, exitCode } = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -484,16 +514,16 @@ cp "$TEST_ARCHIVE" "$output"
     const current = Bun.spawnSync([join(installDir, 'evot'), '--version'])
     expect(current.stdout.toString().trim()).toBe('evot vold')
     expect(readFileSync(join(libDir, testBinding), 'utf8')).toBe('old-binding')
-  })
+  }))
 
-  test('records and installs only the binding selected for the target', async () => {
+  test.concurrent('records and installs only the binding selected for the target', () => withTempRoot(async (root) => {
     const installDir = join(root, 'stateful', 'bin')
     mkdirSync(installDir, { recursive: true })
     const unrelated = 'evot-napi.darwin-arm64.node'
-    const archive = packArchive('2026.7.19', { libs: [testBinding, unrelated] })
+    const archive = packArchive(root, '2026.7.19', { libs: [testBinding, unrelated] })
 
-    const { exitCode } = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
+    const { exitCode } = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -507,9 +537,9 @@ cp "$TEST_ARCHIVE" "$output"
     expect(typeof state.installed_at).toBe('number')
     expect(readFileSync(join(root, 'stateful', 'lib', testBinding), 'utf8')).toBe('new-binding')
     expect(existsSync(join(root, 'stateful', 'lib', unrelated))).toBe(false)
-  })
+  }))
 
-  test('rolls back binary, binding, and metadata when installed verification fails', async () => {
+  test.concurrent('rolls back binary, binding, and metadata when installed verification fails', () => withTempRoot(async (root) => {
     const installRoot = join(root, 'rollback')
     const installDir = join(installRoot, 'bin')
     const libDir = join(installRoot, 'lib')
@@ -532,7 +562,7 @@ cp "$TEST_ARCHIVE" "$output"
     // Candidate validation runs with EVOT_HOME set to the extraction dir and
     // succeeds. The same binary fails only after installation, when EVOT_HOME
     // points at installRoot, forcing the transaction rollback path.
-    const archive = packArchive('2026.7.19', {
+    const archive = packArchive(root, '2026.7.19', {
       binaryScript: `#!/bin/sh
 if [ -f "$EVOT_HOME/fail-installed-check" ]; then
   echo 'post-install failure' >&2
@@ -541,8 +571,8 @@ fi
 printf 'evot v2026.7.19\\n'
 `,
     })
-    const { stderr, exitCode } = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
+    const { stderr, exitCode } = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -554,7 +584,7 @@ printf 'evot v2026.7.19\\n'
     expect(current.stdout.toString().trim()).toBe('evot vold')
     expect(readFileSync(join(libDir, testBinding), 'utf8')).toBe('old-binding')
     expect(readFileSync(statePath, 'utf8')).toBe(oldState)
-  })
+  }))
 
   /**
    * macOS caches a code-signature blob per path and invalidates it by mtime. A
@@ -591,13 +621,13 @@ printf 'evot v2026.7.19\\n'
     expect(startupCheck).toBeGreaterThan(binarySign)
   })
 
-  test('writes no install state when the install fails', async () => {
+  test.concurrent('writes no install state when the install fails', () => withTempRoot(async (root) => {
     const installDir = join(root, 'nostate', 'bin')
     mkdirSync(installDir, { recursive: true })
-    const archive = packArchive('2026.7.18')
+    const archive = packArchive(root, '2026.7.18')
 
-    const { exitCode } = await runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
+    const { exitCode } = await runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -605,7 +635,7 @@ printf 'evot v2026.7.19\\n'
 
     expect(exitCode).not.toBe(0)
     expect(existsSync(join(root, 'nostate', 'install-state.json'))).toBe(false)
-  })
+  }))
 
   /**
    * A release download can connect at TCP+TLS and then deliver nothing. With
@@ -688,17 +718,17 @@ printf 'evot v2026.7.19\\n'
     expect(script).toContain('[ -t 1 ] || return 0')
   })
 
-  async function installForPath(env: Record<string, string> = {}) {
-    return runInstallSh({
-      FAKE_BIN: fakeBin(CURL_SERVES_ARCHIVE),
-      TEST_ARCHIVE: packArchive('2026.7.19'),
+  async function installForPath(root: string, env: Record<string, string> = {}) {
+    return runInstallSh(root, {
+      FAKE_BIN: sharedServeBin,
+      TEST_ARCHIVE: packArchive(root, '2026.7.19'),
       EVOT_INSTALL_DIR: join(root, 'bin'),
       EVOT_INSTALL_VERSION: 'v2026.7.19',
       ...env,
     })
   }
 
-  test('configures zsh once and prints a command that works in the current terminal', async () => {
+  test.concurrent('configures zsh once and prints a command that works in the current terminal', () => withTempRoot(async (root) => {
     const zdotdir = join(root, 'zsh config')
     const rc = join(zdotdir, '.zshrc')
     mkdirSync(zdotdir, { recursive: true })
@@ -706,7 +736,7 @@ printf 'evot v2026.7.19\\n'
     // Shell metacharacters must remain literal, not expand in the profile.
     const installDir = join(root, "custom bin's $HOME `literal`", 'bin')
     const env = { SHELL: '/bin/zsh', ZDOTDIR: zdotdir, EVOT_INSTALL_DIR: installDir }
-    const first = await installForPath(env)
+    const first = await installForPath(root, env)
     expect(first.exitCode).toBe(0)
     expect(first.stdout).toContain('open a new terminal')
     expect(first.stdout).toContain('evot login')
@@ -720,34 +750,34 @@ printf 'evot v2026.7.19\\n'
     })
     expect(check.exitCode).toBe(0)
     expect(check.stdout.toString()).toBe(`${installDir}/evot\nevot v2026.7.19\n`)
-    expect((await installForPath(env)).exitCode).toBe(0)
+    expect((await installForPath(root, env)).exitCode).toBe(0)
     expect(readFileSync(rc, 'utf8')).toBe(profile)
     expect(existsSync(join(root, 'home', '.zshrc'))).toBe(false)
-  })
+  }))
 
-  test('configures both interactive and login bash without replacing user settings', async () => {
+  test.concurrent('configures both interactive and login bash without replacing user settings', () => withTempRoot(async (root) => {
     const home = join(root, 'home')
     mkdirSync(home, { recursive: true })
     writeFileSync(join(home, '.bash_profile'), '# user login settings\n')
     writeFileSync(join(home, '.profile'), '# do not change\n')
-    const result = await installForPath({ SHELL: '/bin/bash' })
+    const result = await installForPath(root, { SHELL: '/bin/bash' })
     expect(result.exitCode).toBe(0)
     expect(readFileSync(join(home, '.bashrc'), 'utf8')).toContain('export PATH=')
     expect(readFileSync(join(home, '.bash_profile'), 'utf8')).toStartWith('# user login settings\n')
     expect(readFileSync(join(home, '.bash_profile'), 'utf8')).toContain('export PATH=')
     expect(readFileSync(join(home, '.profile'), 'utf8')).toBe('# do not change\n')
-  })
+  }))
 
-  test('creates a login profile for bash when none exists', async () => {
-    const result = await installForPath({ SHELL: '/bin/bash' })
+  test.concurrent('creates a login profile for bash when none exists', () => withTempRoot(async (root) => {
+    const result = await installForPath(root, { SHELL: '/bin/bash' })
     expect(result.exitCode).toBe(0)
     expect(readFileSync(join(root, 'home', '.profile'), 'utf8')).toContain('export PATH=')
-  })
+  }))
 
-  test('configures fish in its XDG conf.d directory', async () => {
+  test.concurrent('configures fish in its XDG conf.d directory', () => withTempRoot(async (root) => {
     const configHome = join(root, 'config home')
     const installDir = join(root, 'fish bin\\literal', 'bin')
-    const result = await installForPath({
+    const result = await installForPath(root, {
       SHELL: '/usr/bin/fish', XDG_CONFIG_HOME: configHome, EVOT_INSTALL_DIR: installDir,
     })
     expect(result.exitCode).toBe(0)
@@ -757,36 +787,36 @@ printf 'evot v2026.7.19\\n'
     expect(result.stdout).toContain('contains --')
     expect(result.stdout).not.toContain('export PATH=')
     expect(existsSync(join(root, 'home', '.profile'))).toBe(false)
-  })
+  }))
 
-  test('allows opting out of shell modifications while printing a working next step', async () => {
-    const result = await installForPath({ EVOT_NO_MODIFY_PATH: '1' })
+  test.concurrent('allows opting out of shell modifications while printing a working next step', () => withTempRoot(async (root) => {
+    const result = await installForPath(root, { EVOT_NO_MODIFY_PATH: '1' })
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain('skipped shell configuration')
     expect(result.stdout).toContain('export PATH=')
     expect(result.stdout).not.toContain('open a new terminal')
     expect(existsSync(join(root, 'home', '.profile'))).toBe(false)
-  })
+  }))
 
-  test('configuration failures do not fail installation or promise a new terminal will work', async () => {
+  test.concurrent('configuration failures do not fail installation or promise a new terminal will work', () => withTempRoot(async (root) => {
     const zdotdir = join(root, 'not-a-directory')
     writeFileSync(zdotdir, 'blocked')
-    const result = await installForPath({ SHELL: '/bin/zsh', ZDOTDIR: zdotdir })
+    const result = await installForPath(root, { SHELL: '/bin/zsh', ZDOTDIR: zdotdir })
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain('could not configure')
     expect(result.stdout).toContain('export PATH=')
     expect(result.stdout).not.toContain('open a new terminal')
     expect(existsSync(join(root, 'bin', 'evot'))).toBe(true)
-  })
+  }))
 
-  test("prints a ready line when the installed binary is on PATH", async () => {
+  test.concurrent("prints a ready line when the installed binary is on PATH", () => withTempRoot(async (root) => {
     const installDir = join(root, 'ready', 'bin')
-    const archive = packArchive('2026.7.19')
+    const archive = packArchive(root, '2026.7.19')
 
     // FAKE_BIN is prepended to PATH wholesale, so a colon-separated value can
     // put the not-yet-existing install dir on PATH before install.sh runs.
-    const { stdout, exitCode } = await runInstallSh({
-      FAKE_BIN: `${fakeBin(CURL_SERVES_ARCHIVE)}:${installDir}`,
+    const { stdout, exitCode } = await runInstallSh(root, {
+      FAKE_BIN: `${sharedServeBin}:${installDir}`,
       TEST_ARCHIVE: archive,
       EVOT_INSTALL_DIR: installDir,
       EVOT_INSTALL_VERSION: 'v2026.7.19',
@@ -795,5 +825,5 @@ printf 'evot v2026.7.19\\n'
     expect(exitCode).toBe(0)
     expect(stdout).toContain("ready. run 'evot' to get started")
     expect(existsSync(join(root, 'home', '.profile'))).toBe(false)
-  })
+  }))
 })

@@ -15,11 +15,12 @@ use crate::provider::error::classify_sse_error_event;
 use crate::provider::error::ProviderError;
 use crate::provider::stream::http::SseEvent;
 use crate::provider::stream::sink::StreamSink;
+use crate::provider::stream::sse::finish_assistant_stream;
+use crate::provider::stream::sse::AssembledAssistant;
 use crate::provider::stream::sse::SseReader;
 use crate::provider::traits::StreamConfig;
 use crate::provider::traits::StreamEvent;
 use crate::provider::traits::StreamOutcome;
-use crate::time::now_ms;
 use crate::types::*;
 
 /// Drive an Anthropic SSE stream from a raw HTTP response.
@@ -32,28 +33,12 @@ pub(crate) async fn decode_sse_stream(
     cancel: CancellationToken,
     config: &StreamConfig,
 ) -> Result<StreamOutcome, ProviderError> {
-    let mut reader = SseReader::new(response);
-
+    let mut reader = SseReader::start(response, &tx).await;
     let mut state = AnthropicSseState::default();
 
-    let _ = tx.send(StreamEvent::Start).await;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                return Err(ProviderError::Cancelled);
-            }
-            event = reader.next(&cancel) => {
-                match event.map_err(ProviderError::Network)? {
-                    None => break,
-                    Some(sse) => {
-                        if process_sse_event(&sse, &tx, &mut state).await? {
-                            break;
-                        }
-                    }
-                }
-            }
+    while let Some(sse) = reader.next_cancellable(&cancel).await? {
+        if process_sse_event(&sse, &tx, &mut state).await? {
+            break;
         }
     }
 
@@ -92,29 +77,15 @@ pub(crate) async fn decode_sse_stream(
         state.stop_reason = StopReason::ToolUse;
     }
 
-    let served_model = state.fallback_model;
-    let message = Message::Assistant {
+    finish_assistant_stream(&tx, config, "anthropic", AssembledAssistant {
         content: state.content,
         stop_reason: state.stop_reason,
-        model: config.model.clone(),
-        provider: config
-            .model_config
-            .as_ref()
-            .map(|model| model.provider().to_string())
-            .unwrap_or_else(|| "anthropic".into()),
         usage: state.usage,
-        timestamp: now_ms(),
         error_message: state.error_message,
         response_id: state.response_id,
-    };
-
-    let _ = tx
-        .send(StreamEvent::Done {
-            message: message.clone(),
-        })
-        .await;
-
-    Ok(StreamOutcome::complete(message).served_by(served_model))
+        served_model: state.fallback_model,
+    })
+    .await
 }
 
 fn has_effective_content(content: &[Content]) -> bool {

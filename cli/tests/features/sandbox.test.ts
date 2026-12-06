@@ -9,7 +9,7 @@ import type { SelectorState } from '../../src/ui/selector.js'
 const box = { id: '0123456789abcdef', name: 'smoke', state: 'running' }
 const call = { tool_name: 'sandbox_propose', tool_call_id: 'proposal', arguments: { name: 'smoke' } }
 const images = [{ name: 'large', cpu: 8, memory: 16384, available: true, disks: [40, 100] }]
-const answer = (answer: string) => async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Name' ? q.options[0]!.label : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-pause' ? q.options[0]!.label : answer }))
+const answer = (answer: string) => async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Name' ? q.options[0]!.label : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-suspend' ? q.options[0]!.label : answer }))
 /** `/api/v1/machines` GET lists none until created, POST creates `box`. */
 const boxApi = (create: () => unknown = () => box, listed: unknown[] = []) => {
   const machines = [...listed]
@@ -26,14 +26,14 @@ test('the CLI cannot create or run; delete needs confirmation', async () => {
   const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const connect = async () => api
   const run = (argv: string[], confirm = false) => sandboxCommand(argv, () => {}, async () => confirm, connect)
-  for (const args of [['create','smoke'], ['run','smoke','--','pwd'], ['delete'], ['pause','smoke','extra']]) expect(await run(args)).toBe(2)
+  for (const args of [['create','smoke'], ['run','smoke','--','pwd'], ['delete'], ['suspend','smoke','extra']]) expect(await run(args)).toBe(2)
   expect(api).not.toHaveBeenCalled()
   expect(await run([])).toBe(0)
   expect(await run(['delete','smoke'])).toBe(1)
-  expect(await run(['pause','smoke'])).toBe(0)
+  expect(await run(['suspend','smoke'])).toBe(0)
   expect(await run(['delete','smoke'], true)).toBe(0)
   expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([
-    [`/api/v1/machines/${box.id}/pause`, {}, 'POST'],
+    [`/api/v1/machines/${box.id}/suspend`, {}, 'POST'],
     [`/api/v1/machines/${box.id}`, { confirm: 'smoke' }, 'DELETE'],
   ])
 })
@@ -111,16 +111,16 @@ test('evot sandbox internal joins or leaves the internal network by name', async
   ])
 })
 
-test('lifecycle and auto-pause act on the named machine; bad arguments send nothing', async () => {
+test('lifecycle and auto-suspend act on the named machine; bad arguments send nothing', async () => {
   const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const show = mock((_text: string) => {})
   const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
-  for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-pause', 'smoke'], ['auto-pause', 'smoke', '15'], ['auto-pause', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
+  for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-suspend', 'smoke'], ['auto-suspend', 'smoke', '15'], ['auto-suspend', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
     expect(await run(args)).toBe(2)
   }
   expect(api).not.toHaveBeenCalled()
-  for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-pause', 'smoke', 'off'], ['auto-pause', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
-  expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-pause: off.', 'smoke auto-pause: after 30 min idle.', 'Unpublished smoke port 3000.'])
+  for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-suspend', 'smoke', 'off'], ['auto-suspend', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
+  expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-suspend: off.', 'smoke auto-suspend: after 30 min idle.', 'Unpublished smoke port 3000.'])
   expect(api.mock.calls.filter(c => c[2] !== undefined)).toEqual([
     [`/api/v1/machines/${box.id}/stop`, {}, 'POST'],
     [`/api/v1/machines/${box.id}/resume`, {}, 'POST'],
@@ -155,44 +155,44 @@ test('list shows allocated resources and policy, not template defaults', async (
   expect(await sandboxCommand(['list'], show, async () => false, async () => api)).toBe(0)
   expect(show.mock.calls[0]?.[0]).toContain('2 vCPU · 1.5 GiB RAM · 100 GiB disk')
   expect(show.mock.calls[0]?.[0]).toContain('\n  https://box.evot.ai/machines?open=0123456789abcdef')
-  expect(show.mock.calls[0]?.[0]).toContain('Network: blocked · Internal network: none · Auto-pause: off')
+  expect(show.mock.calls[0]?.[0]).toContain('Network: blocked · Internal network: none · Auto-suspend: off')
   expect(show.mock.calls[0]?.[0]).toContain('Internal network: default')
 })
 
-test('list keys bind to selection: search is inert, p pauses, d twice deletes, n opens guide', async () => {
+test('list keys bind to selection: search is inert, s suspends, d twice deletes, n opens guide', async () => {
   let state: SelectorState | null = null
   const guide = mock(() => {})
   const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [{ ...box, id: '0000000000000000', name: 'other' }, box] }))
   const list = new SandboxList({ current: () => state, show: s => { state = s }, close: () => { state = null }, dimensions: () => ({ columns: 80, rows: 24 }), guide }, async () => api)
   const char = (char: string) => list.key({ type: 'char', char })
-  await list.open(); await char('/'); await char('p'); await char('d'); await list.key({ type: 'escape' })
+  await list.open(); await char('/'); await char('s'); await char('d'); await list.key({ type: 'escape' })
   expect(api.mock.calls).toEqual([['/api/v1/machines']])
-  await list.key({type:'down'}); await char('p'); await char('d'); await list.key({type:'up'}); await char('d')
-  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([[`/api/v1/machines/${box.id}/pause`, {}, 'POST']])
+  await list.key({type:'down'}); await char('s'); await char('d'); await list.key({type:'up'}); await char('d')
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([[`/api/v1/machines/${box.id}/suspend`, {}, 'POST']])
   await char('d'); await char('n')
   expect(api.mock.calls.at(-1)).toEqual(['/api/v1/machines/0000000000000000', { confirm: 'other' }, 'DELETE'])
   expect(guide).toHaveBeenCalledTimes(1)
   expect(state).toBeNull()
 })
 
-test('creation asks one step at a time: name, spec, auto-pause, then confirm; network is always open', async () => {
+test('creation asks one step at a time: name, spec, auto-suspend, then confirm; network is always open', async () => {
   const api = boxApi(() => ({ ...box, name: 'mine' }))
   const steps: AskUserParams[] = []
   const typed = ['bad name!', 'other', 'mine']
   const ask = async (params: AskUserParams) => {
     steps.push(params)
-    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-pause' ? 'After 30 min idle' : 'Confirm' }))
+    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-suspend' ? 'After 30 min idle' : 'Confirm' }))
   }
   const listed = mock(async (path: string, body?: object, method?: string) => path === '/api/v1/machines' && body === undefined ? { machines: [{ ...box, name: 'other' }] } : api(path, body, method))
   const result = await sandboxGuide(ask, async () => listed).dispatch({ ...call, arguments: {} })
   expect(result.content[0]?.text).toStartWith('Created mine · running')
   expect(steps.every(s => s.questions.length === 1)).toBe(true)
-  expect(steps.map(s => s.questions[0]!.header)).toEqual(['Name', 'Name', 'Name', 'Spec', 'Auto-pause', 'Sandbox'])
+  expect(steps.map(s => s.questions[0]!.header)).toEqual(['Name', 'Name', 'Name', 'Spec', 'Auto-suspend', 'Sandbox'])
   // Only the largest published disk of each image is offered.
   expect(steps[3]!.questions[0]!.options.map(o => o.label)).toEqual(['large · 100 GiB'])
   expect(steps[3]!.questions[0]!.options[0]!.description).toBe('8 vCPU · 16 GiB RAM · 100 GiB disk')
   expect(steps[4]!.questions[0]!.options.map(o => o.label)).toEqual(['After 5 min idle', 'After 10 min idle', 'After 30 min idle'])
-  expect(steps[5]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 100 GiB disk\nAuto-pause: after 30 min idle\nNetwork: open')
+  expect(steps[5]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 100 GiB disk\nAuto-suspend: after 30 min idle\nNetwork: open')
   expect(steps[0]!.questions[0]!.options[0]!.label).toBe('dev')
   expect(steps[1]!.questions[0]!.question).toContain('not a valid name')
   expect(steps[2]!.questions[0]!.question).toContain('other is already used')
@@ -212,9 +212,9 @@ test('suggested names avoid machines that already exist', () => {
   expect(suggestName('no spaces', new Set(['dev']))).toBe('dev-2')
 })
 
-test('an unrecognised auto-pause answer cancels instead of guessing a default', async () => {
+test('an unrecognised auto-suspend answer cancels instead of guessing a default', async () => {
   const api = boxApi()
-  const ask = async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Auto-pause' ? 'sometimes' : q.header === 'Spec' ? 'large · 100 GiB' : q.options[0]?.label ?? '' }))
+  const ask = async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Auto-suspend' ? 'sometimes' : q.header === 'Spec' ? 'large · 100 GiB' : q.options[0]?.label ?? '' }))
   const result = await sandboxGuide(ask, async () => api).dispatch(call)
   expect(result.content[0]?.text).toContain('Cancelled')
   expect(api.mock.calls.filter(c => c[1])).toEqual([])
@@ -237,8 +237,8 @@ test('typing /sandbox previews the list under the composer; an arrow hands it th
   await list.open(box.id)
   expect(api.mock.calls).toEqual([['/api/v1/machines']])
   expect(state!.items[state!.focusIndex]?.id).toBe(box.id)
-  await list.key({ type: 'char', char: 'p' })
-  expect(api.mock.calls.at(-1)).toEqual([`/api/v1/machines/${box.id}/pause`, {}, 'POST'])
+  await list.key({ type: 'char', char: 's' })
+  expect(api.mock.calls.at(-1)).toEqual([`/api/v1/machines/${box.id}/suspend`, {}, 'POST'])
 })
 
 test('creation names its wait and keeps the milestone in scrollback', async () => {

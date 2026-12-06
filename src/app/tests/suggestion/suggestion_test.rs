@@ -725,21 +725,13 @@ async fn refuses_truncated_or_tool_call_output() {
     }
 }
 
-struct DelayedSuccess(std::time::Duration);
-
-#[async_trait]
-impl StreamProvider for DelayedSuccess {
-    async fn stream(
-        &self,
-        config: StreamConfig,
-        tx: tokio::sync::mpsc::Sender<StreamEvent>,
-        cancel: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        tokio::time::sleep(self.0).await;
+fn delayed_success(delay: std::time::Duration) -> Arc<dyn StreamProvider> {
+    evot_engine::provider::mock::fn_provider(move |config, tx, cancel| async move {
+        tokio::time::sleep(delay).await;
         MockProvider::text("Run the tests")
             .stream(config, tx, cancel)
             .await
-    }
+    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -754,7 +746,7 @@ async fn slow_gateway_responses_survive_the_old_eight_second_deadline() {
                 &endpoint(),
                 &history("Add tests", "Tests are ready."),
                 &SuggestionHints::default(),
-                Arc::new(DelayedSuccess(delay)),
+                delayed_success(delay),
                 CancellationToken::new(),
             )
             .await,
@@ -773,7 +765,7 @@ async fn cancellation_does_not_wait_for_the_longer_background_deadline() {
             &endpoint(),
             &history("Add tests", "Tests are ready."),
             &SuggestionHints::default(),
-            Arc::new(DelayedSuccess(std::time::Duration::from_secs(29))),
+            delayed_success(std::time::Duration::from_secs(29)),
             task_cancel,
         )
         .await
@@ -1119,32 +1111,6 @@ fn long_latest_answer_preserves_its_opening_question_and_user_request() -> TestR
     Ok(())
 }
 
-struct FailedSuggestion;
-#[async_trait]
-impl StreamProvider for FailedSuggestion {
-    async fn stream(
-        &self,
-        _: StreamConfig,
-        _: tokio::sync::mpsc::Sender<StreamEvent>,
-        _: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        Err(ProviderError::Network("sensitive upstream detail".into()))
-    }
-}
-
-struct RejectedCredentials;
-#[async_trait]
-impl StreamProvider for RejectedCredentials {
-    async fn stream(
-        &self,
-        _: StreamConfig,
-        _: tokio::sync::mpsc::Sender<StreamEvent>,
-        _: CancellationToken,
-    ) -> Result<StreamOutcome, ProviderError> {
-        Err(ProviderError::Auth("401 invalid api key".into()))
-    }
-}
-
 #[tokio::test]
 async fn rejected_credentials_are_reported_as_unauthorized_not_generic_failure() {
     use evot::suggestion::sample_outcome;
@@ -1155,7 +1121,9 @@ async fn rejected_credentials_are_reported_as_unauthorized_not_generic_failure()
         &endpoint(),
         &messages,
         &hints,
-        Arc::new(RejectedCredentials),
+        evot_engine::provider::mock::fn_provider(|_, _, _| async {
+            Err(ProviderError::Auth("401 invalid api key".into()))
+        }),
         CancellationToken::new(),
     )
     .await;
@@ -1178,7 +1146,9 @@ async fn empty_predictions_transport_failures_and_timeouts_have_distinct_outcome
         &endpoint(),
         &messages,
         &hints,
-        Arc::new(FailedSuggestion),
+        evot_engine::provider::mock::fn_provider(|_, _, _| async {
+            Err(ProviderError::Network("sensitive upstream detail".into()))
+        }),
         CancellationToken::new(),
     )
     .await;

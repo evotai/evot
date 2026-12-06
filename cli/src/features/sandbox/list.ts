@@ -9,7 +9,7 @@ import { listMachines, machineSettings, machineSummary, machineUrl, mutateMachin
 
 const hints = [
   { keys: ['up', 'down'], action: 'select' }, { keys: '/', action: 'search' },
-  { keys: 'n', action: 'guided creation' }, { keys: 'p', action: 'pause now' },
+  { keys: 'n', action: 'guided creation' }, { keys: 's', action: 'suspend now' },
   { keys: 'd', action: 'delete' }, { keys: 'escape', action: 'close' },
 ]
 /** Clickable where the terminal supports it; the full address is always shown. */
@@ -109,24 +109,24 @@ export class SandboxList {
     const state = this.host.current()
     if (!state) return
     const { columns, rows } = this.host.dimensions()
-    const action = handleBrowseListKey(state, event, (id, k) => k.type === 'char' && k.char === 'p' ? { kind: 'pause' as const, id } : null, columns, rows)
+    const action = handleBrowseListKey(state, event, (id, k) => k.type === 'char' && k.char === 's' ? { kind: 'suspend' as const, id } : null, columns, rows)
     if (action.kind === 'close') { this.reset(); return }
     if (this.#pending) return
     if (action.kind === 'update') { this.host.show(action.state); return }
     if (action.kind === 'create') { this.reset(); this.host.guide('/sandbox'); return }
-    if (action.kind !== 'delete' && action.kind !== 'pause') return
+    if (action.kind !== 'delete' && action.kind !== 'suspend') return
     const selected = this.#rows.find(m => m.id === action.id)
     const api = this.#api
     if (!api || !selected) return
     const generation = this.#generation
     this.#pending = true
-    this.host.show({ ...state, pendingDeleteId: undefined, subtitle: `${action.kind === 'pause' ? 'Pausing' : 'Deleting'} ${selected.name}…` })
+    this.host.show({ ...state, pendingDeleteId: undefined, subtitle: `${action.kind === 'suspend' ? 'Suspending' : 'Deleting'} ${selected.name}…` })
     try {
       await mutateMachine(api, selected, action.kind)
       if (generation !== this.#generation || !this.host.current()) return
       this.#rows = action.kind === 'delete' ? this.#rows.filter(m => m.id !== selected.id)
-        : this.#rows.map(m => m.id === selected.id ? { ...m, state: 'paused' } : m)
-      this.host.show(window(this.#rows, `${action.kind === 'pause' ? 'Paused' : 'Deleted'} ${selected.name}.`, selected.id))
+        : this.#rows.map(m => m.id === selected.id ? { ...m, state: 'suspended' } : m)
+      this.host.show(window(this.#rows, `${action.kind === 'suspend' ? 'Suspended' : 'Deleted'} ${selected.name}.`, selected.id))
     } catch (error) {
       if (generation === this.#generation && this.host.current()) this.host.show(window(this.#rows, `${message(error)} Reopen /sandbox to refresh.`, selected.id))
     } finally {

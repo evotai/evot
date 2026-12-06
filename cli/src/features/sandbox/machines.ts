@@ -10,7 +10,7 @@ export interface SandboxMachine {
   /** Published ports, and the routes of those on a public or private link. */
   ports?: number[]; publicPorts?: Record<number, string>; privatePorts?: Record<number, string>
 }
-export type Lifecycle = 'delete' | 'pause' | 'stop' | 'resume'
+export type Lifecycle = 'delete' | 'suspend' | 'stop' | 'resume'
 export type PortLink = 'workspace' | 'public' | 'private'
 export const PORT_LINKS: readonly PortLink[] = ['workspace', 'public', 'private']
 export const validPort = (value: number) => Number.isSafeInteger(value) && value >= 1 && value <= 65535
@@ -52,7 +52,7 @@ export function machineUrl(m: Pick<SandboxMachine, 'id'>) {
 export function machineSettings(m: SandboxMachine) {
   const seconds = m.idleSeconds
   const idle = seconds === undefined ? '—' : seconds === 0 ? 'off' : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} s`
-  return `Network: ${m.network ?? '—'} · Internal network: ${m.internal ?? 'none'} · Auto-pause: ${idle}`
+  return `Network: ${m.network ?? '—'} · Internal network: ${m.internal ?? 'none'} · Auto-suspend: ${idle}`
 }
 export function machine(value: Partial<SandboxMachine> | null): SandboxMachine {
   if (!value || !validName(value.name) || typeof value.state !== 'string' || !/^[a-z]+$/.test(value.state) ||
@@ -97,7 +97,7 @@ export async function setInternal(api: BoxRequest, target: SandboxMachine, netwo
   await api(`/api/v1/machines/${target.id}`, { internal: network === 'none' ? null : network }, 'PATCH')
 }
 
-export async function setAutoPause(api: BoxRequest, target: SandboxMachine, idleSeconds: number) {
+export async function setAutoSuspend(api: BoxRequest, target: SandboxMachine, idleSeconds: number) {
   await api(`/api/v1/machines/${target.id}`, { idleSeconds }, 'PATCH')
 }
 

@@ -38,36 +38,15 @@ type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 const KEEP_RECENT_TOKENS: usize = 1;
 
-struct FailingProvider;
-
-#[async_trait::async_trait]
-impl StreamProvider for FailingProvider {
-    async fn stream(
-        &self,
-        _config: StreamConfig,
-        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
-        _cancel: CancellationToken,
-    ) -> std::result::Result<StreamOutcome, ProviderError> {
-        Err(ProviderError::Api("summary unavailable".into()))
-    }
-}
-
-struct BlockingProvider {
-    started: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait::async_trait]
-impl StreamProvider for BlockingProvider {
-    async fn stream(
-        &self,
-        _config: StreamConfig,
-        _tx: tokio::sync::mpsc::Sender<StreamEvent>,
-        cancel: CancellationToken,
-    ) -> std::result::Result<StreamOutcome, ProviderError> {
-        self.started.notify_waiters();
-        cancel.cancelled().await;
-        Err(ProviderError::Cancelled)
-    }
+fn blocking_provider(started: Arc<tokio::sync::Notify>) -> Arc<dyn StreamProvider> {
+    evot_engine::provider::mock::fn_provider(move |_, _, cancel| {
+        let started = started.clone();
+        async move {
+            started.notify_waiters();
+            cancel.cancelled().await;
+            Err(ProviderError::Cancelled)
+        }
+    })
 }
 
 /// Provider that records requests and replies with scripted text, in order.
@@ -197,7 +176,9 @@ async fn failed_llm_compaction_reports_deterministic_fallback() -> TestResult {
             custom_instructions: None,
             summary_override: None,
             summarizer: Some(CompactSummarizer {
-                provider: Arc::new(FailingProvider),
+                provider: evot_engine::provider::mock::fn_provider(|_, _, _| async {
+                    Err(ProviderError::Api("summary unavailable".into()))
+                }),
                 llm: test_llm(),
                 reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
                 timeout: None,
@@ -235,7 +216,7 @@ async fn timed_out_llm_compaction_uses_deterministic_fallback() -> TestResult {
             custom_instructions: None,
             summary_override: None,
             summarizer: Some(CompactSummarizer {
-                provider: Arc::new(BlockingProvider { started }),
+                provider: blocking_provider(started),
                 llm: test_llm(),
                 reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
                 timeout: Some(std::time::Duration::from_millis(10)),
@@ -269,9 +250,7 @@ async fn cancelled_llm_compaction_does_not_write_a_marker() -> TestResult {
     let cancel = CancellationToken::new();
     let compact_session = session.clone();
     let compact_cancel = cancel.clone();
-    let provider = Arc::new(BlockingProvider {
-        started: started.clone(),
-    });
+    let provider = blocking_provider(started.clone());
     let task = tokio::spawn(async move {
         compact_session_with_status(
             &compact_session,

@@ -47,7 +47,7 @@ test('reads the legacy styled notice, while a new payload never infers meaning f
 })
 
 test('list cards keep three rows visible, safely link the console and fold the rest in place', () => {
-  const root = new Node('div'), row = {name:'<dev>', badge:'paused', detail:'1 vCPU', meta:'Auto-pause: off', url:'https://example.test/dev'}
+  const root = new Node('div'), row = {name:'<dev>', badge:'suspended', detail:'1 vCPU', meta:'Auto-suspend: off', url:'https://example.test/dev'}
   paintCommandNotice(root, 'legacy', {list:{title:'Sandboxes', rows:[row,{...row,url:'javascript:alert(1)'},row,row]}})
   const [head, first, unsafe, , more] = root.childNodes as Node[]
   expect(head?.text).toBe('Sandboxes4')

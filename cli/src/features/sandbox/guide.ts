@@ -2,13 +2,13 @@ import { ASK_USER_SPEC, errorResponse, textResponse, type AskUserParams, type As
 import { personalBox } from './client.js'
 import { machine, machineSummary, resources } from './machines.js'
 import { chooseName } from './name.js'
-import { autoPauseLabel, chooseSettings } from './settings.js'
+import { autoSuspendLabel, chooseSettings } from './settings.js'
 import { chooseSpec } from './specs.js'
 import { SANDBOX_SSH_HINT } from './usage.js'
 
 const proposal = {
   name: 'sandbox_propose', label: 'Create sandbox',
-  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk), auto-pause and final confirmation; do not ask these first. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
+  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk), auto-suspend and final confirmation; do not ask these first. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
   parameters_schema: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', description: 'Optional suggested name for the new machine.' },
   } },
@@ -50,7 +50,7 @@ export function sandboxGuide(ask: (params: AskUserParams) => Promise<AskUserAnsw
         const settings = spec ? await chooseSettings(ask, active) : null
         if (!spec || !settings) return textResponse(call, CANCELLED)
         const review = [`Create this sandbox?`, `Name: ${name}`, `Image: ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}`,
-          `Auto-pause: ${autoPauseLabel(settings.idleSeconds)}`, 'Network: open (outbound internet)',
+          `Auto-suspend: ${autoSuspendLabel(settings.idleSeconds)}`, 'Network: open (outbound internet)',
           'It uses one slot and stays until you delete it.'].join('\n')
         if (!active()) return errorResponse(call, 'Sandbox request is no longer active.')
         // Confirm comes first so it is the default; the user reached this step deliberately.

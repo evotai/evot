@@ -180,7 +180,7 @@ export async function printHelp() {
   console.log('Commands:')
   console.log('  (default)              Interactive REPL')
   console.log('  serve                  Start HTTP server')
-  console.log('  sandbox                list | ssh NAME -- CMD | pause|stop|resume|delete NAME | auto-pause NAME 5|10|30|off')
+  console.log('  sandbox                list | ssh NAME -- CMD | suspend|stop|resume|delete NAME | auto-suspend NAME 5|10|30|off')
   console.log('                         internal NAME default|none | publish NAME PORT [workspace|public|private]')
   console.log('                         unpublish NAME PORT (use /sandbox in chat for guided creation)')
   console.log('  acp                    Serve the Agent Client Protocol (ACP) on stdio')

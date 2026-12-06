@@ -4,7 +4,6 @@
 use evotengine::provider::mock::*;
 use evotengine::provider::MockProvider;
 use evotengine::provider::ProviderError;
-use evotengine::provider::StreamConfig;
 use evotengine::provider::StreamEvent;
 use evotengine::provider::StreamOutcome;
 use evotengine::provider::StreamProvider;
@@ -12,6 +11,11 @@ use evotengine::types::AgentContext;
 use evotengine::*;
 use tokio_util::sync::CancellationToken;
 
+use super::common::emit_assistant_reply;
+use super::common::fn_provider;
+use super::common::http_413_error;
+use super::common::is_summarizer_call;
+use super::common::AssistantReply;
 use crate::fixtures::agent_harness::collect_events;
 use crate::fixtures::agent_harness::event_channel;
 use crate::fixtures::agent_harness::make_config;
@@ -180,28 +184,26 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
 
     use evotengine::context::ContextConfig;
 
-    struct ToolUseThenTextProvider {
-        requests: std::sync::Arc<parking_lot::Mutex<Vec<Vec<Message>>>>,
-        calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for ToolUseThenTextProvider {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            if cancel.is_cancelled() {
-                return Err(ProviderError::Cancelled);
-            }
-
-            self.requests.lock().push(config.messages.clone());
-            let call = self.calls.fetch_add(1, Ordering::SeqCst);
-            let _ = tx.send(StreamEvent::Start).await;
-
-            let message = if call == 0 {
+    let requests = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let provider = {
+        let requests = requests.clone();
+        let calls = calls.clone();
+        fn_provider(move |config, tx, cancel| {
+            let requests = requests.clone();
+            let calls = calls.clone();
+            async move {
+                if cancel.is_cancelled() {
+                    return Err(ProviderError::Cancelled);
+                }
+                requests.lock().push(config.messages.clone());
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                if call != 0 {
+                    let mut reply = AssistantReply::ok("done", "mock");
+                    reply.timestamp = 2;
+                    return emit_assistant_reply(&tx, reply).await;
+                }
+                let _ = tx.send(StreamEvent::Start).await;
                 let id = "tc-high-usage".to_string();
                 let arguments = serde_json::json!({"path": "file.txt"});
                 let _ = tx
@@ -219,7 +221,7 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
                         arguments: arguments.clone(),
                     })
                     .await;
-                Message::Assistant {
+                let message = Message::Assistant {
                     content: vec![Content::ToolCall {
                         id,
                         name: "read".into(),
@@ -237,41 +239,16 @@ async fn test_compaction_after_tool_use_waits_for_tool_results() {
                     timestamp: evotengine::now_ms() + 60_000,
                     error_message: None,
                     response_id: None,
-                }
-            } else {
-                let text = "done".to_string();
+                };
                 let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        content_index: 0,
-                        delta: text.clone(),
+                    .send(StreamEvent::Done {
+                        message: message.clone(),
                     })
                     .await;
-                Message::Assistant {
-                    content: vec![Content::Text { text }],
-                    stop_reason: StopReason::Stop,
-                    model: "mock".into(),
-                    provider: "mock".into(),
-                    usage: Usage::default(),
-                    timestamp: 2,
-                    error_message: None,
-                    response_id: None,
-                }
-            };
-
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let requests = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let provider = std::sync::Arc::new(ToolUseThenTextProvider {
-        requests: requests.clone(),
-        calls: AtomicUsize::new(0),
-    });
+                Ok(StreamOutcome::complete(message))
+            }
+        })
+    };
 
     let mut config = make_config(MockProvider::text("unused"));
     config.provider = provider;
@@ -371,75 +348,29 @@ async fn test_non_overflow_error_compacts_from_usage_anchor() {
     //
     // Summarizer calls (identified by the summarization system prompt) succeed,
     // so the estimate-driven compaction can actually run.
-    struct OverloadedProvider;
-
-    #[async_trait::async_trait]
-    impl StreamProvider for OverloadedProvider {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            if cancel.is_cancelled() {
-                return Err(ProviderError::Cancelled);
-            }
-            let _ = tx.send(StreamEvent::Start).await;
-
-            // Summarizer calls succeed so compaction can complete.
-            if config
-                .system_prompt
-                .starts_with("You are a context summarization")
-            {
-                let message = Message::Assistant {
-                    content: vec![Content::Text {
-                        text: "summary".into(),
-                    }],
-                    stop_reason: StopReason::Stop,
-                    model: "mock".into(),
-                    provider: "mock".into(),
-                    usage: Usage::default(),
-                    timestamp: 3,
-                    error_message: None,
-                    response_id: None,
-                };
-                let _ = tx
-                    .send(StreamEvent::Done {
-                        message: message.clone(),
-                    })
-                    .await;
-                return Ok(StreamOutcome::complete(message));
-            }
-
-            // Agent call: non-overflow error with zero usage.
-            let message = Message::Assistant {
-                content: vec![Content::Text {
-                    // The terminal error body pushes the post-response local
-                    // estimate over the threshold despite carrying zero usage.
-                    text: "x".repeat(1_500),
-                }],
-                stop_reason: StopReason::Error,
-                model: "mock".into(),
-                provider: "mock".into(),
-                usage: Usage::default(),
-                timestamp: 1,
-                error_message: Some(
-                    "API error: Our servers are currently overloaded. Please try again later."
-                        .into(),
-                ),
-                response_id: None,
-            };
-            let _ = tx
-                .send(StreamEvent::Error {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = std::sync::Arc::new(OverloadedProvider);
+    config.provider = fn_provider(|config, tx, cancel| async move {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        // Summarizer calls succeed so compaction can complete.
+        if is_summarizer_call(&config) {
+            let mut reply = AssistantReply::ok("summary", "mock");
+            reply.timestamp = 3;
+            reply.emit_text_delta = false;
+            return emit_assistant_reply(&tx, reply).await;
+        }
+        // Agent call: non-overflow error with zero usage; the terminal error
+        // body pushes the post-response local estimate over the threshold.
+        let mut reply = AssistantReply::ok("x".repeat(1_500), "mock");
+        reply.stop_reason = StopReason::Error;
+        reply.timestamp = 1;
+        reply.error_message =
+            Some("API error: Our servers are currently overloaded. Please try again later.".into());
+        reply.emit_text_delta = false;
+        reply.emit_error_event = true;
+        emit_assistant_reply(&tx, reply).await
+    });
     // Disable retry so the overloaded error reaches the compaction path as a
     // terminal error response (isolates the estimate fallback under test).
     config.retry_policy = evotengine::RetryPolicy::disabled();
@@ -517,84 +448,42 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
 
     use evotengine::context::ContextConfig;
 
-    struct LengthOverflowThenSuccess {
-        calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for LengthOverflowThenSuccess {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            let is_summary = config
-                .system_prompt
-                .starts_with("You are a context summarization");
-            let call = if is_summary {
-                None
-            } else {
-                Some(self.calls.fetch_add(1, Ordering::SeqCst))
-            };
-            let text = match call {
-                None => "compacted history",
-                Some(0) => "abandoned partial",
-                Some(_) => "recovered answer",
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            let _ = tx
-                .send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: text.into(),
-                })
-                .await;
-            let message = Message::Assistant {
-                content: vec![Content::Text { text: text.into() }],
-                stop_reason: if call == Some(0) {
-                    StopReason::Length
-                } else {
-                    StopReason::Stop
-                },
-                model: "mock".into(),
-                provider: "mock".into(),
-                usage: if call == Some(0) {
-                    Usage {
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let mut config = make_config(MockProvider::text("unused"));
+    config.provider = {
+        let calls = calls.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let calls = calls.clone();
+            async move {
+                let call =
+                    (!is_summarizer_call(&config)).then(|| calls.fetch_add(1, Ordering::SeqCst));
+                let text = match call {
+                    None => "compacted history",
+                    Some(0) => "abandoned partial",
+                    Some(_) => "recovered answer",
+                };
+                let mut reply = AssistantReply::ok(text, "mock");
+                if call == Some(0) {
+                    reply.stop_reason = StopReason::Length;
+                    reply.usage = Usage {
                         input: 1_100,
                         output: 0,
                         total_tokens: 1_100,
                         ..Default::default()
-                    }
+                    };
+                    reply.error_message = Some("response incomplete: max_output_tokens".into());
                 } else {
-                    Usage {
+                    reply.usage = Usage {
                         input: 500,
                         output: 20,
                         total_tokens: 520,
                         ..Default::default()
-                    }
-                },
-                timestamp: evotengine::now_ms() + 60_000,
-                error_message: if call == Some(0) {
-                    Some("response incomplete: max_output_tokens".into())
-                } else {
-                    None
-                },
-                response_id: None,
-            };
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(LengthOverflowThenSuccess {
-        calls: AtomicUsize::new(0),
-    });
-    let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+                    };
+                }
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.context_config = Some(ContextConfig {
         max_context_tokens: 1_000,
         system_prompt_tokens: 0,
@@ -627,7 +516,7 @@ async fn test_overflow_retry_removes_failed_response_from_active_context() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(events
         .iter()
         .any(|event| matches!(event, AgentEvent::ContextCompactionEnd {
@@ -675,63 +564,33 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
     use evotengine::context::ContextConfig;
     use evotengine::provider::ModelConfig;
 
-    struct ModelSwitchProvider {
-        calls: AtomicUsize,
-        main_budgets: parking_lot::Mutex<Vec<u32>>,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for ModelSwitchProvider {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let is_summary = config
-                .system_prompt
-                .starts_with("You are a context summarization");
-            if !is_summary {
-                self.main_budgets.lock().push(config.resolved_max_tokens());
-            }
-            let text = if is_summary {
-                "compacted history"
-            } else {
-                "answer after model switch"
-            };
-            let message = Message::Assistant {
-                content: vec![Content::Text { text: text.into() }],
-                stop_reason: StopReason::Stop,
-                model: config.model,
-                provider: "local".into(),
-                usage: Usage::default(),
-                timestamp: 1,
-                error_message: None,
-                response_id: None,
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            let _ = tx
-                .send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: text.into(),
-                })
-                .await;
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(ModelSwitchProvider {
-        calls: AtomicUsize::new(0),
-        main_budgets: parking_lot::Mutex::new(Vec::new()),
-    });
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let main_budgets = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let calls = calls.clone();
+        let main_budgets = main_budgets.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let calls = calls.clone();
+            let main_budgets = main_budgets.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let is_summary = is_summarizer_call(&config);
+                if !is_summary {
+                    main_budgets.lock().push(config.resolved_max_tokens());
+                }
+                let text = if is_summary {
+                    "compacted history"
+                } else {
+                    "answer after model switch"
+                };
+                let mut reply = AssistantReply::ok(text, config.model);
+                reply.provider = "local".into();
+                reply.timestamp = 1;
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.model = "new-model".into();
     let model_config = ModelConfig::resolve(evotengine::provider::ResolveModelRequest {
         protocol: evotengine::provider::ApiProtocol::OpenAiCompletions,
@@ -805,10 +664,10 @@ async fn test_model_switch_sends_first_request_without_precompaction() {
     assert!(events
         .iter()
         .all(|event| !matches!(event, AgentEvent::ContextCompactionEnd { .. })));
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     // The input limit drives compaction while the independent output limit is
     // preserved at the provider boundary. The request is sent before compaction.
-    assert_eq!(provider.main_budgets.lock().as_slice(), &[500]);
+    assert_eq!(main_budgets.lock().as_slice(), &[500]);
 }
 
 #[tokio::test]
@@ -818,90 +677,50 @@ async fn test_sanitized_413_compacts_and_retries_once() {
 
     use evotengine::context::ContextConfig;
 
-    struct RequestTooLargeThenSuccess {
-        calls: AtomicUsize,
-        request_chars: parking_lot::Mutex<Vec<usize>>,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for RequestTooLargeThenSuccess {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            let is_summary = config
-                .system_prompt
-                .starts_with("You are a context summarization");
-            let call = if is_summary {
-                None
-            } else {
-                Some(self.calls.fetch_add(1, Ordering::SeqCst))
-            };
-            let chars = config
-                .messages
-                .iter()
-                .map(|message| match message {
-                    Message::User { content, .. }
-                    | Message::Assistant { content, .. }
-                    | Message::ToolResult { content, .. } => content
-                        .iter()
-                        .map(|block| match block {
-                            Content::Text { text } => text.len(),
-                            _ => 0,
-                        })
-                        .sum::<usize>(),
-                })
-                .sum();
-            if call.is_some() {
-                self.request_chars.lock().push(chars);
-            }
-
-            if call == Some(0) {
-                return Err(ProviderError::classify(
-                    413,
-                    r#"HTTP 413: {"type":"error","error":{"type":"api_error","message":"Upstream request failed."}}"#,
-                ));
-            }
-
-            let text = if is_summary {
-                "compacted history"
-            } else {
-                "recovered after compaction"
-            };
-            let message = Message::Assistant {
-                content: vec![Content::Text { text: text.into() }],
-                stop_reason: StopReason::Stop,
-                model: config.model,
-                provider: "openai".into(),
-                usage: Usage::default(),
-                timestamp: evotengine::now_ms() + 60_000,
-                error_message: None,
-                response_id: None,
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            let _ = tx
-                .send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: text.into(),
-                })
-                .await;
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(RequestTooLargeThenSuccess {
-        calls: AtomicUsize::new(0),
-        request_chars: parking_lot::Mutex::new(Vec::new()),
-    });
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let request_chars = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<usize>::new()));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let calls = calls.clone();
+        let request_chars = request_chars.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let calls = calls.clone();
+            let request_chars = request_chars.clone();
+            async move {
+                let is_summary = is_summarizer_call(&config);
+                let call = (!is_summary).then(|| calls.fetch_add(1, Ordering::SeqCst));
+                if call.is_some() {
+                    let chars = config
+                        .messages
+                        .iter()
+                        .map(|message| match message {
+                            Message::User { content, .. }
+                            | Message::Assistant { content, .. }
+                            | Message::ToolResult { content, .. } => content
+                                .iter()
+                                .map(|block| match block {
+                                    Content::Text { text } => text.len(),
+                                    _ => 0,
+                                })
+                                .sum::<usize>(),
+                        })
+                        .sum();
+                    request_chars.lock().push(chars);
+                }
+                if call == Some(0) {
+                    return Err(http_413_error());
+                }
+                let text = if is_summary {
+                    "compacted history"
+                } else {
+                    "recovered after compaction"
+                };
+                let mut reply = AssistantReply::ok(text, config.model);
+                reply.provider = "openai".into();
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 2_000,
@@ -939,8 +758,8 @@ async fn test_sanitized_413_compacts_and_retries_once() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-    let request_chars = provider.request_chars.lock();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let request_chars = request_chars.lock();
     assert_eq!(request_chars.len(), 2);
     assert!(
         request_chars[1] < request_chars[0],
@@ -973,71 +792,30 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
     // The relay rejects oversized payloads by bytes. Both the main request and
     // the LLM summarize request hit the same limit; only the compacted retry
     // fits. Mirrors the claude-fable-5@droid 11MB incident.
-    struct RejectsMainAndSummarizer {
-        main_calls: AtomicUsize,
-        summary_calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for RejectsMainAndSummarizer {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            let is_summary = config
-                .system_prompt
-                .starts_with("You are a context summarization");
-            if is_summary {
-                self.summary_calls.fetch_add(1, Ordering::SeqCst);
-                return Err(ProviderError::classify(
-                    413,
-                    r#"HTTP 413: {"type":"error","error":{"type":"api_error","message":"Upstream request failed."}}"#,
-                ));
-            }
-            let call = self.main_calls.fetch_add(1, Ordering::SeqCst);
-            if call == 0 {
-                return Err(ProviderError::classify(
-                    413,
-                    r#"HTTP 413: {"type":"error","error":{"type":"api_error","message":"Upstream request failed."}}"#,
-                ));
-            }
-
-            let message = Message::Assistant {
-                content: vec![Content::Text {
-                    text: "recovered after emergency compaction".into(),
-                }],
-                stop_reason: StopReason::Stop,
-                model: config.model,
-                provider: "openai".into(),
-                usage: Usage::default(),
-                timestamp: evotengine::now_ms() + 60_000,
-                error_message: None,
-                response_id: None,
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            let _ = tx
-                .send(StreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: "recovered after emergency compaction".into(),
-                })
-                .await;
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(RejectsMainAndSummarizer {
-        main_calls: AtomicUsize::new(0),
-        summary_calls: AtomicUsize::new(0),
-    });
+    let main_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let summary_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let main_calls = main_calls.clone();
+        let summary_calls = summary_calls.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let main_calls = main_calls.clone();
+            let summary_calls = summary_calls.clone();
+            async move {
+                if is_summarizer_call(&config) {
+                    summary_calls.fetch_add(1, Ordering::SeqCst);
+                    return Err(http_413_error());
+                }
+                if main_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(http_413_error());
+                }
+                let mut reply =
+                    AssistantReply::ok("recovered after emergency compaction", config.model);
+                reply.provider = "openai".into();
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 2_000,
@@ -1075,9 +853,9 @@ async fn test_overflow_recovery_survives_summarizer_failure() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(main_calls.load(Ordering::SeqCst), 2);
     assert!(
-        provider.summary_calls.load(Ordering::SeqCst) >= 1,
+        summary_calls.load(Ordering::SeqCst) >= 1,
         "the LLM summarizer must be attempted before the emergency fallback"
     );
     assert!(events
@@ -1105,31 +883,18 @@ async fn test_unrecoverable_overflow_surfaces_visible_error() {
 
     use evotengine::context::ContextConfig;
 
-    struct AlwaysRequestTooLarge {
-        calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for AlwaysRequestTooLarge {
-        async fn stream(
-            &self,
-            _config: StreamConfig,
-            _tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Err(ProviderError::classify(
-                413,
-                r#"HTTP 413: {"type":"error","error":{"type":"api_error","message":"Upstream request failed."}}"#,
-            ))
-        }
-    }
-
-    let provider = std::sync::Arc::new(AlwaysRequestTooLarge {
-        calls: AtomicUsize::new(0),
-    });
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let calls = calls.clone();
+        fn_provider(move |_config, _tx, _cancel| {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(http_413_error())
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 2_000,
@@ -1162,7 +927,7 @@ async fn test_unrecoverable_overflow_surfaces_visible_error() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(events
         .iter()
         .all(|event| !matches!(event, AgentEvent::ContextCompactionEnd { .. })));
@@ -1326,35 +1091,21 @@ async fn test_implausible_usage_does_not_trigger_overflow_compaction() {
 async fn test_failed_summarizer_still_sends_the_main_request() {
     use evotengine::context::ContextConfig;
 
-    struct FailingSummarizerProvider {
-        main_calls: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for FailingSummarizerProvider {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            _tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            if config
-                .system_prompt
-                .starts_with("You are a context summarization")
-            {
-                return Err(ProviderError::Api("summary endpoint failed".into()));
-            }
-            self.main_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(ProviderError::Api("main request ran".into()))
-        }
-    }
-
-    let provider = std::sync::Arc::new(FailingSummarizerProvider {
-        main_calls: std::sync::atomic::AtomicUsize::new(0),
-    });
+    let main_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let main_calls = main_calls.clone();
+        fn_provider(move |config, _tx, _cancel| {
+            let main_calls = main_calls.clone();
+            async move {
+                if is_summarizer_call(&config) {
+                    return Err(ProviderError::Api("summary endpoint failed".into()));
+                }
+                main_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(ProviderError::Api("main request ran".into()))
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 1_000,
@@ -1389,10 +1140,7 @@ async fn test_failed_summarizer_still_sends_the_main_request() {
     let events = collect_events(rx).await;
 
     assert!(
-        provider
-            .main_calls
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 1,
+        main_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1,
         "a failed summary must not prevent the main request"
     );
     assert!(events.iter().all(|event| !matches!(
@@ -1574,21 +1322,6 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
     // The provider answers a few milliseconds late so every response carries
     // a timestamp after the compaction that preceded it; stale usage is
     // ignored by design and would otherwise hide the second compaction.
-    struct LateMock(MockProvider);
-
-    #[async_trait::async_trait]
-    impl StreamProvider for LateMock {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-            self.0.stream(config, tx, cancel).await
-        }
-    }
-
     // Distinct arguments keep the doom-loop detector out of the picture; the
     // usage is what the provider saw as input for that call.
     let call = |tool: &str, n: usize, input: u64| MockResponse::ToolCallsWithUsage {
@@ -1602,8 +1335,7 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
             ..Default::default()
         },
     };
-    let mut config = make_config(MockProvider::text("unused"));
-    config.provider = std::sync::Arc::new(LateMock(MockProvider::new(vec![
+    let inner = std::sync::Arc::new(MockProvider::new(vec![
         call("dump", 1, 40),
         call("dump", 2, 560),
         // Consumed by the summarizer after the second tool result.
@@ -1618,7 +1350,15 @@ async fn test_tool_heavy_run_compacts_between_tool_turns() {
         call("dump", 4, 1_000),
         MockResponse::Text("summary 2".into()),
         MockResponse::Text("all done".into()),
-    ])));
+    ]));
+    let mut config = make_config(MockProvider::text("unused"));
+    config.provider = fn_provider(move |config, tx, cancel| {
+        let inner = inner.clone();
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            inner.stream(config, tx, cancel).await
+        }
+    });
     config.context_config = Some(ContextConfig {
         max_context_tokens: 1_100,
         system_prompt_tokens: 0,
@@ -2080,70 +1820,31 @@ async fn test_refusal_compacts_and_retries_once() {
 
     use evotengine::context::ContextConfig;
 
-    struct RefusesOnce {
-        main_calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for RefusesOnce {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            let is_summary = config
-                .system_prompt
-                .starts_with("You are a context summarization");
-            let call = if is_summary {
-                None
-            } else {
-                Some(self.main_calls.fetch_add(1, Ordering::SeqCst))
-            };
-            let refused = call == Some(0);
-            let text = match call {
-                None => "compacted history",
-                Some(0) => "",
-                Some(_) => "recovered after refusal",
-            };
-            let message = Message::Assistant {
-                content: vec![Content::Text { text: text.into() }],
-                stop_reason: if refused {
-                    StopReason::Error
-                } else {
-                    StopReason::Stop
-                },
-                model: config.model,
-                provider: "mock".into(),
-                usage: Usage::default(),
-                timestamp: evotengine::now_ms() + 60_000,
-                error_message: refused
-                    .then(|| evotengine::provider::error::refusal_message("refusal")),
-                response_id: None,
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            if !text.is_empty() {
-                let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        content_index: 0,
-                        delta: text.into(),
-                    })
-                    .await;
-            }
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(RefusesOnce {
-        main_calls: AtomicUsize::new(0),
-    });
+    let main_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let main_calls = main_calls.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let main_calls = main_calls.clone();
+            async move {
+                let call = (!is_summarizer_call(&config))
+                    .then(|| main_calls.fetch_add(1, Ordering::SeqCst));
+                let refused = call == Some(0);
+                let text = match call {
+                    None => "compacted history",
+                    Some(0) => "",
+                    Some(_) => "recovered after refusal",
+                };
+                let mut reply = AssistantReply::ok(text, config.model);
+                if refused {
+                    reply.stop_reason = StopReason::Error;
+                    reply.error_message =
+                        Some(evotengine::provider::error::refusal_message("refusal"));
+                }
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 100_000,
@@ -2181,7 +1882,7 @@ async fn test_refusal_compacts_and_retries_once() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(main_calls.load(Ordering::SeqCst), 2);
     assert!(events
         .iter()
         .any(|event| matches!(event, AgentEvent::ContextCompactionEnd {
@@ -2205,55 +1906,27 @@ async fn test_repeated_refusal_stops_after_one_retry() {
 
     use evotengine::context::ContextConfig;
 
-    struct AlwaysRefuses {
-        main_calls: AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl StreamProvider for AlwaysRefuses {
-        async fn stream(
-            &self,
-            config: StreamConfig,
-            tx: tokio::sync::mpsc::Sender<StreamEvent>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<StreamOutcome, ProviderError> {
-            if !config
-                .system_prompt
-                .starts_with("You are a context summarization")
-            {
-                self.main_calls.fetch_add(1, Ordering::SeqCst);
-            }
-            // Refuse the summarizer too: recovery must fall back to the
-            // deterministic summary rather than give up. The timestamp is in
-            // the future so the second refusal is never read as stale usage
-            // from before the compaction.
-            let message = Message::Assistant {
-                content: vec![Content::Text {
-                    text: String::new(),
-                }],
-                stop_reason: StopReason::Error,
-                model: config.model,
-                provider: "mock".into(),
-                usage: Usage::default(),
-                timestamp: evotengine::now_ms() + 60_000,
-                error_message: Some(evotengine::provider::error::refusal_message("refusal")),
-                response_id: None,
-            };
-            let _ = tx.send(StreamEvent::Start).await;
-            let _ = tx
-                .send(StreamEvent::Done {
-                    message: message.clone(),
-                })
-                .await;
-            Ok(StreamOutcome::complete(message))
-        }
-    }
-
-    let provider = std::sync::Arc::new(AlwaysRefuses {
-        main_calls: AtomicUsize::new(0),
-    });
+    let main_calls = std::sync::Arc::new(AtomicUsize::new(0));
     let mut config = make_config(MockProvider::text("unused"));
-    config.provider = provider.clone();
+    config.provider = {
+        let main_calls = main_calls.clone();
+        fn_provider(move |config, tx, _cancel| {
+            let main_calls = main_calls.clone();
+            async move {
+                if !is_summarizer_call(&config) {
+                    main_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                // Refuse the summarizer too: recovery must fall back to the
+                // deterministic summary rather than give up. The timestamp is in
+                // the future so the second refusal is never read as stale usage
+                // from before the compaction.
+                let mut reply = AssistantReply::ok("", config.model);
+                reply.stop_reason = StopReason::Error;
+                reply.error_message = Some(evotengine::provider::error::refusal_message("refusal"));
+                emit_assistant_reply(&tx, reply).await
+            }
+        })
+    };
     config.retry_policy = evotengine::RetryPolicy::disabled();
     config.context_config = Some(ContextConfig {
         max_context_tokens: 100_000,
@@ -2291,7 +1964,7 @@ async fn test_repeated_refusal_stops_after_one_retry() {
     .await;
     let events = collect_events(rx).await;
 
-    assert_eq!(provider.main_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(main_calls.load(Ordering::SeqCst), 2);
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::Error { error }

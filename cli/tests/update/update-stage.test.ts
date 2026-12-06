@@ -26,24 +26,32 @@ let home = ''
  * plus lib/ with a placeholder binding, gzipped tar — exactly what install.sh
  * and stage.ts both validate.
  */
-async function makeArchive(version: string): Promise<Buffer> {
-  const root = mkdtempSync(join(tmpdir(), 'evot-stage-fixture-'))
-  const pkg = join(root, 'package')
-  require('fs').mkdirSync(join(pkg, 'bin'), { recursive: true })
-  require('fs').mkdirSync(join(pkg, 'lib'), { recursive: true })
-  // A shell script works as an executable for --version on darwin/linux and
-  // needs no cross-compilation.
-  require('fs').writeFileSync(join(pkg, 'bin', 'evot'),
-    `#!/bin/sh\necho "evot v${version}"\n`, { mode: 0o755 })
-  require('fs').writeFileSync(join(pkg, 'lib', 'evot-napi.darwin-arm64.node'), 'placeholder')
-  require('fs').writeFileSync(join(pkg, 'lib', 'evot-napi.linux-x64-gnu.node'), 'placeholder')
+const archiveCache = new Map<string, Promise<Buffer>>()
 
-  const proc = Bun.spawn(['tar', '-czf', join(root, 'asset.tar.gz'), '-C', pkg, '.'])
-  await proc.exited
-  if (proc.exitCode !== 0) throw new Error('fixture tar failed')
-  const bytes = readFileSync(join(root, 'asset.tar.gz'))
-  rmSync(root, { recursive: true, force: true })
-  return bytes
+function makeArchive(version: string): Promise<Buffer> {
+  const cached = archiveCache.get(version)
+  if (cached) return cached
+  const created = (async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evot-stage-fixture-'))
+    const pkg = join(root, 'package')
+    require('fs').mkdirSync(join(pkg, 'bin'), { recursive: true })
+    require('fs').mkdirSync(join(pkg, 'lib'), { recursive: true })
+    // A shell script works as an executable for --version on darwin/linux and
+    // needs no cross-compilation.
+    require('fs').writeFileSync(join(pkg, 'bin', 'evot'),
+      `#!/bin/sh\necho "evot v${version}"\n`, { mode: 0o755 })
+    require('fs').writeFileSync(join(pkg, 'lib', 'evot-napi.darwin-arm64.node'), 'placeholder')
+    require('fs').writeFileSync(join(pkg, 'lib', 'evot-napi.linux-x64-gnu.node'), 'placeholder')
+
+    const proc = Bun.spawn(['tar', '-czf', join(root, 'asset.tar.gz'), '-C', pkg, '.'])
+    await proc.exited
+    if (proc.exitCode !== 0) throw new Error('fixture tar failed')
+    const bytes = readFileSync(join(root, 'asset.tar.gz'))
+    rmSync(root, { recursive: true, force: true })
+    return bytes
+  })()
+  archiveCache.set(version, created)
+  return created
 }
 
 function startFixtureServer(archive: Buffer, opts: { omitSha?: boolean } = {}) {

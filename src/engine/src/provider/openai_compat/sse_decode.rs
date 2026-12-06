@@ -15,12 +15,45 @@ use crate::provider::route::OpenAiCompat;
 use crate::provider::route::ThinkingFormat;
 use crate::provider::stream::http::SseEvent;
 use crate::provider::stream::sink::StreamSink;
+use crate::provider::stream::sse::finish_assistant_stream;
+use crate::provider::stream::sse::AssembledAssistant;
 use crate::provider::stream::sse::SseReader;
 use crate::provider::traits::StreamConfig;
 use crate::provider::traits::StreamEvent;
 use crate::provider::traits::StreamOutcome;
-use crate::time::now_ms;
 use crate::types::*;
+
+struct OpenAiCompatSseState {
+    content: Vec<Content>,
+    usage: Usage,
+    stop_reason: StopReason,
+    tool_call_buffers: Vec<ToolCallBuffer>,
+    response_id: Option<String>,
+    response_model: Option<String>,
+    incomplete_reason: Option<String>,
+    // A stream is complete once it sends `[DONE]` or a `finish_reason`.
+    // Some endpoints omit one of them, but a clean EOF with neither means the
+    // connection was cut: the content so far is partial, and its tool-call
+    // arguments may be truncated JSON that repair would quietly complete.
+    saw_done: bool,
+    saw_finish: bool,
+}
+
+impl Default for OpenAiCompatSseState {
+    fn default() -> Self {
+        Self {
+            content: Vec::new(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            tool_call_buffers: Vec::new(),
+            response_id: None,
+            response_model: None,
+            incomplete_reason: None,
+            saw_done: false,
+            saw_finish: false,
+        }
+    }
+}
 
 /// Drive an OpenAI-compatible SSE stream from a raw HTTP response.
 pub(crate) async fn decode_sse_stream(
@@ -30,133 +63,76 @@ pub(crate) async fn decode_sse_stream(
     config: &StreamConfig,
     compat: &OpenAiCompat,
 ) -> Result<StreamOutcome, ProviderError> {
-    let mut reader = SseReader::new(response);
+    let mut reader = SseReader::start(response, &tx).await;
+    let mut state = OpenAiCompatSseState::default();
 
-    let mut content: Vec<Content> = Vec::new();
-    let mut usage = Usage::default();
-    let mut stop_reason = StopReason::Stop;
-    let mut tool_call_buffers: Vec<ToolCallBuffer> = Vec::new();
-    let mut response_id: Option<String> = None;
-    let mut response_model: Option<String> = None;
-    let mut incomplete_reason: Option<String> = None;
-    // A stream is complete once it sends `[DONE]` or a `finish_reason`.
-    // Some endpoints omit one of them, but a clean EOF with neither means the
-    // connection was cut: the content so far is partial, and its tool-call
-    // arguments may be truncated JSON that repair would quietly complete.
-    let mut saw_done = false;
-    let mut saw_finish = false;
-
-    let _ = tx.send(StreamEvent::Start).await;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                return Err(ProviderError::Cancelled);
-            }
-            event = reader.next(&cancel) => {
-                match event.map_err(ProviderError::Network)? {
-                    None => break,
-                    Some(sse) => {
-                        if sse.data == "[DONE]" {
-                            saw_done = true;
-                            break;
-                        }
-                        process_sse_chunk(
-                            &sse,
-                            &tx,
-                            &mut content,
-                            &mut usage,
-                            &mut stop_reason,
-                            &mut tool_call_buffers,
-                            compat,
-                            &mut response_id,
-                            &mut response_model,
-                            &mut incomplete_reason,
-                            &mut saw_finish,
-                        ).await?;
-                    }
-                }
-            }
+    while let Some(sse) = reader.next_cancellable(&cancel).await? {
+        if sse.data == "[DONE]" {
+            state.saw_done = true;
+            break;
         }
+        process_sse_chunk(&sse, &tx, compat, &mut state).await?;
     }
 
     // `finish_reason: content_filter` means the output was stopped by the
     // safety filter: surface it as an error so refusal recovery can compact,
     // never as a normal completion or a tool call.
-    let refused = incomplete_reason
+    let refused = state
+        .incomplete_reason
         .as_deref()
         .is_some_and(crate::provider::error::is_content_filter_reason);
 
     // Detect empty response: no content and no usage from provider
     if !refused
-        && content.is_empty()
-        && tool_call_buffers.is_empty()
-        && usage.input == 0
-        && usage.output == 0
+        && state.content.is_empty()
+        && state.tool_call_buffers.is_empty()
+        && state.usage.input == 0
+        && state.usage.output == 0
     {
         return Err(ProviderError::Api(
             "Empty response from provider (no content, no usage)".into(),
         ));
     }
 
-    if !refused && !saw_done && !saw_finish {
+    if !refused && !state.saw_done && !state.saw_finish {
         return Err(ProviderError::ProtocolIncomplete(
             "OpenAI-compatible stream ended without [DONE] or finish_reason".into(),
         ));
     }
 
     // Finalize tool calls
-    finalize_tool_calls(&tx, &mut content, &tool_call_buffers).await;
+    finalize_tool_calls(&tx, &mut state.content, &state.tool_call_buffers).await;
 
     if refused {
-        stop_reason = StopReason::Error;
-    } else if !tool_call_buffers.is_empty()
-        || content
+        state.stop_reason = StopReason::Error;
+    } else if !state.tool_call_buffers.is_empty()
+        || state
+            .content
             .iter()
             .any(|c| matches!(c, Content::ToolCall { .. }))
     {
-        stop_reason = StopReason::ToolUse;
+        state.stop_reason = StopReason::ToolUse;
     }
 
-    let message = Message::Assistant {
-        content,
-        stop_reason,
-        model: config.model.clone(),
-        provider: config
-            .model_config
-            .as_ref()
-            .map(|mc| mc.provider().to_string())
-            .unwrap_or_else(|| "openai".into()),
-        usage,
-        timestamp: now_ms(),
-        error_message: incomplete_reason
+    finish_assistant_stream(&tx, config, "openai", AssembledAssistant {
+        content: state.content,
+        stop_reason: state.stop_reason,
+        usage: state.usage,
+        error_message: state
+            .incomplete_reason
             .as_deref()
             .map(crate::provider::error::incomplete_message),
-        response_id,
-    };
-
-    let _ = tx
-        .send(StreamEvent::Done {
-            message: message.clone(),
-        })
-        .await;
-    Ok(StreamOutcome::complete(message).served_by(response_model))
+        response_id: state.response_id,
+        served_model: state.response_model,
+    })
+    .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn process_sse_chunk(
     sse: &SseEvent,
     tx: &StreamSink,
-    content: &mut Vec<Content>,
-    usage: &mut Usage,
-    stop_reason: &mut StopReason,
-    tool_call_buffers: &mut Vec<ToolCallBuffer>,
     compat: &OpenAiCompat,
-    response_id: &mut Option<String>,
-    response_model: &mut Option<String>,
-    incomplete_reason: &mut Option<String>,
-    saw_finish: &mut bool,
+    state: &mut OpenAiCompatSseState,
 ) -> Result<(), ProviderError> {
     let chunk: OpenAiChunk = match serde_json::from_str(&sse.data) {
         Ok(c) => c,
@@ -168,7 +144,7 @@ async fn process_sse_chunk(
 
     if let Some(details) = &chunk.incomplete_details {
         if !details.reason.is_empty() {
-            *incomplete_reason = Some(details.reason.clone());
+            state.incomplete_reason = Some(details.reason.clone());
         }
     }
 
@@ -187,17 +163,17 @@ async fn process_sse_chunk(
     }
 
     // Capture response id and model from the first chunk
-    if response_id.is_none() {
+    if state.response_id.is_none() {
         if let Some(id) = &chunk.id {
             if !id.is_empty() {
-                *response_id = Some(id.clone());
+                state.response_id = Some(id.clone());
             }
         }
     }
-    if response_model.is_none() {
+    if state.response_model.is_none() {
         if let Some(m) = &chunk.model {
             if !m.is_empty() {
-                *response_model = Some(m.clone());
+                state.response_model = Some(m.clone());
             }
         }
     }
@@ -214,20 +190,21 @@ async fn process_sse_chunk(
             .as_ref()
             .map(|details| details.cache_write_tokens)
             .unwrap_or(0);
-        usage.input = u
+        state.usage.input = u
             .prompt_tokens
             .saturating_sub(cache_read)
             .saturating_sub(cache_write);
-        usage.output = u.completion_tokens;
-        usage.total_tokens = usage
+        state.usage.output = u.completion_tokens;
+        state.usage.total_tokens = state
+            .usage
             .input
-            .saturating_add(usage.output)
+            .saturating_add(state.usage.output)
             .saturating_add(cache_read)
             .saturating_add(cache_write);
-        usage.cache_read = cache_read;
-        usage.cache_write = cache_write;
+        state.usage.cache_read = cache_read;
+        state.usage.cache_write = cache_write;
         if let Some(details) = &u.completion_tokens_details {
-            usage.reasoning_output = details.reasoning_tokens;
+            state.usage.reasoning_output = details.reasoning_tokens;
         }
     }
 
@@ -271,8 +248,8 @@ async fn process_sse_chunk(
             // interleave reasoning and visible text; appending later reasoning
             // to the first block makes the UI rewrite content above an answer
             // that is already streaming below it.
-            let idx = ensure_thinking_block(content, reasoning_field);
-            if let Some(Content::Thinking { thinking, .. }) = content.get_mut(idx) {
+            let idx = ensure_thinking_block(&mut state.content, reasoning_field);
+            if let Some(Content::Thinking { thinking, .. }) = state.content.get_mut(idx) {
                 thinking.push_str(reasoning_text);
             }
             let _ = tx
@@ -293,14 +270,15 @@ async fn process_sse_chunk(
                 .filter(|detail| reasoning_details::is_reasoning_detail(detail))
                 .collect();
             if !valid.is_empty() {
-                let idx = ensure_thinking_block(content, ReasoningField::ReasoningContent);
+                let idx =
+                    ensure_thinking_block(&mut state.content, ReasoningField::ReasoningContent);
                 if let Some(Content::Thinking {
                     metadata:
                         Some(ThinkingMetadata::OpenAiCompletions {
                             details: stored, ..
                         }),
                     ..
-                }) = content.get_mut(idx)
+                }) = state.content.get_mut(idx)
                 {
                     let items = stored.get_or_insert_with(Vec::new);
                     for detail in valid {
@@ -315,15 +293,15 @@ async fn process_sse_chunk(
         // Some providers send `"content": ""` beside every reasoning token; an
         // empty string is not a transition and must not split the reasoning.
         if let Some(text) = delta.content.as_ref().filter(|text| !text.is_empty()) {
-            let idx = if matches!(content.last(), Some(Content::Text { .. })) {
-                content.len() - 1
+            let idx = if matches!(state.content.last(), Some(Content::Text { .. })) {
+                state.content.len() - 1
             } else {
-                content.push(Content::Text {
+                state.content.push(Content::Text {
                     text: String::new(),
                 });
-                content.len() - 1
+                state.content.len() - 1
             };
-            if let Some(Content::Text { text: t }) = content.get_mut(idx) {
+            if let Some(Content::Text { text: t }) = state.content.get_mut(idx) {
                 t.push_str(text);
             }
             let _ = tx
@@ -344,12 +322,12 @@ async fn process_sse_chunk(
                     .id
                     .as_deref()
                     .filter(|id| !id.is_empty())
-                    .and_then(|id| tool_call_buffers.iter().position(|buf| buf.id == id));
+                    .and_then(|id| state.tool_call_buffers.iter().position(|buf| buf.id == id));
                 let tc_index = known.unwrap_or(tc.index as usize);
-                while tool_call_buffers.len() <= tc_index {
-                    tool_call_buffers.push(ToolCallBuffer::default());
+                while state.tool_call_buffers.len() <= tc_index {
+                    state.tool_call_buffers.push(ToolCallBuffer::default());
                 }
-                let buf = &mut tool_call_buffers[tc_index];
+                let buf = &mut state.tool_call_buffers[tc_index];
                 let content_index = match buf.content_index {
                     Some(index) => index,
                     None => {
@@ -358,8 +336,8 @@ async fn process_sse_chunk(
                         // waiting until finalize would move the tool to the end
                         // and make streamed content_index disagree with the
                         // completed Message order.
-                        let index = content.len();
-                        content.push(Content::ToolCall {
+                        let index = state.content.len();
+                        state.content.push(Content::ToolCall {
                             id: String::new(),
                             name: String::new(),
                             arguments: serde_json::Value::Object(Default::default()),
@@ -412,12 +390,12 @@ async fn process_sse_chunk(
 
         // Handle finish reason
         if let Some(reason) = &choice.finish_reason {
-            *saw_finish |= !reason.is_empty();
+            state.saw_finish |= !reason.is_empty();
             if crate::provider::error::is_content_filter_reason(reason) {
                 // Finalized as a refusal after the stream ends.
-                *incomplete_reason = Some(reason.clone());
+                state.incomplete_reason = Some(reason.clone());
             }
-            *stop_reason = match reason.as_str() {
+            state.stop_reason = match reason.as_str() {
                 "stop" => StopReason::Stop,
                 "length" => StopReason::Length,
                 "tool_calls" => StopReason::ToolUse,

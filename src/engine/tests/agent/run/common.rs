@@ -99,3 +99,82 @@ impl StreamProvider for FailThenSucceedProvider {
         self.inner.stream(config, tx, cancel).await
     }
 }
+
+pub(super) use evotengine::provider::mock::fn_provider;
+
+pub(super) fn is_summarizer_call(config: &StreamConfig) -> bool {
+    config
+        .system_prompt
+        .starts_with("You are a context summarization")
+}
+
+pub(super) fn http_413_error() -> ProviderError {
+    ProviderError::classify(
+        413,
+        r#"HTTP 413: {"type":"error","error":{"type":"api_error","message":"Upstream request failed."}}"#,
+    )
+}
+
+pub(super) struct AssistantReply {
+    pub text: String,
+    pub stop_reason: StopReason,
+    pub model: String,
+    pub provider: String,
+    pub usage: Usage,
+    pub timestamp: u64,
+    pub error_message: Option<String>,
+    pub emit_text_delta: bool,
+    pub emit_error_event: bool,
+}
+
+impl AssistantReply {
+    pub fn ok(text: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            stop_reason: StopReason::Stop,
+            model: model.into(),
+            provider: "mock".into(),
+            usage: Usage::default(),
+            timestamp: evotengine::now_ms() + 60_000,
+            error_message: None,
+            emit_text_delta: true,
+            emit_error_event: false,
+        }
+    }
+}
+
+pub(super) async fn emit_assistant_reply(
+    tx: &tokio::sync::mpsc::Sender<StreamEvent>,
+    reply: AssistantReply,
+) -> Result<StreamOutcome, ProviderError> {
+    let _ = tx.send(StreamEvent::Start).await;
+    if reply.emit_text_delta && !reply.text.is_empty() {
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                content_index: 0,
+                delta: reply.text.clone(),
+            })
+            .await;
+    }
+    let message = Message::Assistant {
+        content: vec![Content::Text { text: reply.text }],
+        stop_reason: reply.stop_reason,
+        model: reply.model,
+        provider: reply.provider,
+        usage: reply.usage,
+        timestamp: reply.timestamp,
+        error_message: reply.error_message,
+        response_id: None,
+    };
+    let terminal = if reply.emit_error_event {
+        StreamEvent::Error {
+            message: message.clone(),
+        }
+    } else {
+        StreamEvent::Done {
+            message: message.clone(),
+        }
+    };
+    let _ = tx.send(terminal).await;
+    Ok(StreamOutcome::complete(message))
+}

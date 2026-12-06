@@ -109,7 +109,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
 }
 
 describe('AuthWatcher', () => {
-  test('fires when another process writes auth state', async () => {
+  test.concurrent('fires when another process writes auth state', async () => {
     const root = tempRoot()
     let fired = 0
     const watcher = new AuthWatcher(() => { fired += 1 }, root)
@@ -123,7 +123,7 @@ describe('AuthWatcher', () => {
     }
   })
 
-  test('sees state published by an atomic rename', async () => {
+  test.concurrent('sees state published by an atomic rename', async () => {
     // Real writes land via temp file + rename, which is why the watcher must
     // watch the directory rather than the file: a file-level watch would go
     // deaf once rename replaced the inode it was bound to.
@@ -145,7 +145,7 @@ describe('AuthWatcher', () => {
     }
   })
 
-  test('collapses the burst of a single login into one notification', async () => {
+  test.concurrent('collapses the burst of a single login into one notification', async () => {
     const root = tempRoot()
     let fired = 0
     const watcher = new AuthWatcher(() => { fired += 1 }, root)
@@ -163,7 +163,7 @@ describe('AuthWatcher', () => {
     }
   })
 
-  test('stays quiet for unrelated files in the state dir', async () => {
+  test.concurrent('stays quiet for unrelated files in the state dir', async () => {
     const root = tempRoot()
     let fired = 0
     const watcher = new AuthWatcher(() => { fired += 1 }, root)
@@ -178,7 +178,7 @@ describe('AuthWatcher', () => {
     }
   })
 
-  test('sync() absorbs this process own write so it is not reported', async () => {
+  test.concurrent('sync() absorbs this process own write so it is not reported', async () => {
     const root = tempRoot()
     let fired = 0
     const watcher = new AuthWatcher(() => { fired += 1 }, root)
@@ -195,7 +195,7 @@ describe('AuthWatcher', () => {
     }
   })
 
-  test('does not fire after dispose', async () => {
+  test.concurrent('does not fire after dispose', async () => {
     const root = tempRoot()
     let fired = 0
     const watcher = new AuthWatcher(() => { fired += 1 }, root)
