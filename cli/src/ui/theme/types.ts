@@ -60,6 +60,9 @@ export interface Theme {
   /** User-message foregrounds paired with panelBg; never inherit terminal ink. */
   panelFg: string
   panelMutedFg: string
+  /** Text of a sent user message on the bare page: a brand tint that sets it
+   * apart from assistant prose, which keeps the terminal's own foreground. */
+  userFg: string
   toolCardBg: string
   diffAddedBg: string
   diffRemovedBg: string

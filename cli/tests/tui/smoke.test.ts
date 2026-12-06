@@ -758,7 +758,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       await session.waitFor('No sessions found')
       session.checkpoint()
       session.write('cache refresh smoke\x0d')
-      await session.waitFor('┃ cache refresh smoke')
+      await session.waitFor(/\d\d:\d\d:\d\d\]\s+❭ cache refresh smoke/)
       for (let i = 0; i < 100 && session.persistedSessionCount() !== 1; i++) {
         await Bun.sleep(20)
       }
@@ -853,7 +853,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     try {
       expect(session.historyEntries()).toEqual([])
       session.write('echo smoke test\x0d')
-      await session.waitFor('┃ echo smoke test')
+      await session.waitFor(/\d\d:\d\d:\d\d\]\s+❭ echo smoke test/)
       expect(session.historyEntries()).toEqual(['echo smoke test'])
     } finally {
       await session.kill()
@@ -1290,7 +1290,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const base = `http://127.0.0.1:${server.port}/v1`
       session = await startEvot(false, false, false, base, home => seedSuggestionService(home, base))
       session.write('Commit\x0d')
-      await session.waitFor('┃ Commit')
+      await session.waitFor(/\d\d:\d\d:\d\d\]\s+❭ Commit/)
       session.write('\x1b')
       await session.waitFor(/esc\s+again\s+to\s+interrupt/)
       session.write('\x1b')

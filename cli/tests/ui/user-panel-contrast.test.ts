@@ -27,7 +27,7 @@ function contrast(a: string, b: string): number {
   return (Math.max(left, right) + 0.05) / (Math.min(left, right) + 0.05)
 }
 
-describe('issue #43: user panels own their foreground and background', () => {
+describe('issue #43: panel palettes and user message colours', () => {
   test('both palettes provide readable body and timestamp contrast', () => {
     for (const theme of [darkTheme(), lightTheme()]) {
       expect(contrast(theme.panelFg, theme.panelBg)).toBeGreaterThanOrEqual(7)
@@ -35,8 +35,13 @@ describe('issue #43: user panels own their foreground and background', () => {
     }
   })
 
+  test('user message text holds paragraph contrast on a plain page', () => {
+    expect(contrast(darkTheme().userFg, '#1e1e1e')).toBeGreaterThanOrEqual(7)
+    expect(contrast(lightTheme().userFg, '#ffffff')).toBeGreaterThanOrEqual(5.5)
+  })
+
   for (const scheme of ['light', 'dark'] as const) {
-    test(`${scheme} panel never inherits terminal foreground, including wrapped and multiline input`, () => {
+    test(`${scheme} user message is unfilled brand-tinted text behind a brand prompt, including wrapped and multiline input`, () => {
       process.env.EVOT_THEME = scheme
       resetThemeCache()
       chalk.level = 3
@@ -45,29 +50,19 @@ describe('issue #43: user panels own their foreground and background', () => {
         const blocks = buildOutputBlocks([
           { id: 'user', kind: 'user', text: 'test message\n中文换行 text\n\nlong text that wraps on narrow terminals', timestamp: 0 },
         ], { columns })
-        let textSpans = 0
-        let clocks = 0
-        for (const block of blocks) {
-          for (const row of block.lines) {
-            expect(row.bg).toBe(theme.panelBg)
-            const rendered = styledLineToAnsi(row)
-            for (const span of row.spans) {
-              if (!span.text.trim() || span.text === '┃') continue
-              if (span.text.startsWith('[')) {
-                clocks++
-                expect(span.hex).toBe(theme.panelMutedFg)
-                expect(span.dim).toBeUndefined()
-                expect(rendered).toContain(chalk.hex(theme.panelMutedFg)(span.text))
-              } else {
-                textSpans++
-                expect(span.hex).toBe(theme.panelFg)
-                expect(rendered).toContain(chalk.hex(theme.panelFg)(span.text))
-              }
-            }
-          }
+        const rows = blocks.flatMap(block => block.lines)
+        expect(rows.every(row => row.bg === undefined)).toBe(true)
+        const clock = rows[0]!.spans.find(span => span.text.startsWith('['))
+        expect(clock?.hex).toBe(theme.panelMutedFg)
+        expect(styledLineToAnsi(rows[0]!)).toContain(chalk.hex(theme.panelMutedFg)(clock!.text))
+        const prompts = rows.flatMap(row => row.spans).filter(span => span.text === '❭ ')
+        expect(prompts).toEqual([{ text: '❭ ', hex: theme.brandHex }])
+        const text = rows.slice(1).flatMap(row => row.spans.slice(1)).filter(span => span.text.trim())
+        expect(text.length).toBeGreaterThanOrEqual(3)
+        for (const span of text) {
+          expect(span.hex).toBe(theme.userFg)
+          expect(styledLineToAnsi({ spans: [span] })).toContain(chalk.hex(theme.userFg)(span.text))
         }
-        expect(clocks).toBe(1)
-        expect(textSpans).toBeGreaterThanOrEqual(3)
       }
     })
   }

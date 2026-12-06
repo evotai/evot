@@ -9,6 +9,7 @@ import { BOX_DRAWING_RE } from '../../markdown/primitives.js'
 import { getTheme } from '../../ui/theme/index.js'
 import stripAnsi from 'strip-ansi'
 import { buildSystemBlock } from './system.js'
+import { PROMPT_CARET } from './frame.js'
 
 export interface OutputContext {
   prevKind?: string
@@ -24,12 +25,19 @@ export interface OutputContext {
 export const THINKING_FOLD_ROWS = 3
 
 // Transcript panels: a full-width filled slab with a blank padded row above
-// and below — pi's Box(paddingY=1, bg). The fill is what separates "input and
-// tool activity" from the model's prose, which stays on the bare page. The
-// user message carries opencode's border-left (`┃`) in the brand colour; tool
-// cards keep the border cell blank, so their content sits on the same column,
-// and say their state through the fill instead (pi's pending/success/error).
-const PANEL_RAIL = '\u2503'
+// and below — pi's Box(paddingY=1, bg). The fill is what separates
+// tool activity from the model's prose, which stays on the bare page. Tool
+// cards keep the border cell blank and say their state through the fill
+// (pi's pending/success/error); a notice card paints a rail in that cell.
+// The rail is a block element (`▎`), not box drawing (`┃`): terminals size
+// block elements to the cell, flush with its left edge, so the bar stays
+// inside the fill and joins seamlessly across rows.
+const PANEL_RAIL = '\u258e'
+// User messages are not panels. A sent message keeps the composer's caret,
+// so it looks as it did when typed; continuation rows hang under the text.
+// Both leads are two cells, the column tool-card content starts on.
+const USER_PROMPT = `${PROMPT_CARET} `
+const USER_INDENT = '  '
 // Rail (or blank) + gap on the left, one cell of fill on the right.
 const PANEL_PAD_LEFT = 2
 const PANEL_PAD_RIGHT = 1
@@ -125,36 +133,36 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
       : initialContext.columns
     switch (ol.kind) {
       case 'user': {
-        // opencode's UserMessage: border-left in the brand colour, the message
-        // on the panel fill, a blank padded row above and below. The panel is
-        // what says "you said this" — no glyph, no bold — so a wrapped or
-        // multi-line message reads as one slab.
+        // A shell-style prompt on the bare page: the brand caret leads the first
+        // row and every other row hangs under the text, so a long or pasted
+        // message reads as one unit without a fill or border around it. The
+        // text wears the brand tint; assistant prose keeps the terminal ink.
         const cols = initialContext.columns
-        const { panelBg, panelFg, panelMutedFg, brandHex } = getTheme()
-        const availWidth = panelInnerWidth(cols)
-        const row = (...spans: StyledSpan[]): StyledLine => panelRow(spans, cols, panelBg, brandHex)
-        const userLines: StyledLine[] = [row()]
+        const { panelMutedFg, brandHex, userFg } = getTheme()
+        const availWidth = cols ? Math.max(1, cols - USER_INDENT.length) : 0
+        const userLines: StyledLine[] = []
         if (ol.timestamp !== undefined) {
-          userLines.push(row({ text: formatClock(ol.timestamp), hex: panelMutedFg }))
+          userLines.push(line(plain(USER_INDENT), { text: formatClock(ol.timestamp), hex: panelMutedFg }))
+        }
+        let first = true
+        const row = (text: string) => {
+          // A blank continuation row stays empty, so a selection copies no indent.
+          if (!first && !text) { userLines.push(line(plain(''))); return }
+          const lead: StyledSpan = first ? { text: USER_PROMPT, hex: brandHex } : plain(USER_INDENT)
+          first = false
+          userLines.push(text ? line(lead, { text, hex: userFg }) : line(lead))
         }
         // Shift+Enter and pasted input carry hard newlines. Each logical line is
-        // wrapped on its own so every rendered row is a complete panel row:
-        // letting a raw newline reach the renderer would split the row *after*
-        // the padding and leave the continuation unfilled.
+        // wrapped on its own so continuation rows keep the hanging indent.
+        // Box-drawing rows (a pasted table) are never reflowed, as for
+        // assistant prose: wrapping a border mid-cell shatters the grid.
         for (const segment of ol.text.split('\n')) {
-          if (!segment) {
-            userLines.push(row())
-            continue
-          }
-          if (availWidth > 0) {
-            for (const c of wrapTextByWidth(segment, availWidth)) {
-              userLines.push(row({ text: segment.slice(c.start, c.end), hex: panelFg }))
-            }
+          if (availWidth > 0 && segment && !BOX_DRAWING_RE.test(segment)) {
+            for (const c of wrapTextByWidth(segment, availWidth)) row(segment.slice(c.start, c.end))
           } else {
-            userLines.push(row({ text: segment, hex: panelFg }))
+            row(segment)
           }
         }
-        userLines.push(row())
         blocks.push(block(userLines, 1))
         break
       }

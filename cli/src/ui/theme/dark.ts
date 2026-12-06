@@ -56,6 +56,9 @@ export function darkTheme(): Theme {
     panelBg: '#2a2e44',
     panelFg: '#e5e7ef',
     panelMutedFg: '#a6adbf',
+    // The brand periwinkle itself: on a dark page it reads at 9:1, so a long
+    // pasted message stays comfortable while matching the `❭` that leads it.
+    userFg: brandHex,
     // One neutral tool fill: a cooled, darkened step of the panel. Lifecycle
     // state lives in the status glyph, not the slab, so a transcript full of
     // cards reads as one calm surface. Diff rows tint a touch stronger so +/-

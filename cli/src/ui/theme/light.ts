@@ -42,6 +42,9 @@ export function lightTheme(): Theme {
     panelBg: '#eceef8',
     panelFg: '#252a3a',
     panelMutedFg: '#5b6070',
+    // The brand blue is 4.4:1 on white, too thin for paragraphs; this deeper
+    // step of the same hue reads at 6:1.
+    userFg: '#4352d8',
     // One neutral tool fill, a pale wash a step off the panel.
     toolCardBg: '#eceef5',
     diffAddedBg: '#d3ecdc',

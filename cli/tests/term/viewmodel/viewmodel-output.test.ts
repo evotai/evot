@@ -42,59 +42,38 @@ function bgOpen(hex: string): string {
 
 /** Visible rows of a filled block, trimmed; drops margin and rail-only padding rows. */
 function contentRows(plain: string): string[] {
-  return plain.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '' && l.trim() !== '┃')
+  return plain.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '' && l.trim() !== '▎')
 }
 
 describe('buildOutputBlocks', () => {
-  test('user message has marginTop=1 and sits on the panel behind a brand rail', () => {
+  test('user message has marginTop=1 and is a brand `❭ ` prompt on the bare page', () => {
     const lines: OutputLine[] = [{ id: 'u1', kind: 'user', text: 'hello' }]
     const plain = renderPlain(lines)
-    expect(plain.startsWith('\n')).toBe(true)
-    // opencode's UserMessage: border-left, then the text. No glyph, no bold.
-    expect(contentRows(plain)).toEqual(['┃ hello'])
+    expect(plain).toBe('\n❭ hello')
     const ansi = render(lines)
-    expect(ansi).toContain(bgOpen(getTheme().panelBg))
-    expect(ansi).toContain(chalk.hex(getTheme().brandHex)('┃'))
-    expect(ansi).not.toContain('\u258d')
-  })
-
-  test('user block is padded with a blank filled row above and below', () => {
-    const rows = renderWithColumns([{ id: 'u1', kind: 'user', text: 'hello' }], 12).split('\n')
-    // margin, top pad, text, bottom pad
-    expect(rows.length).toBe(4)
-    expect(rows[0]).toBe('')
-    const fill = bgOpen(getTheme().panelBg)
-    for (const row of rows.slice(1)) {
-      expect(row.startsWith(fill)).toBe(true)
-      expect(row.endsWith('\x1b[49m')).toBe(true)
-      // Every row spans the full terminal width so the slab reaches the margin.
-      expect(stringWidth(stripAnsi(row))).toBe(12)
-    }
+    expect(ansi).toContain(chalk.hex(getTheme().brandHex)('❭ '))
+    expect(ansi).not.toContain(bgOpen(getTheme().panelBg))
+    expect(plain).not.toContain('▎')
   })
 
   test('a timestamped user message shows the clock above the text', () => {
     const at = new Date(2026, 7, 31, 18, 11).getTime()
     const rows = contentRows(renderPlain([{ id: 'u1', kind: 'user', text: 'hello', timestamp: at }]))
-    expect(rows[0]).toBe('┃ [18:11:00]')
-    expect(rows[1]).toBe('┃ hello')
+    expect(rows).toEqual(['  [18:11:00]', '❭ hello'])
   })
 
-  test('every rendered row of a user message is a full-width filled row', () => {
-    const at = new Date(2026, 7, 31, 6, 5).getTime()
-    const rendered = renderWithColumns(
-      [{ id: 'u1', kind: 'user', text: 'a'.repeat(40), timestamp: at }],
-      20,
-    ).split('\n').slice(1)
-    expect(stripAnsi(rendered[1]!).trimEnd()).toBe('┃ [06:05:00]')
-    for (const row of rendered) expect(stringWidth(stripAnsi(row))).toBe(20)
-  })
-
-  test('hard newlines keep each logical line as its own filled row', () => {
-    const rows = contentRows(renderPlainWithColumns(
-      [{ id: 'u1', kind: 'user', text: 'first\nsecond\nthird' }],
+  test('hard newlines hang under the prompt, blank lines included', () => {
+    const rows = renderPlainWithColumns(
+      [{ id: 'u1', kind: 'user', text: 'first\nsecond\n\nthird' }],
       40,
-    ))
-    expect(rows).toEqual(['┃ first', '┃ second', '┃ third'])
+    ).split('\n').slice(1).map(row => row.trimEnd())
+    expect(rows).toEqual(['❭ first', '  second', '', '  third'])
+  })
+
+  test('a pasted table keeps its box-drawing rows intact', () => {
+    const border = '┌' + '─'.repeat(30) + '┐'
+    const rows = renderPlainWithColumns([{ id: 'u1', kind: 'user', text: `see\n${border}` }], 20).split('\n')
+    expect(rows.slice(1)).toEqual(['❭ see', `  ${border}`])
   })
 
   test('assistant block starts with marginTop=1', () => {
@@ -369,7 +348,7 @@ describe('buildOutputBlocks', () => {
     // Padding rows above and below are railed too, so the slab reads as one.
     expect(rows.length).toBeGreaterThanOrEqual(5)
     for (const l of rows) {
-      expect(l.spans[0]).toEqual({ text: '┃', hex: accentHex })
+      expect(l.spans[0]).toEqual({ text: '▎', hex: accentHex })
       expect(l.bg).toBe(toolCardBg)
     }
     // The glyph and status keep the shared scheme: the rail is the signal.
@@ -381,7 +360,7 @@ describe('buildOutputBlocks', () => {
     }, new Set(['SECRET_new']), '/fixture')
     const maskedBlocks = buildOutputBlocks(masked, { columns: 60 })
     expect(maskedBlocks.flatMap(b => b.lines).length).toBeGreaterThan(masked.length + 2)
-    expect(maskedBlocks.flatMap(b => b.lines).every(l => l.bg === toolCardBg && l.spans[0]?.text === '┃')).toBe(true)
+    expect(maskedBlocks.flatMap(b => b.lines).every(l => l.bg === toolCardBg && l.spans[0]?.text === '▎')).toBe(true)
     expect(stripAnsi(blocksToLines(maskedBlocks).join('\n'))).toContain('config.toml:307')
     // Stops and `/privacy` commands are notices as well.
     expect(buildPrivacyCard({ kind: 'blocked', target: 'request', kinds: ['API_KEY'] })[0]!.toolCard?.tone).toBe('notice')
@@ -660,28 +639,28 @@ describe('buildOutputBlocks', () => {
   })
 
   test('user message wraps when columns is provided', () => {
-    // 20 columns minus rail+gap (2) and right pad (1) = 17 chars per line
+    // 20 columns minus the 2-cell prompt = 18 chars per line
     const longText = 'a'.repeat(40)
     const result = renderPlainWithColumns([{ id: 'u1', kind: 'user', text: longText }], 20)
     const lines = contentRows(result)
-    // Should wrap into 3 lines: 17 + 17 + 6
+    // Should wrap into 3 lines: 18 + 18 + 4
     expect(lines.length).toBe(3)
-    expect(lines[0]).toBe('┃ ' + 'a'.repeat(17))
-    expect(lines[1]).toBe('┃ ' + 'a'.repeat(17))
-    expect(lines[2]).toBe('┃ ' + 'a'.repeat(6))
+    expect(lines[0]).toBe('❭ ' + 'a'.repeat(18))
+    expect(lines[1]).toBe('  ' + 'a'.repeat(18))
+    expect(lines[2]).toBe('  ' + 'a'.repeat(4))
   })
 
   test('user message wraps CJK characters correctly', () => {
-    // Each CJK char is 2 columns wide. With 23 columns, avail = 20.
+    // Each CJK char is 2 columns wide. With 22 columns, avail = 20.
     // Each char takes 2 cols, so 10 chars per line.
     const cjkText = '你'.repeat(25)
-    const result = renderPlainWithColumns([{ id: 'u1', kind: 'user', text: cjkText }], 23)
+    const result = renderPlainWithColumns([{ id: 'u1', kind: 'user', text: cjkText }], 22)
     const lines = contentRows(result)
     // 25 chars at 2-width each = 50 cols, avail = 20, so 10 chars/line => 3 lines
     expect(lines.length).toBe(3)
-    expect(lines[0]).toBe('┃ ' + '你'.repeat(10))
-    expect(lines[1]).toBe('┃ ' + '你'.repeat(10))
-    expect(lines[2]).toBe('┃ ' + '你'.repeat(5))
+    expect(lines[0]).toBe('❭ ' + '你'.repeat(10))
+    expect(lines[1]).toBe('  ' + '你'.repeat(10))
+    expect(lines[2]).toBe('  ' + '你'.repeat(5))
   })
 })
 
@@ -706,12 +685,12 @@ describe('tool cards: lifecycle-tinted slabs', () => {
       expect(stringWidth(stripAnsi(row))).toBe(40)
     }
     // pi's Box: the border cell stays blank so card content sits on the same
-    // column as the rail-led user text. No rail glyph on tool cards.
+    // column as the user text after its `❭ ` prompt. No rail glyph on tool cards.
     expect(stripAnsi(body[1]!).startsWith('  ⌘ bash')).toBe(true)
     // Headline, status row (which carries the fold), nothing else.
     expect(stripAnsi(body[2]!)).toMatch(/3 lines .*\(ctrl\+o\)/)
     expect(body).toHaveLength(4)
-    expect(stripAnsi(rows.join('\n'))).not.toContain('┃')
+    expect(stripAnsi(rows.join('\n'))).not.toContain('▎')
   })
 
   test('every lifecycle state shares one neutral fill; the glyph carries the outcome', () => {
@@ -942,7 +921,7 @@ describe('OSC 133 semantic zone markers', () => {
     const withMarkers = render(buildUserMessage('hello'))
     const plain = stripAnsi(withMarkers)
     expect(plain).not.toContain('133')
-    expect(plain).toContain('┃ hello')
+    expect(plain).toContain('❭ hello')
   })
 
   test('non-message kinds (tool, system) get no zone markers', () => {

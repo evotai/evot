@@ -80,8 +80,7 @@ describe('theme detection priority', () => {
         const blocks = buildOutputBlocks([{ id: 'user', kind: 'user', text: 'star' }])
         const row = blocks.flatMap(block => block.lines).find(line =>
           line.spans.some(span => span.text === 'star'))
-        expect(row?.bg).toBe(theme.panelBg)
-        expect(row?.spans.find(span => span.text === 'star')?.hex).toBe(theme.panelFg)
+        expect(row?.spans[0]).toEqual({ text: '❭ ', hex: theme.brandHex })
       })
     }
   }

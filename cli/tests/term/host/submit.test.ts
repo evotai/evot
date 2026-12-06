@@ -6,8 +6,9 @@ import { createEditorState, getEditorText, insertText } from '../../../src/term/
 import { PendingQueue, createPendingQueueState } from '../../../src/term/app/queue/pending-queue.js'
 import { PendingImages } from '../../../src/term/app/composer/pending-images.js'
 import { draft, queueFixture } from '../../helpers/prompt-queue.js'
+import { expandPasteRefs, resolveHistoryText } from '../../../src/term/input/paste_refs.js'
 
-function harness(text = 'B') {
+function harness(text = 'B', pastes = new Map<number, string>()) {
   const native = queueFixture(), pending = new PendingQueue(createPendingQueueState()), images = new PendingImages()
   pending.begin('session-a')
   const st = {
@@ -15,7 +16,7 @@ function harness(text = 'B') {
     pendingQueue: pending.state, streamRef: native.stream, pendingEnqueue: null,
     draftEpoch: 0, destroyed: false, isLoading: true,
   } as ReplState
-  const history: string[] = [], notices: string[] = [], calls: string[] = []
+  const history: string[] = [], notices: string[] = [], calls: string[] = [], users: string[] = []
   const logQueries: { text: string; contentJson?: string }[] = [], queries: { text: string; contentJson?: string }[] = []
   let imageReady = false, nextPasteId = 0
   const blocks: ContentBlock[] = [{ type: 'image' as const, mimeType: 'image/png', source: { type: 'base64' as const, data: 'fixture' } }]
@@ -24,8 +25,8 @@ function harness(text = 'B') {
     composer: { snapshot: () => draft(getEditorText(st.editor)) },
     buildImageContentBlocks: () => imageReady && getEditorText(st.editor).includes('[Image #1]') ? { blocks, resolvedIds: new Set([1]) } : null,
     getDisplayText: () => getEditorText(st.editor).trim(),
-    getExpandedText: () => getEditorText(st.editor).trim(),
-    getHistoryText: () => getEditorText(st.editor),
+    getExpandedText: () => expandPasteRefs(getEditorText(st.editor), pastes).trim(),
+    getHistoryText: () => resolveHistoryText(getEditorText(st.editor), pastes),
     saveInputHistory: (value: string) => { history.push(value) },
     clearAll: () => { st.editor = createEditorState(); st.draftEpoch++; st.pendingEnqueue = null },
     manualCompaction: { active: false },
@@ -33,14 +34,27 @@ function harness(text = 'B') {
     queueLifecycle: { reconcile: () => {}, dispatchNext: () => { calls.push('dispatch') } },
     renderer: { requestRender: () => {} }, suggestions: { cancel: () => { calls.push('cancel suggestion') } },
     screenLog: { filePath: null },
-    scrollback: { commitSystem: (_id: string, message: string) => { notices.push(message) }, commitUserMessage: () => {} },
+    scrollback: { commitSystem: (_id: string, message: string) => { notices.push(message) }, commitUserMessage: (message: string) => { users.push(message) } },
     runCtl: { runQuery: (text: string, contentJson?: string) => { queries.push({ text, contentJson }) } },
     taskSession: { followUpExtension: () => undefined },
     backgroundTerminals: { reclaimTurnForMessage: () => { calls.push('reclaim') } },
     slashCtl: { handleSlashInput: (text: string) => { calls.push(text) }, runLogQuery: (_fork: ReplState['logMode'], text: string, contentJson?: string) => { logQueries.push({ text, contentJson }) } },
   } as unknown as SubmitDeps
-  return { st, native, pending, images, history, notices, calls, blocks, logQueries, queries, ctl: createSubmitController(st, deps), ready: () => { imageReady = true } }
+  return { st, native, pending, images, history, notices, calls, users, blocks, logQueries, queries, ctl: createSubmitController(st, deps), ready: () => { imageReady = true } }
 }
+
+test('a sent or queued paste shows its full text in the transcript, not the placeholder', () => {
+  const pastes = new Map([[1, 'line one\nline two\nline three']])
+  const idle = harness('see [Pasted text #1 +2 lines]', pastes)
+  idle.st.isLoading = false
+  idle.ctl.submitDraft()
+  expect(idle.users).toEqual(['see line one\nline two\nline three'])
+  expect(idle.queries[0]?.text).toBe('see line one\nline two\nline three')
+
+  const busy = harness('see [Pasted text #1 +2 lines]', pastes)
+  busy.ctl.enqueueDraft()
+  expect(busy.pending.state.entries[0]?.text).toBe('see line one\nline two\nline three')
+})
 
 test('a phone steer joins the original native queue without consuming the terminal draft', () => {
   const h = harness('partially typed local message')

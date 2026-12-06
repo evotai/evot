@@ -42,7 +42,7 @@ test('legacy task notifications replay as system notices, never user bubbles', (
   expect(rendered).toContain('Background task cancelled · 38d5f299 · exit -1')
   expect(rendered).not.toContain('<task-notification>')
   expect(rendered).not.toContain('08:00')
-  expect(rendered).not.toContain('┃')
+  expect(rendered).not.toContain('▎')
 })
 
 test('mixed user text and multiple notifications preserve order and user content', () => {

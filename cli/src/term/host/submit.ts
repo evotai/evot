@@ -137,7 +137,6 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     }
     const rawText = deps.getExpandedText(imageResult?.resolvedIds)
     const expandedText = promptInput(rawText, st.skillEntries)
-    const displayText = deps.getDisplayText()
     if (expandedText === null) {
       deps.scrollback.commitSystem('sys-queue-command', "  Commands don't queue. Complete the command or press Enter.")
       deps.renderer.requestRender()
@@ -147,9 +146,10 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     if (imageResult && expandedText !== rawText) {
       for (const block of imageResult.blocks) if (block.type === 'text') block.text = promptInput(block.text, st.skillEntries) ?? block.text
     }
+    // The transcript shows pasted text in full; image refs stay as markers.
     const history = deps.getHistoryText()
     try {
-      attachPrompt({ target: currentQueueTarget(st), queue, text: displayText || '(image prompt)', expandedText,
+      attachPrompt({ target: currentQueueTarget(st), queue, text: history || '(image prompt)', expandedText,
         contentJson: imageResult ? JSON.stringify(imageResult.blocks) : undefined, snapshot: deps.composer.snapshot() }, sequence)
     } catch (err) {
       deps.scrollback.commitSystem('sys-queue-error', `  Queue failed: ${errorText(err)}`)
@@ -265,7 +265,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     // Re-read: keys keep dispatching while a pending image load parks the
     // submit, so text captured before the wait can already be stale.
     const submitRaw = getEditorText(st.editor).trim()
-    const displayText = deps.getDisplayText()
+    // The transcript shows pasted text in full; image refs stay as markers.
     const historyText = deps.getHistoryText()
     const imageResult = deps.buildImageContentBlocks()
     const imageBlocks = imageResult?.blocks ?? null
@@ -290,7 +290,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       // Preserve structured content on the initial fork query as on follow-ups.
       deps.slashCtl.runLogQuery(st.logMode, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)
     } else {
-      startTurn(displayText, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)
+      startTurn(historyText, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)
     }
   }
 
