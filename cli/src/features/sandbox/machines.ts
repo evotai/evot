@@ -66,7 +66,7 @@ export function machine(value: Partial<SandboxMachine> | null): SandboxMachine {
 }
 
 export async function listMachines(api: BoxRequest): Promise<SandboxMachine[]> {
-  const { machines } = await api('/api/machines')
+  const { machines } = await api('/api/v1/machines')
   if (!Array.isArray(machines)) throw Error('Invalid machine list from Box.')
   return machines.map(machine)
 }
@@ -80,7 +80,11 @@ export function sandboxListing(machines: SandboxMachine[], limit = machines.leng
 }
 
 export async function mutateMachine(api: BoxRequest, target: SandboxMachine, action: Lifecycle) {
-  await api(`/api/machines/${target.id}/${action}`, action === 'delete' ? { confirm: target.name } : {})
+  if (action === 'delete') {
+    await api(`/api/v1/machines/${target.id}`, { confirm: target.name }, 'DELETE')
+    return
+  }
+  await api(`/api/v1/machines/${target.id}/${action}`, {}, 'POST')
 }
 
 /** Box's internal networks; `none` leaves, so no other machine reaches it. */
@@ -90,25 +94,25 @@ export const validInternal = (value: unknown): value is InternalChoice =>
   value === 'none' || INTERNAL_NETWORKS.includes(value as typeof INTERNAL_NETWORKS[number])
 
 export async function setInternal(api: BoxRequest, target: SandboxMachine, network: InternalChoice) {
-  await api(`/api/machines/${target.id}/internal`, { internal: network === 'none' ? null : network })
+  await api(`/api/v1/machines/${target.id}`, { internal: network === 'none' ? null : network }, 'PATCH')
 }
 
 export async function setAutoPause(api: BoxRequest, target: SandboxMachine, idleSeconds: number) {
-  await api(`/api/machines/${target.id}/auto-pause`, { idleSeconds })
+  await api(`/api/v1/machines/${target.id}`, { idleSeconds }, 'PATCH')
 }
 
 export async function publishPort(api: BoxRequest, target: SandboxMachine, port: number, link: PortLink) {
-  await api(`/api/machines/${target.id}/publish`, { port, public: link === 'public', private: link === 'private' })
+  await api(`/api/v1/machines/${target.id}/ports/${port}`, { public: link === 'public', private: link === 'private' }, 'PUT')
 }
 
 export async function unpublishPort(api: BoxRequest, target: SandboxMachine, port: number) {
-  await api(`/api/machines/${target.id}/unpublish`, { port })
+  await api(`/api/v1/machines/${target.id}/ports/${port}`, undefined, 'DELETE')
 }
 
 /** Domain suffixes of public and private-link addresses, when Box has them. */
 export interface PortDomains { preview?: string; private?: string }
 export async function portDomains(api: BoxRequest): Promise<PortDomains> {
-  const me = await api('/api/me')
+  const me = await api('/api/v1/me')
   const suffix = (value: unknown) => typeof value === 'string' && /^(\.[a-z0-9-]+)+$/.test(value) ? value : undefined
   return { preview: suffix(me?.previewSuffix), private: suffix(me?.privateSuffix) }
 }
@@ -125,7 +129,7 @@ export function portLines(m: SandboxMachine, domains: PortDomains): string[] {
 }
 
 export async function findMachine(api: BoxRequest, name: string): Promise<SandboxMachine> {
-  const { machines } = await api(`/api/machines?name=${encodeURIComponent(name)}`)
-  if (!Array.isArray(machines) || machines.length !== 1 || machines[0]?.name !== name) throw Error(`No unique personal sandbox named ${name}.`)
-  return machine(machines[0])
+  const matches = (await listMachines(api)).filter(m => m.name === name)
+  if (matches.length !== 1) throw Error(`No unique personal sandbox named ${name}.`)
+  return matches[0]!
 }

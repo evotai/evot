@@ -15,9 +15,10 @@ export async function sandboxSsh(api: BoxRequest, id: string, command: string, g
   const key = join(dir, 'identity'), hosts = join(dir, 'known_hosts')
   try {
     await execute('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'evot-sandbox', '-f', key], { timeout: 10_000 })
-    const { host, port, user, hostKey } = await api(`/api/machines/${id}/ssh`, {
+    await api(`/api/v1/machines/${id}/ssh-keys`, {
       name: 'evot-sandbox', publicKey: await readFile(key + '.pub', 'utf8'),
     })
+    const { host, port, user, hostKey } = await api(`/api/v1/machines/${id}/ssh-keys`)
     if (host !== gateway || !Number.isInteger(port) || port < 1 || port > 65535 ||
       typeof user !== 'string' || !/^gh_\d{1,32}\.[0-9a-f]{16}$/.test(user) || !user.endsWith('.' + id) ||
       typeof hostKey !== 'string' || !/^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/.test(hostKey) || /[\r\n]/.test(hostKey)) {

@@ -10,12 +10,20 @@ const box = { id: '0123456789abcdef', name: 'smoke', state: 'running' }
 const call = { tool_name: 'sandbox_propose', tool_call_id: 'proposal', arguments: { name: 'smoke' } }
 const images = [{ name: 'large', cpu: 8, memory: 16384, available: true, disks: [40, 100] }]
 const answer = (answer: string) => async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Name' ? q.options[0]!.label : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-pause' ? q.options[0]!.label : answer }))
-/** `/api/machines` GET lists none, a name lookup finds `box`, POST creates `box`. */
-const boxApi = (create: () => unknown = () => box) => mock(async (path: string, body?: object) =>
-  path === '/api/images' ? images : path === '/api/machines' && !body ? { machines: [] } : path.startsWith('/api/machines?name=') ? { machines: [box] } : create())
+/** `/api/v1/machines` GET lists none until created, POST creates `box`. */
+const boxApi = (create: () => unknown = () => box, listed: unknown[] = []) => {
+  const machines = [...listed]
+  return mock(async (path: string, body?: object, _method?: string) => {
+    if (path === '/api/v1/images') return { images }
+    if (path === '/api/v1/machines' && body === undefined) return { machines }
+    const created = create()
+    if (path === '/api/v1/machines' && body !== undefined) machines.push(created)
+    return created
+  })
+}
 
 test('the CLI cannot create or run; delete needs confirmation', async () => {
-  const api = mock(async (_path: string, _body?: object) => ({ machines: [box] }))
+  const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const connect = async () => api
   const run = (argv: string[], confirm = false) => sandboxCommand(argv, () => {}, async () => confirm, connect)
   for (const args of [['create','smoke'], ['run','smoke','--','pwd'], ['delete'], ['pause','smoke','extra']]) expect(await run(args)).toBe(2)
@@ -24,7 +32,10 @@ test('the CLI cannot create or run; delete needs confirmation', async () => {
   expect(await run(['delete','smoke'])).toBe(1)
   expect(await run(['pause','smoke'])).toBe(0)
   expect(await run(['delete','smoke'], true)).toBe(0)
-  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/pause`, {}], [`/api/machines/${box.id}/delete`, {confirm: 'smoke'}]])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([
+    [`/api/v1/machines/${box.id}/pause`, {}, 'POST'],
+    [`/api/v1/machines/${box.id}`, { confirm: 'smoke' }, 'DELETE'],
+  ])
 })
 
 test('creation hands back to the model with SSH usage; a decline or failure cannot replay', async () => {
@@ -32,14 +43,14 @@ test('creation hands back to the model with SSH usage; a decline or failure cann
   const declined = sandboxGuide(answer('Cancel'), async () => api)
   expect((await declined.dispatch(call)).content[0]?.text).toContain('Cancelled')
   expect((await declined.dispatch(call)).is_error).toBe(true)
-  expect(api.mock.calls).toEqual([['/api/machines'], ['/api/images']])
+  expect(api.mock.calls).toEqual([['/api/v1/machines'], ['/api/v1/images']])
   const guide = sandboxGuide(answer('Confirm'), async () => api)
   const created = await guide.dispatch(call)
   expect(created.is_error).toBe(false)
   expect(created.content[0]?.text).toStartWith('Created smoke · running')
   expect(created.content[0]?.text).toContain("evot sandbox ssh smoke -- 'COMMAND'")
   expect((await guide.dispatch(call)).is_error).toBe(true)
-  expect(api.mock.calls.filter(c => c[1])).toEqual([['/api/machines', { name: 'smoke', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([['/api/v1/machines', { name: 'smoke', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
 })
 
 test('the final creation step defaults to Confirm and mentions no command', async () => {
@@ -53,14 +64,14 @@ test('the final creation step defaults to Confirm and mentions no command', asyn
 })
 
 test('evot sandbox ssh runs on an existing machine without asking and returns the remote exit', async () => {
-  const api = boxApi()
+  const api = boxApi(() => box, [box])
   const ssh = mock(async () => 7)
   const confirm = mock(async () => true)
   const show = mock((_text: string) => {})
   expect(await sandboxCommand(['ssh', 'smoke', '--', 'uname', '-a'], show, confirm, async () => api, ssh)).toBe(7)
   expect(ssh.mock.calls).toEqual([[api, box.id, 'uname -a']])
   expect(confirm).not.toHaveBeenCalled()
-  expect(api.mock.calls.filter(c => c[1])).toEqual([])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([])
   for (const args of [['ssh', 'smoke'], ['ssh', 'smoke', '--'], ['ssh', 'bad name!', '--', 'pwd'], ['ssh', 'smoke', 'pwd']]) {
     expect(await sandboxCommand(args, show, confirm, async () => api, ssh)).toBe(2)
   }
@@ -75,18 +86,18 @@ test('creation refusal comes from Bendbox and cannot retry on conflict', async (
   const guide = sandboxGuide(answer('Confirm'), async () => api)
   expect((await guide.dispatch(call)).content[0]?.text).toContain('Machine name already in use.')
   expect((await guide.dispatch(call)).is_error).toBe(true)
-  expect(api.mock.calls).toEqual([['/api/machines'], ['/api/images'], ['/api/machines', { name: 'smoke', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
+  expect(api.mock.calls).toEqual([['/api/v1/machines'], ['/api/v1/images'], ['/api/v1/machines', { name: 'smoke', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
 })
 
 test('locked image cannot be launched by typing its name', async () => {
-  const api = mock(async (path: string) => path === '/api/images' ? [{ ...images[0], available: false }, { ...images[0], name: 'permitted' }] : { machines: [] })
+  const api = mock(async (path: string) => path === '/api/v1/images' ? { images: [{ ...images[0], available: false }, { ...images[0], name: 'permitted' }] } : { machines: [] })
   const result = await sandboxGuide(answer('Confirm'), async () => api).dispatch(call)
   expect(result.content[0]?.text).toContain('Cancelled')
-  expect(api.mock.calls).toEqual([['/api/machines'], ['/api/images']])
+  expect(api.mock.calls).toEqual([['/api/v1/machines'], ['/api/v1/images']])
 })
 
 test('evot sandbox internal joins or leaves the internal network by name', async () => {
-  const api = mock(async (_path: string, _body?: object) => ({ machines: [box] }))
+  const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const show = mock((_text: string) => {})
   const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
   for (const args of [['internal', 'smoke'], ['internal', 'smoke', 'other'], ['internal', 'bad name!', 'default'], ['internal', 'smoke', 'default', 'x']]) expect(await run(args)).toBe(2)
@@ -94,11 +105,14 @@ test('evot sandbox internal joins or leaves the internal network by name', async
   expect(await run(['internal', 'smoke', 'default'])).toBe(0)
   expect(show.mock.calls.at(-1)?.[0]).toContain('smoke.internal')
   expect(await run(['internal', 'smoke', 'none'])).toBe(0)
-  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/internal`, { internal: 'default' }], [`/api/machines/${box.id}/internal`, { internal: null }]])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([
+    [`/api/v1/machines/${box.id}`, { internal: 'default' }, 'PATCH'],
+    [`/api/v1/machines/${box.id}`, { internal: null }, 'PATCH'],
+  ])
 })
 
 test('lifecycle and auto-pause act on the named machine; bad arguments send nothing', async () => {
-  const api = mock(async (_path: string, _body?: object) => ({ machines: [box] }))
+  const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const show = mock((_text: string) => {})
   const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
   for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-pause', 'smoke'], ['auto-pause', 'smoke', '15'], ['auto-pause', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
@@ -107,27 +121,29 @@ test('lifecycle and auto-pause act on the named machine; bad arguments send noth
   expect(api).not.toHaveBeenCalled()
   for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-pause', 'smoke', 'off'], ['auto-pause', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
   expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-pause: off.', 'smoke auto-pause: after 30 min idle.', 'Unpublished smoke port 3000.'])
-  expect(api.mock.calls.filter(c => c[1])).toEqual([
-    [`/api/machines/${box.id}/stop`, {}], [`/api/machines/${box.id}/resume`, {}],
-    [`/api/machines/${box.id}/auto-pause`, { idleSeconds: 0 }], [`/api/machines/${box.id}/auto-pause`, { idleSeconds: 1800 }],
-    [`/api/machines/${box.id}/unpublish`, { port: 3000 }],
+  expect(api.mock.calls.filter(c => c[2] !== undefined)).toEqual([
+    [`/api/v1/machines/${box.id}/stop`, {}, 'POST'],
+    [`/api/v1/machines/${box.id}/resume`, {}, 'POST'],
+    [`/api/v1/machines/${box.id}`, { idleSeconds: 0 }, 'PATCH'],
+    [`/api/v1/machines/${box.id}`, { idleSeconds: 1800 }, 'PATCH'],
+    [`/api/v1/machines/${box.id}/ports/3000`, undefined, 'DELETE'],
   ])
 })
 
 test('publish prints the address Box gave the port; list shows every published port', async () => {
   let published: object = { ports: [] }
-  const api = mock(async (path: string, body?: object) => {
-    if (path === '/api/me') return { previewSuffix: '.preview.evot.ai', privateSuffix: null }
-    if (path.endsWith('/publish')) { published = { ports: [3000, 8080], publicPorts: { 3000: '0123abcd0123456789abcdef' } }; return { ok: true } }
+  const api = mock(async (path: string, body?: object, method?: string) => {
+    if (path === '/api/v1/me') return { previewSuffix: '.preview.evot.ai', privateSuffix: null }
+    if (method === 'PUT' && path.includes('/ports/')) { published = { ports: [3000, 8080], publicPorts: { 3000: '0123abcd0123456789abcdef' } }; return { ...box, ...published } }
     return body ? { ok: true } : { machines: [{ ...box, ...published }] }
   })
   const show = mock((_text: string) => {})
   const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
   expect(await run(['publish', 'smoke', '3000', 'public'])).toBe(0)
-  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/publish`, { port: 3000, public: true, private: false }]])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([[`/api/v1/machines/${box.id}/ports/3000`, { public: true, private: false }, 'PUT']])
   expect(show.mock.calls.at(-1)?.[0]).toBe('Published smoke port 3000. 3000 public: https://3000-0123abcd0123456789abcdef.preview.evot.ai')
   expect(await run(['publish', 'smoke', '8080'])).toBe(0)
-  expect(api.mock.calls.at(-3)).toEqual([`/api/machines/${box.id}/publish`, { port: 8080, public: false, private: false }])
+  expect(api.mock.calls.at(-3)).toEqual([`/api/v1/machines/${box.id}/ports/8080`, { public: false, private: false }, 'PUT'])
   expect(show.mock.calls.at(-1)?.[0]).toContain(`8080 workspace preview: https://box.evot.ai/port/${box.id}/8080/ (opens for someone signed in`)
   expect(await run(['list'])).toBe(0)
   expect(show.mock.calls.at(-1)?.[0]).toContain('\n  Port 3000 public: https://3000-0123abcd0123456789abcdef.preview.evot.ai\n  Port 8080 workspace preview:')
@@ -146,15 +162,15 @@ test('list shows allocated resources and policy, not template defaults', async (
 test('list keys bind to selection: search is inert, p pauses, d twice deletes, n opens guide', async () => {
   let state: SelectorState | null = null
   const guide = mock(() => {})
-  const api = mock(async (_path: string, _body?: object) => ({ machines: [{ ...box, id: '0000000000000000', name: 'other' }, box] }))
+  const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [{ ...box, id: '0000000000000000', name: 'other' }, box] }))
   const list = new SandboxList({ current: () => state, show: s => { state = s }, close: () => { state = null }, dimensions: () => ({ columns: 80, rows: 24 }), guide }, async () => api)
   const char = (char: string) => list.key({ type: 'char', char })
   await list.open(); await char('/'); await char('p'); await char('d'); await list.key({ type: 'escape' })
-  expect(api.mock.calls).toEqual([['/api/machines']])
+  expect(api.mock.calls).toEqual([['/api/v1/machines']])
   await list.key({type:'down'}); await char('p'); await char('d'); await list.key({type:'up'}); await char('d')
-  expect(api.mock.calls.filter(c => c[1])).toEqual([[`/api/machines/${box.id}/pause`, {}]])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([[`/api/v1/machines/${box.id}/pause`, {}, 'POST']])
   await char('d'); await char('n')
-  expect(api.mock.calls.at(-1)).toEqual(['/api/machines/0000000000000000/delete', {confirm:'other'}])
+  expect(api.mock.calls.at(-1)).toEqual(['/api/v1/machines/0000000000000000', { confirm: 'other' }, 'DELETE'])
   expect(guide).toHaveBeenCalledTimes(1)
   expect(state).toBeNull()
 })
@@ -167,7 +183,7 @@ test('creation asks one step at a time: name, spec, auto-pause, then confirm; ne
     steps.push(params)
     return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-pause' ? 'After 30 min idle' : 'Confirm' }))
   }
-  const listed = mock(async (path: string, body?: object) => path === '/api/machines' && !body ? { machines: [{ ...box, name: 'other' }] } : api(path, body))
+  const listed = mock(async (path: string, body?: object, method?: string) => path === '/api/v1/machines' && body === undefined ? { machines: [{ ...box, name: 'other' }] } : api(path, body, method))
   const result = await sandboxGuide(ask, async () => listed).dispatch({ ...call, arguments: {} })
   expect(result.content[0]?.text).toStartWith('Created mine · running')
   expect(steps.every(s => s.questions.length === 1)).toBe(true)
@@ -180,14 +196,14 @@ test('creation asks one step at a time: name, spec, auto-pause, then confirm; ne
   expect(steps[0]!.questions[0]!.options[0]!.label).toBe('dev')
   expect(steps[1]!.questions[0]!.question).toContain('not a valid name')
   expect(steps[2]!.questions[0]!.question).toContain('other is already used')
-  expect(listed.mock.calls.filter(c => c[1])).toEqual([['/api/machines', { name: 'mine', template: 'large', disk: 100, idleSeconds: 1800, network: 'open' }]])
+  expect(listed.mock.calls.filter(c => c[1] !== undefined)).toEqual([['/api/v1/machines', { name: 'mine', template: 'large', disk: 100, idleSeconds: 1800, network: 'open' }]])
 })
 
 test('dismissing the name step creates nothing', async () => {
   const api = boxApi()
   const result = await sandboxGuide(async () => null, async () => api).dispatch(call)
   expect(result.content[0]?.text).toContain('Cancelled')
-  expect(api.mock.calls).toEqual([['/api/machines']])
+  expect(api.mock.calls).toEqual([['/api/v1/machines']])
 })
 
 test('suggested names avoid machines that already exist', () => {
@@ -219,10 +235,10 @@ test('typing /sandbox previews the list under the composer; an arrow hands it th
   const address = shown.items[0]!.preview!.at(-1)!.replace(/\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
   expect(address).toBe('https://box.evot.ai/machines?open=0123456789abcdef')
   await list.open(box.id)
-  expect(api.mock.calls).toEqual([['/api/machines']])
+  expect(api.mock.calls).toEqual([['/api/v1/machines']])
   expect(state!.items[state!.focusIndex]?.id).toBe(box.id)
   await list.key({ type: 'char', char: 'p' })
-  expect(api.mock.calls.at(-1)).toEqual([`/api/machines/${box.id}/pause`, {}])
+  expect(api.mock.calls.at(-1)).toEqual([`/api/v1/machines/${box.id}/pause`, {}, 'POST'])
 })
 
 test('creation names its wait and keeps the milestone in scrollback', async () => {

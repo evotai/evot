@@ -60,7 +60,7 @@ export function sandboxGuide(ask: (params: AskUserParams) => Promise<AskUserAnsw
         if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, CANCELLED)
         progress.step('sandbox_create')
         const started = Date.now()
-        const box = machine(await api('/api/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: settings.idleSeconds, network: NETWORK }))
+        const box = machine(await api('/api/v1/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: settings.idleSeconds, network: NETWORK }))
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = true
         const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`

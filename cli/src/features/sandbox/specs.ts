@@ -10,7 +10,8 @@ function isImage(i: Image | null): i is Image {
 /** Step 2 of creation: one choice per image, with its largest published disk.
  *  Smaller disks are not offered. Locked images are named but not offered. */
 export async function chooseSpec(api: BoxRequest, ask: (p: AskUserParams) => Promise<AskUserAnswer[] | null>, active: () => boolean) {
-  const images: unknown = await api('/api/images')
+  const res: unknown = await api('/api/v1/images')
+  const images: unknown = Array.isArray(res) ? res : (res as { images?: unknown } | null)?.images
   if (!Array.isArray(images) || !images.every(isImage)) throw Error('Box did not return an authorized image catalog.')
   const allowed = images.filter(i => i.available)
   if (!allowed.length) throw Error('All official images are locked. Ask your admin for access.')

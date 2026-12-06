@@ -17,12 +17,14 @@ import { sandboxSsh } from './src/features/sandbox/ssh.ts';
 const target = {id: '0123456789abcdef', name: 'smoke', state: 'running'};
 let created = false;
 const api = async (path, body) => {
-  if (path === '/api/images') return [{name:'smoke-image', cpu:2, memory:1024, available:true, disks:[32]}];
-  if (path === '/api/machines' && !body) return {machines: []};
-  if (!created && path === '/api/machines' && body.name === target.name) { created = true; return target; }
-  if (created && path === `/api/machines?name=${target.name}`) return {machines: [target]};
-  if (created && path === `/api/machines/${target.id}/ssh`) {
+  if (path === '/api/v1/images') return {images: [{name:'smoke-image', cpu:2, memory:1024, available:true, disks:[32]}]};
+  if (path === '/api/v1/machines' && body === undefined) return {machines: created ? [target] : []};
+  if (!created && path === '/api/v1/machines' && body.name === target.name) { created = true; return target; }
+  if (created && path === `/api/v1/machines/${target.id}/ssh-keys` && body !== undefined) {
     await Bun.write(process.env.TEST_KEY_FILE, body.publicKey);
+    return undefined;
+  }
+  if (created && path === `/api/v1/machines/${target.id}/ssh-keys` && body === undefined) {
     return JSON.parse(process.env.TEST_ENDPOINT);
   }
   throw Error('Unexpected control plane request');
