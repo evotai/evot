@@ -42,7 +42,7 @@ test('the public pairing page ships one complete client allowed by its CSP, with
     expect(html).toMatch(/<\/textarea><span id="draftHint"[^>]*><\/span><div id="draftGhost" hidden><span[^>]*aria-hidden="true"[^>]*><\/span><wbr><span id="draftCommandHint"><\/span><\/div>/)
     expect(html).toContain('<section class="composer-card" id="compose"')
     expect(html).toMatch(/class="composer-trailing"[^\n]*id="previousTurn"[^\n]*id="send"/)
-    expect(html).toMatch(/id="promptPreview"[^\n]*id="olderPrompt"[^\n]*id="nextTurn"[^\n]*id="closePrompt"/)
+    expect(html).toMatch(/id="promptPreview"[^\n]*id="usePrompt"[^\n]*id="olderPrompt"[^\n]*id="nextTurn"[^\n]*id="closePrompt"/)
     expect(html).toContain('<dialog id="helpPanel" class="remote-dialog"')
     expect(html).toContain('<button id="send" type="button"')
     expect(html).toMatch(/id="writeMessage"[^>]*aria-label="Open composer"[^>]*aria-describedby="compactModel compactEffort"[^>]*><span id="compactModel"><\/span><span id="compactEffort"><\/span><span id="writeLabel">Message…<\/span><\/button>/)

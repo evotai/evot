@@ -233,7 +233,7 @@ export function renderHistory(root, s, photos, thumbnail) {
       const body = document.createElement('div');
       body.className = m.role === 'user' ? 'bubble' : m.role === 'notice' ? 'terminal-notice' : 'turn-footer';
       if (m.role === 'notice' && m.command) paintCommandNotice(body, m.text, m.command);
-      else body.textContent = m.text;
+      else body.textContent = m.role === 'footer' ? m.text.replace(/✳(?!\uFE0E)/g, '✳\uFE0E') : m.text;
       if (images) {
         const strip = document.createElement('div'); strip.className = 'bubble-images';
         strip.append(...images.map(thumbnail)); body.append(strip);

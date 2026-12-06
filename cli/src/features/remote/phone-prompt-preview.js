@@ -1,11 +1,12 @@
 // The live tail opens instantly. Only reaching its oldest prompt reads the
 // selected session's archive. Older pages prepend without changing the draft.
-export function promptPreview({previous, older, next, close, panel, label, body, load}) {
+export function promptPreview({previous, older, next, use, close, panel, label, body, load, apply}) {
   let messages, session, compact = false, entries = [], index = -1;
   let before = null, loading = false, generation = 0, error = '', archivePossible = false;
   function paint() {
     const open = index >= 0 || loading || !!error;
     panel.hidden = !open; next.hidden = index < 0;
+    if (use) use.hidden = index < 0 || !entries[index];
     previous.hidden = compact || (!entries.length && !messages?.some(m => m.role === 'user' && m.text) && !archivePossible);
     previous.disabled = loading || (index === 0 && !archivePossible) || (index <= 0 && before === 0);
     previous.setAttribute?.('aria-expanded', String(open));
@@ -16,7 +17,7 @@ export function promptPreview({previous, older, next, close, panel, label, body,
     label.textContent = loading ? 'Loading earlier prompts…' : error || (open ? `Your prompts · ${offset+index+1} / ${offset+entries.length}` : '');
   }
   function reset() { generation++; loading = false; error = ''; before = null; entries = []; index = -1; }
-  for (const button of [previous,older,next,close]) if (button) button.onpointerdown = e => e.preventDefault();
+  for (const button of [previous,older,next,use,close]) if (button) button.onpointerdown = e => e.preventDefault();
   async function stepOlder() {
     if (previous.hidden || previous.disabled) return;
     error = '';
@@ -63,6 +64,11 @@ export function promptPreview({previous, older, next, close, panel, label, body,
     paint();
   };
   close.onclick = () => { reset(); paint(); };
+  if (use) use.onclick = () => {
+    const text = entries[index];
+    if (!text) return;
+    reset(); paint(); apply?.(text);
+  };
   return {
     update(view) {
       if (!view || session !== view.sessionId) reset();

@@ -205,7 +205,9 @@ export function sessionOverview({ api, selected, selectedSession, choose, closeD
       summary.className = 'terminal-summary';
       summary.textContent = r.summary;
     }
-    meta.textContent = [r.workspace, r.timeLabel, note].filter(Boolean).join(' · ');
+    const workspaceLabel = r.workspace ? String(r.workspace).replace(/\/+$/, '').split('/').pop() || r.workspace : '';
+    meta.textContent = [workspaceLabel, r.timeLabel, note].filter(Boolean).join(' · ');
+    if (r.workspace && workspaceLabel !== r.workspace) meta.title = r.workspace;
     const status = r.unshared ? 'Not shared' : place && phase === 'idle' ? '' : label;
     button.setAttribute('aria-label', [title.textContent, summary?.textContent, r.gateway && 'Hosts the Remote gateway', place && placeIcons[place][0], status, r.workspace, r.timeLabel].filter(Boolean).join(', '));
     button.append(heading, ...(summary ? [summary] : []), meta);
