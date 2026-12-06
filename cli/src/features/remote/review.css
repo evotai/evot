@@ -47,6 +47,7 @@ nav { display:flex; justify-content:space-between; align-items:center; min-heigh
 /* A compact terminal grid on phones. Keep pinch zoom and touch targets independent of type size. */
 @media (max-width:719px), (pointer:coarse) and (orientation:landscape) and (max-height:500px) {
   html { --head:calc(46px + env(safe-area-inset-top)); -webkit-text-size-adjust:100%; text-size-adjust:100% }
+  html[data-embedded="1"] { --head:46px }
   header h1 { font-size:13px } #folder { font-size:10.5px }
   main { padding:2px max(6px,env(safe-area-inset-right)) 20px max(6px,env(safe-area-inset-left)) }
   .picker,#layout button,#message,.note { font-size:11px }

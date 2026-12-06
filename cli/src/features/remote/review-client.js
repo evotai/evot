@@ -1,10 +1,22 @@
 // Standalone review document. Never poll: keep the reviewed snapshot until Refresh.
 const el = id => document.getElementById(id), params = new URLSearchParams(location.search);
-const terminal = params.get('terminal'), dark = params.get('theme') === 'dark';
+const terminal = params.get('terminal'), dark = params.get('theme') === 'dark', embedded = parent !== window;
 // A run's review (from its changes card) instead of the working tree; `file` picks a name to open first.
 const turn = params.get('turn'), focusFile = params.get('file');
-let focused = false;
+let focused = false, readySent = false;
 document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+if (embedded) {
+  document.documentElement.dataset.embedded = '1';
+  const back = el('back');
+  back.title = back.ariaLabel = 'Close changes';
+  const path = back.querySelector('path');
+  if (path) path.setAttribute('d', 'M6 6l12 12M18 6 6 18');
+}
+function notifyReady() {
+  if (!embedded || readySent) return;
+  readySent = true;
+  parent.postMessage('evot-review-ready', location.origin);
+}
 let split = matchMedia('(min-width: 850px)').matches, snapshot;
 // Import only passive diff layout nodes. Repository content cannot supply links,
 // attributes, scripts, interactive controls or external resources to this page.
@@ -106,7 +118,7 @@ async function refresh() {
     }
     snapshot = await r.json(); paint();
   } catch(e) { el('message').textContent=e.message || 'Could not refresh changes.'; }
-  finally { el('refresh').disabled=false; }
+  finally { el('refresh').disabled=false; notifyReady(); }
 }
 el('refresh').onclick=refresh;
 el('jump').onchange=e=>{if(e.target.value!==''){jumpTo(Number(e.target.value));e.target.value='';}};
