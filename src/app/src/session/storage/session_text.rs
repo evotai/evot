@@ -161,9 +161,11 @@ fn collect_search_text(session: &SessionMeta, entries: &[TranscriptEntry]) -> St
     if !conversation.is_empty() {
         parts.push(conversation);
     }
-    let tool_results = clip_representative(&tool_results.join(" "), remaining);
-    if !tool_results.is_empty() {
-        parts.push(tool_results);
+    if remaining > 0 && !tool_results.is_empty() {
+        let tool_results = clip_representative(&tool_results.join(" "), remaining);
+        if !tool_results.is_empty() {
+            parts.push(tool_results);
+        }
     }
     parts.join(" ")
 }

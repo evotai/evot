@@ -121,10 +121,10 @@ mod privacy_scope_test;
 mod privacy_test;
 #[path = "agent/process_registry_test.rs"]
 mod process_registry_test;
+#[path = "session/properties_test.rs"]
+mod properties_test;
 #[path = "session/resume_context_anchor_test.rs"]
 mod resume_context_anchor_test;
-#[path = "observability/retired_pruning_test.rs"]
-mod retired_pruning_test;
 #[path = "agent/run_ask_channel_test.rs"]
 mod run_ask_channel_test;
 #[path = "agent/run_manager_test.rs"]

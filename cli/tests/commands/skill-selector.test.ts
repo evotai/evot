@@ -77,11 +77,59 @@ describe('skill browser', () => {
     const dir = join(root, 'harden')
     mkdirSync(dir)
     writeFileSync(join(dir, 'SKILL.md'), '---\nname: harden\ndescription: Stress-test plans and changes\n---\n')
-    writeFileSync(join(dir, '.evot-source.json'), JSON.stringify({ version: 1, repo: 'evotai/evot-skills', path: 'skills/harden' }))
+    writeFileSync(join(dir, '.evot-source.json'), JSON.stringify({
+      version: 1,
+      repo: 'evotai/evot-skills',
+      path: 'skills/harden',
+      commit: '36f51aa',
+      installedAt: '2026-12-06T10:36:57.123Z',
+    }))
     const state = createSkillSelectorState([{ name: 'harden', dir }])
     expect(state.items.map(item => item.id)).toEqual(['harden'])
     expect(state.items[0]?.badge).toBe('official')
+    expect(state.items[0]?.detail).toBe('@36f51aa  2026-12-06')
     expect(selectorType(state, 'Stress-test').items.map(item => item.id)).toEqual(['harden'])
+    const rendered = render(state, 100, 32).join('\n')
+    expect(rendered).toContain('@36f51aa  2026-12-06')
+    expect(rendered).toContain('@36f51aa · 2026-12-06')
+  })
+
+  test('shows aligned commit version and updated date for managed and local skills', () => {
+    const root = mkdtempSync(join(tmpdir(), 'evot-skill-meta-'))
+    roots.push(root)
+    const entries = [
+      { name: 'harden', dir: join(root, 'harden') },
+      { name: 'geo-sleuth', dir: join(root, 'geo-sleuth') },
+      { name: 'local', dir: join(root, 'local') },
+    ]
+    for (const entry of entries) {
+      mkdirSync(entry.dir, { recursive: true })
+      writeFileSync(join(entry.dir, 'SKILL.md'), `---\nname: ${entry.name}\ndescription: Desc\n---\n`)
+    }
+    writeFileSync(join(root, 'harden', '.evot-source.json'), JSON.stringify({
+      version: 1, repo: 'evotai/evot-skills', ref: 'main', path: 'skills/harden',
+      commit: '36f51aa', installedAt: '2026-12-06T10:36:57.123Z',
+    }))
+    writeFileSync(join(root, 'geo-sleuth', '.evot-source.json'), JSON.stringify({
+      version: 1, repo: 'Oldcircle/geo-sleuth', ref: 'main', path: 'skills/geo-sleuth',
+      commit: 'ef9ba3a', installedAt: '2026-11-28T14:42:11.566Z',
+    }))
+    const state = createSkillSelectorState(entries)
+    const focused = selectorFocusOn(state, item => item.id === 'geo-sleuth')
+    const lines = render(focused, 100, 32)
+    const text = lines.join('\n')
+    expect(text).toContain('@36f51aa  2026-12-06')
+    expect(text).toContain('@ef9ba3a  2026-11-28')
+    // Right pane wraps long third-party repo + date instead of clipping the date.
+    const details = lines.map(row => row.split('│')[1]?.trim() ?? '').filter(Boolean).join(' ')
+    expect(details).toContain('Oldcircle/geo-sleuth@ef9ba3a')
+    expect(details).toContain('2026-11-28')
+    // Local skill aligns its date column under managed dates.
+    const hardenRow = lines.find(row => row.includes('harden'))!
+    const localRow = lines.find(row => row.includes('local'))!
+    const localDate = localRow.match(/\d{4}-\d{2}-\d{2}/)?.[0]
+    expect(localDate).toBeDefined()
+    expect(localRow.indexOf(localDate!)).toBe(hardenRow.indexOf('2026-12-06'))
   })
 
   test('uses official sidecar copy and searches descriptions and examples across groups', () => {

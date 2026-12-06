@@ -63,14 +63,35 @@ export function escapePipesInTableRow(line: string): string {
   return out
 }
 
-/** Full-document pass: table rows only. */
+/** Full-document pass: table rows only (skipping fenced code blocks). */
 export function escapePipesInTableInlineCode(text: string): string {
   if (!text.includes('|') || !text.includes('`')) return text
   const lines = text.split('\n')
   let changed = false
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
   for (let i = 0; i < lines.length; i++) {
-    const next = escapePipesInTableRow(lines[i]!)
-    if (next !== lines[i]) {
+    const line = lines[i]!
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fenceChar === null) {
+      if (fenceMatch) {
+        const run = fenceMatch[1]!
+        const info = fenceMatch[2]!
+        if (run[0] === '~' || !info.includes('`')) {
+          fenceChar = run[0] as '`' | '~'
+          fenceLen = run.length
+          continue
+        }
+      }
+    } else {
+      if (fenceMatch && fenceMatch[1]![0] === fenceChar && fenceMatch[1]!.length >= fenceLen && fenceMatch[2]!.trim() === '') {
+        fenceChar = null
+        fenceLen = 0
+      }
+      continue
+    }
+    const next = escapePipesInTableRow(line)
+    if (next !== line) {
       lines[i] = next
       changed = true
     }

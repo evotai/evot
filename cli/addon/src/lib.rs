@@ -46,7 +46,6 @@ pub use server::drain_server_background;
 pub use server::run_acp;
 pub use server::start_server;
 pub use server::start_server_background;
-pub use server::stop_server_background;
 pub use server::version;
 pub use suggestion::NapiSuggestion;
 pub use task::task_create;

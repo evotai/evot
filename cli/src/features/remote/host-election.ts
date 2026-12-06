@@ -25,6 +25,65 @@ const EMPTY: Ballot = { epoch: 0, target: null, previous: null, reserved: 0, por
 const BALLOT_FILE = /^ballot-(\d{1,15})\.json$/
 const KEEP_BALLOTS = 4
 const MAX_ATTEMPTS = 32
+const ELECTION_LOCK_STALE_MS = 10_000
+const ELECTION_LOCK_MAX_WAIT_MS = 5_000
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSync(ms: number) {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms)
+}
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/**
+ * Serialize ballot writers with a short-lived exclusive lock directory so
+ * `pruneBallots` can never delete a sequence number while a concurrent writer
+ * is still publishing it (preventing hard-link CAS ABA). Readers remain
+ * completely lock-free, and the directory is never a regular file.
+ */
+function withElectionLock<T>(dir: string, fn: () => T): T {
+  const lockDir = join(dir, '.election.lock')
+  const pidPath = join(lockDir, 'pid')
+  const deadline = Date.now() + ELECTION_LOCK_MAX_WAIT_MS
+  for (;;) {
+    try {
+      mkdirSync(lockDir, { mode: 0o700 })
+      try { writeFileSync(pidPath, `${process.pid}\n`, { mode: 0o600 }) } catch {}
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      try {
+        const stat = lstatSync(lockDir)
+        let stale = Date.now() - stat.mtimeMs > ELECTION_LOCK_STALE_MS
+        if (!stale) {
+          try {
+            const ownerPid = Number(readFileSync(pidPath, 'utf8').trim())
+            if (Number.isInteger(ownerPid) && ownerPid > 0 && !pidAlive(ownerPid)) stale = true
+          } catch { /* pid file may still be being written */ }
+        }
+        if (stale) {
+          rmSync(lockDir, { recursive: true, force: true })
+          continue
+        }
+      } catch { /* released concurrently; retry immediately */ }
+      if (Date.now() >= deadline) throw Error('Host election is busy. Retry.')
+      sleepSync(2)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true })
+  }
+}
 
 /**
  * Per-profile coordination built from two plain filesystem primitives.
@@ -111,16 +170,18 @@ export class HostElection {
   }
   /** Compare-and-publish: `change` returns null to leave the ballot as it is. */
   private update(change: (b: Ballot) => Ballot | null): Ballot {
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const { seq, ballot } = this.current()
-      const next = change({ ...ballot })
-      if (!next) return ballot
-      if (publishBallot(this.stateDir, seq + 1, next)) {
-        pruneBallots(this.stateDir, seq + 1)
-        return next
+    return withElectionLock(this.stateDir, () => {
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        const { seq, ballot } = this.current()
+        const next = change({ ...ballot })
+        if (!next) return ballot
+        if (publishBallot(this.stateDir, seq + 1, next)) {
+          pruneBallots(this.stateDir, seq + 1)
+          return next
+        }
       }
-    }
-    throw Error('Host election is busy. Retry.')
+      throw Error('Host election is busy. Retry.')
+    })
   }
 }
 

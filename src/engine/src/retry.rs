@@ -63,7 +63,8 @@ impl RetryPolicy {
     /// Calculate the delay for a given attempt (1-indexed).
     /// Uses exponential backoff with ±20 % jitter.
     pub fn delay_for_attempt(&self, attempt: usize) -> Duration {
-        let base_ms = INITIAL_DELAY_MS * BACKOFF_MULTIPLIER.powi((attempt - 1) as i32);
+        let exponent = attempt.saturating_sub(1).min(i32::MAX as usize) as i32;
+        let base_ms = INITIAL_DELAY_MS * BACKOFF_MULTIPLIER.powi(exponent);
         let capped_ms = base_ms.min(MAX_DELAY_MS);
 
         // Jitter: ±20 % (multiply by 0.8–1.2)

@@ -71,18 +71,27 @@ function matchInlineMath(source: string): DelimitedMatch | null {
 }
 
 function firstInlineMathStart(source: string): number | undefined {
-  for (let cursor = 0; cursor < source.length; cursor++) {
-    if (source[cursor] === '$' && !isEscaped(source, cursor)) {
-      const match = matchInlineMath(source.slice(cursor))
-      if (match) return cursor
+  let cursor = 0
+  while (cursor < source.length) {
+    const nextDollar = source.indexOf('$', cursor)
+    const nextParen = source.indexOf('\\(', cursor)
+    if (nextDollar === -1 && nextParen === -1) return undefined
+    const next = nextDollar === -1
+      ? nextParen
+      : nextParen === -1
+        ? nextDollar
+        : Math.min(nextDollar, nextParen)
+    if (!isEscaped(source, next)) {
+      const match = matchInlineMath(source.slice(next))
+      if (match) return next
     }
-    if (source[cursor] === '\\' && source[cursor + 1] === '(' && !isEscaped(source, cursor)) {
-      const match = matchInlineMath(source.slice(cursor))
-      if (match) return cursor
-    }
+    cursor = next + 1
   }
   return undefined
 }
+
+const BLOCK_MATH_CLOSE_DOLLAR_RE = /^ {0,3}\$\$[ \t]*$/
+const BLOCK_MATH_CLOSE_BRACKET_RE = /^ {0,3}\\\][ \t]*$/
 
 function lineEnd(source: string, from: number): number {
   const newline = source.indexOf('\n', from)
@@ -108,12 +117,12 @@ function matchBlockMath(source: string): DelimitedMatch | null {
     return { raw: source.slice(0, rawEnd), text }
   }
 
+  const closeRe = delimiter === '$$' ? BLOCK_MATH_CLOSE_DOLLAR_RE : BLOCK_MATH_CLOSE_BRACKET_RE
   let cursor = firstEnd < source.length ? firstEnd + 1 : firstEnd
   while (cursor < source.length) {
     const end = lineEnd(source, cursor)
     const line = source.slice(cursor, end)
-    const close = new RegExp(`^ {0,3}${closing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`)
-    if (close.test(line)) {
+    if (closeRe.test(line)) {
       const rawEnd = end < source.length ? end + 1 : end
       const bodyStart = firstEnd < source.length && source.slice(contentStart, firstEnd).trim() === ''
         ? firstEnd + 1
@@ -139,6 +148,10 @@ export function createMathMarkedExtension(): MarkedExtension {
       {
         name: 'math_block',
         level: 'block',
+        start(source): number | undefined {
+          const match = /^ {0,3}(?:\$\$|\\\[)/m.exec(source)
+          return match?.index
+        },
         tokenizer(source): MathToken | undefined {
           const match = matchBlockMath(source)
           if (!match) return undefined

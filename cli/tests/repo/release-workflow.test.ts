@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,8 +13,6 @@ const targets = [
   'aarch64-apple-darwin',
   'x86_64-apple-darwin',
 ]
-const directories: string[] = []
-afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 interface Step {
   name?: string
@@ -78,53 +76,67 @@ describe('release publication contract', () => {
   })
 })
 
-function verify(scenario: string, tag = 'v2026.11.9', downloadFails: boolean | 'once' = false) {
+async function verify(scenario: string, tag = 'v2026.11.9', downloadFails: boolean | 'once' = false) {
   const dir = mkdtempSync(join(tmpdir(), 'evot-release-test-'))
-  directories.push(dir)
-  const created = Bun.spawnSync(['python3', fixture, 'create', dir, tag, scenario])
-  expect(created.exitCode).toBe(0)
-  const bin = join(dir, 'bin')
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexec python3 "$EVOT_RELEASE_FIXTURE_SCRIPT" "$@"\n', { mode: 0o755 })
-  const result = Bun.spawnSync(['python3', verifier, tag, '--repo', 'evotai/evot'], {
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      EVOT_RELEASE_FIXTURE: dir,
-      EVOT_RELEASE_FIXTURE_SCRIPT: fixture,
-      EVOT_RELEASE_DOWNLOAD_FAIL: downloadFails === 'once' ? 'once' : downloadFails ? '1' : '0',
-    },
-  })
-  return { result, dir, stderr: result.stderr.toString(), stdout: result.stdout.toString() }
+  try {
+    const createProc = Bun.spawn(['python3', fixture, 'create', dir, tag, scenario], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(await createProc.exited).toBe(0)
+    const bin = join(dir, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexec python3 "$EVOT_RELEASE_FIXTURE_SCRIPT" "$@"\n', { mode: 0o755 })
+    const proc = Bun.spawn(['python3', verifier, tag, '--repo', 'evotai/evot'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        EVOT_RELEASE_FIXTURE: dir,
+        EVOT_RELEASE_FIXTURE_SCRIPT: fixture,
+        EVOT_RELEASE_DOWNLOAD_FAIL: downloadFails === 'once' ? 'once' : downloadFails ? '1' : '0',
+      },
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    const commands = readFileSync(join(dir, 'commands.jsonl'), 'utf8').trim().split('\n')
+    return { exitCode, stderr, stdout, commands }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 describe('remote release package verification', () => {
-  test.each(['v2026.11.9', 'v2026.11.9.2', 'v2026.11.9-beta.1'])('accepts complete, verified packages for %s', tag => {
-    const { result, stdout, dir } = verify('valid', tag)
-    expect(result.exitCode).toBe(0)
+  test.concurrent.each(['v2026.11.9', 'v2026.11.9.2', 'v2026.11.9-beta.1'])('accepts complete, verified packages for %s', async tag => {
+    const { exitCode, stdout, commands } = await verify('valid', tag)
+    expect(exitCode).toBe(0)
     expect(stdout).toContain('All 4 platform packages and checksums verified')
     for (const target of targets) expect(stdout).toContain(`evot-${tag}-${target}.tar.gz`)
-    const calls = readFileSync(join(dir, 'commands.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
+    const calls = commands.map(line => JSON.parse(line) as string[])
     expect(calls).toHaveLength(9)
     expect(calls.slice(1).every(args => args.includes('--clobber'))).toBe(true)
     const patterns = calls.slice(1).map(args => args[args.indexOf('--pattern') + 1])
     expect(new Set(patterns).size).toBe(8)
   })
 
-  test.each([
+  test.concurrent.each([
     ['missing-package', 'expected exactly one release asset'],
     ['missing-checksum', 'expected exactly one release asset'],
     ['duplicate', 'expected exactly one release asset'],
     ['empty-upload', 'empty or not uploaded'],
     ['incomplete-upload', 'empty or not uploaded'],
-  ])('rejects %s before downloading', (scenario, error) => {
-    const { result, stderr, dir } = verify(scenario)
-    expect(result.exitCode).not.toBe(0)
+  ])('rejects %s before downloading', async (scenario, error) => {
+    const { exitCode, stderr, commands } = await verify(scenario)
+    expect(exitCode).not.toBe(0)
     expect(stderr).toContain(error)
-    expect(readFileSync(join(dir, 'commands.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1)
+    expect(commands).toHaveLength(1)
   })
 
-  test.each([
+  test.concurrent.each([
     ['bad-checksum', 'SHA-256 mismatch'],
     ['invalid-checksum', 'invalid SHA-256 file'],
     ['corrupt-archive', 'Release verification failed'],
@@ -132,25 +144,25 @@ describe('remote release package verification', () => {
     ['not-executable', 'bin/evot is not executable'],
     ['wrong-binding', 'missing or invalid lib/evot-napi.linux-x64-gnu.node'],
     ['symlink', 'missing or invalid bin/evot'],
-  ])('rejects %s rather than treating an uploaded filename as sufficient', (scenario, error) => {
-    const { result, stderr } = verify(scenario)
-    expect(result.exitCode).not.toBe(0)
+  ])('rejects %s rather than treating an uploaded filename as sufficient', async (scenario, error) => {
+    const { exitCode, stderr } = await verify(scenario)
+    expect(exitCode).not.toBe(0)
     expect(stderr).toContain(error)
   })
 
-  test('transient CDN failure retries and overwrites a partial download', () => {
-    const { result, stdout, dir } = verify('valid', 'v2026.11.9', 'once')
-    expect(result.exitCode).toBe(0)
+  test.concurrent('transient CDN failure retries and overwrites a partial download', async () => {
+    const { exitCode, stdout, commands } = await verify('valid', 'v2026.11.9', 'once')
+    expect(exitCode).toBe(0)
     expect(stdout).toContain('All 4 platform packages and checksums verified')
-    const calls = readFileSync(join(dir, 'commands.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
+    const calls = commands.map(line => JSON.parse(line) as string[])
     expect(calls).toHaveLength(10)
     expect(calls[1]).toEqual(calls[2])
   })
 
-  test('persistent download errors fail closed after bounded retries', () => {
-    const { result, stderr, dir } = verify('valid', 'v2026.11.9', true)
-    expect(result.exitCode).not.toBe(0)
+  test.concurrent('persistent download errors fail closed after bounded retries', async () => {
+    const { exitCode, stderr, commands } = await verify('valid', 'v2026.11.9', true)
+    expect(exitCode).not.toBe(0)
     expect(stderr).toContain('Release verification failed')
-    expect(readFileSync(join(dir, 'commands.jsonl'), 'utf8').trim().split('\n')).toHaveLength(4)
+    expect(commands).toHaveLength(4)
   })
 })

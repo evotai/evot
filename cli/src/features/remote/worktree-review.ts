@@ -2,7 +2,13 @@ import { emptyTree, reviewGit } from './worktree-status.js'
 import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { basename, resolve, sep } from 'node:path'
-import { html, parse } from 'diff2html'
+import type * as Diff2Html from 'diff2html'
+
+let cachedDiff2Html: typeof Diff2Html | null = null
+function getDiff2Html(): typeof Diff2Html {
+  if (!cachedDiff2Html) cachedDiff2Html = require('diff2html') as typeof Diff2Html
+  return cachedDiff2Html
+}
 
 const fileLimit = 96, patchLimit = 128 * 1024, lineLimit = 2000
 export interface ReviewFile { name: string; status: string; lines?: { added:number; deleted:number }; note?: string; unified?: string; split?: string }
@@ -17,6 +23,7 @@ function renderPatch(file: ReviewFile, patch: string, budget: {bytes: number; li
   const lines = patch.split('\n').length
   if (patch.length > budget.bytes || lines > Math.min(700,budget.lines) || patch.split('\n').some(s=>s.length>8000)) { file.note = 'Too large to preview.'; return }
   budget.bytes -= patch.length; budget.lines -= lines
+  const { parse, html } = getDiff2Html()
   const parsed = parse(patch)
   file.lines = parsed.reduce((sum,f) => ({added:sum.added+f.addedLines,deleted:sum.deleted+f.deletedLines}), {added:0,deleted:0})
   if (!parsed.some(f=>f.blocks.length)) { file.note = 'No text changes.'; return }

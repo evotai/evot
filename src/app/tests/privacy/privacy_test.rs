@@ -879,14 +879,13 @@ fn privacy_settings_rust_and_ts_contracts_match() -> TestResult {
         Ok(keys)
     };
 
-    let ts_interface_fields = extract_ts_keys("export interface PrivacySettings")?;
-    let ts_schema_fields =
-        extract_ts_keys("export const privacySettings: Schema<PrivacySettings> = object(")?;
-
-    assert_eq!(
-        rust_fields, ts_interface_fields,
-        "Rust PrivacySettings fields drifted from TypeScript interface in cli/src/native/contracts/privacy.ts (update both and cli/tests/commands/privacy-command.test.ts)"
+    assert!(
+        ts_src.contains("export type PrivacySettings = Infer<typeof privacySettings>"),
+        "expected PrivacySettings type to be inferred from privacySettings schema in {}",
+        ts_path.display()
     );
+    let ts_schema_fields = extract_ts_keys("export const privacySettings = object(")?;
+
     assert_eq!(
         rust_fields, ts_schema_fields,
         "Rust PrivacySettings fields drifted from TypeScript schema in cli/src/native/contracts/privacy.ts (update both and cli/tests/commands/privacy-command.test.ts)"

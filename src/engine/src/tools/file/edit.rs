@@ -203,10 +203,10 @@ impl AgentTool for EditFileTool {
             });
         }
 
-        // Check for overlaps
-        resolved.sort_by_key(|r| r.start);
+        // Check for overlaps (including two zero-length edits at the same point).
+        resolved.sort_by_key(|r| (r.start, r.end));
         for w in resolved.windows(2) {
-            if w[0].end > w[1].start {
+            if w[0].end > w[1].start || (w[0].start == w[1].start && w[0].end == w[1].end) {
                 return Err(ToolError::Failed(format!(
                     "edits[{}] and edits[{}] overlap in {path_str}. Merge them into one edit.",
                     w[0].edit_index, w[1].edit_index
@@ -458,27 +458,30 @@ pub fn resolve_unique_match(
         return Err(MatchError::EmptyOldText);
     }
 
-    // Level 1: Exact match
-    let count = content_lf.matches(old_text_lf).count();
-    if count == 1 {
-        // Safe: count == 1 guarantees find() returns the unique position
-        let byte_offset = content_lf.find(old_text_lf).unwrap_or(0);
+    // Level 1: Exact match (including overlapping occurrences so e.g. "}\n}"
+    // against "}\n}\n}" is reported as ambiguous rather than silently editing).
+    if let Some(first_offset) = content_lf.find(old_text_lf) {
+        let step = content_lf[first_offset..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        let second_start = first_offset + step;
+        if second_start <= content_lf.len() && content_lf[second_start..].contains(old_text_lf) {
+            let mut lines = vec![byte_offset_to_line(content_lf, first_offset)];
+            let mut search_from = second_start;
+            while let Some(rel) = content_lf[search_from..].find(old_text_lf) {
+                let abs = search_from + rel;
+                lines.push(byte_offset_to_line(content_lf, abs));
+                let adv = content_lf[abs..].chars().next().map_or(1, char::len_utf8);
+                search_from = abs + adv;
+            }
+            return Err(MatchError::NotUnique { lines });
+        }
         return Ok(ResolvedMatch {
             actual_old_text: old_text_lf.to_string(),
-            byte_offset,
+            byte_offset: first_offset,
             kind: MatchKind::Exact,
         });
-    }
-    if count > 1 {
-        // Collect the 1-based line number of each match start.
-        let mut lines = Vec::with_capacity(count);
-        let mut search_from = 0;
-        while let Some(rel) = content_lf[search_from..].find(old_text_lf) {
-            let abs = search_from + rel;
-            lines.push(byte_offset_to_line(content_lf, abs));
-            search_from = abs + old_text_lf.len();
-        }
-        return Err(MatchError::NotUnique { lines });
     }
 
     // Level 2: Unicode-normalized match (1:1 char mapping)
@@ -677,21 +680,23 @@ fn try_full_normalized(
         return None;
     }
 
-    // Pre-normalize old_text lines: unicode + trim trailing ws
+    // Pre-normalize both old_text and content lines once (O(N + M) instead of O(N * M)).
     let norm_old_lines: Vec<String> = old_lines
         .iter()
         .map(|l| normalize_unicode(l).trim_end().to_string())
         .collect();
+    let norm_content_lines: Vec<String> = content_spans
+        .iter()
+        .map(|span| {
+            normalize_unicode(&content_lf[span.start..span.content_end])
+                .trim_end()
+                .to_string()
+        })
+        .collect();
 
     let mut matches: Vec<usize> = Vec::new();
-    for i in 0..=content_spans.len() - norm_old_lines.len() {
-        let all_match = norm_old_lines.iter().enumerate().all(|(j, norm_old_line)| {
-            let span = &content_spans[i + j];
-            let content_line = &content_lf[span.start..span.content_end];
-            let norm_content_line = normalize_unicode(content_line);
-            norm_content_line.trim_end() == norm_old_line.as_str()
-        });
-        if all_match {
+    for i in 0..=norm_content_lines.len() - norm_old_lines.len() {
+        if norm_content_lines[i..i + norm_old_lines.len()] == norm_old_lines[..] {
             matches.push(i);
         }
     }
@@ -732,17 +737,16 @@ fn try_nfkc_normalized(
         return None;
     }
 
-    // Pre-normalize old_text lines: NFKC + unicode + trim trailing ws.
+    // Pre-normalize both old_text and content lines once (O(N + M) instead of O(N * M)).
     let norm_old_lines: Vec<String> = old_lines.iter().map(|l| normalize_nfkc_line(l)).collect();
+    let norm_content_lines: Vec<String> = content_spans
+        .iter()
+        .map(|span| normalize_nfkc_line(&content_lf[span.start..span.content_end]))
+        .collect();
 
     let mut matches: Vec<usize> = Vec::new();
-    for i in 0..=content_spans.len() - norm_old_lines.len() {
-        let all_match = norm_old_lines.iter().enumerate().all(|(j, norm_old_line)| {
-            let span = &content_spans[i + j];
-            let content_line = &content_lf[span.start..span.content_end];
-            normalize_nfkc_line(content_line) == *norm_old_line
-        });
-        if all_match {
+    for i in 0..=norm_content_lines.len() - norm_old_lines.len() {
+        if norm_content_lines[i..i + norm_old_lines.len()] == norm_old_lines[..] {
             matches.push(i);
         }
     }

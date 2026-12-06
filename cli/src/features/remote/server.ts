@@ -298,4 +298,3 @@ export function listenRemote(
     },
   }
 }
-export type RemoteListener = ReturnType<typeof listenRemote>

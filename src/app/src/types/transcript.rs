@@ -167,6 +167,8 @@ pub enum TranscriptItem {
         messages_before: usize,
         messages_after: usize,
         /// App-layer replacement context used by transcript views.
+        /// Omitted on disk when reconstructible from `engine_messages`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         messages: Vec<TranscriptItem>,
         /// Exact Engine replacement context. This preserves retention,
         /// timestamps, and sanitized tool-pair boundaries across resume.

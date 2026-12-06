@@ -233,7 +233,7 @@ async fn unsupported_transcript_format_returns_clear_error() -> TestResult {
 }
 
 #[tokio::test]
-async fn legacy_object_lines_are_migrated_before_append() -> TestResult {
+async fn legacy_object_lines_are_rejected_as_unsupported() -> TestResult {
     let root = TempDir::new()?;
     let session_id = "sess-legacy-append";
     let session_dir = root.path().join("sessions").join(session_id);
@@ -251,43 +251,17 @@ async fn legacy_object_lines_are_migrated_before_append() -> TestResult {
     std::fs::write(&transcript_path, legacy)?;
 
     let storage = open_storage(&StorageConfig::fs(root.path().to_path_buf()))?;
-    let loaded = storage
+    let error = storage
         .list_entries(ListTranscriptEntries {
             session_id: session_id.into(),
             run_id: None,
             after_seq: None,
             limit: None,
         })
-        .await?;
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].seq, 1);
-    assert!(session_dir.join("transcript.jsonl.v1.bak").exists());
-
-    storage
-        .append_entry(TranscriptEntry::new(
-            session_id.into(),
-            None,
-            2,
-            0,
-            TranscriptItem::User {
-                provenance: None,
-                text: "new".into(),
-                content: vec![],
-            },
-        ))
-        .await?;
-    let loaded = storage
-        .list_entries(ListTranscriptEntries {
-            session_id: session_id.into(),
-            run_id: None,
-            after_seq: None,
-            limit: None,
-        })
-        .await?;
-    assert_eq!(
-        loaded.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
-        vec![1, 2]
-    );
+        .await
+        .err()
+        .ok_or("expected unsupported transcript error")?;
+    assert!(error.to_string().contains("unsupported transcript"));
     Ok(())
 }
 

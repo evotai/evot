@@ -115,6 +115,23 @@ describe('renderSkillList', () => {
     expect(out).not.toContain('    No manual action needed.')
   })
 
+  test('renders aligned updated dates per section without pushing official columns by custom paths', () => {
+    const dated = view({
+      total: 4,
+      units: [
+        { name: 'harden', label: 'harden', origin: '@36f51aa', updatedAt: '2026-12-06', official: true, members: [] },
+        { name: 'lark', label: 'lark/', origin: '@519e4e6', updatedAt: '2026-11-28', official: true, members: ['lark-im'] },
+        { name: 'geo-sleuth', label: 'geo-sleuth', origin: 'Oldcircle/geo-sleuth@ef9ba3a', updatedAt: '2026-11-28', members: [] },
+        { name: 'local', label: 'local', origin: '~/.evotai/skills', updatedAt: '2026-09-07', members: [] },
+      ],
+    })
+    const out = lines(renderSkillList(dated, 120))
+    expect(out).toContain('  ○ harden      @36f51aa  2026-12-06')
+    expect(out).toContain('  ● lark/       @519e4e6  2026-11-28  1')
+    expect(out).toContain('  ○ geo-sleuth  Oldcircle/geo-sleuth@ef9ba3a  2026-11-28')
+    expect(out).toContain('  ○ local       ~/.evotai/skills              2026-09-07')
+  })
+
   test('the shared inventory omits only the list management hint', () => {
     const inventory = renderSkillInventoryLines(view(), 80).map(stripAnsi)
     const listed = lines(renderSkillList(view(), 80))

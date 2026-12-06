@@ -10,6 +10,18 @@ import { FENCE_OPEN_GLUED_RE } from './signals.js'
 import { matchFenceCase } from './cases.js'
 import type { FenceCtx, FenceOpenState } from './types.js'
 
+const closeGluedRegexCache = new Map<string, RegExp>()
+
+function getCloseGluedRegex(fenceMarker: string): RegExp {
+  let re = closeGluedRegexCache.get(fenceMarker)
+  if (!re) {
+    const escChar = fenceMarker[0]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    re = new RegExp(`^(.+[^\\s${escChar}])(${escChar}{${fenceMarker.length},})[ \\t]*$`)
+    closeGluedRegexCache.set(fenceMarker, re)
+  }
+  return re
+}
+
 function splitSingleLineFence(line: string): string[] | null {
   const match = /^( {0,3})(`{3,}|~{3,})([^`~\n]*?)(`{3,}|~{3,})[ \t]*$/.exec(line)
   if (!match) return null
@@ -62,11 +74,7 @@ export function splitGluedFenceOpens(text: string): string {
 
     if (inFence) {
       // Closing fence glued to end of a content line.
-      const escChar = fenceMarker[0]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const closeGlued = new RegExp(
-        `^(.+[^\\s${escChar}])(${escChar}{${fenceMarker.length},})[ \\t]*$`,
-      )
-      const cm = closeGlued.exec(line)
+      const cm = getCloseGluedRegex(fenceMarker).exec(line)
       if (cm) {
         out.push(cm[1]!)
         out.push(cm[2]!)

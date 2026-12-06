@@ -236,6 +236,11 @@ pub trait AgentTool: Send + Sync {
             .any(|(_, alias)| alias.to_lowercase() == called_lower)
     }
 
+    /// Called when context compaction evicts earlier conversation history,
+    /// allowing stateful tools (e.g. read deduplication caches) to drop
+    /// references to results that are no longer in the model's context.
+    fn on_context_compacted(&self) {}
+
     /// Execute the tool.
     ///
     /// The `ctx` parameter provides per-invocation context:

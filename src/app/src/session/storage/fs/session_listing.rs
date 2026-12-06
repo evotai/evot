@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
 
@@ -6,6 +7,9 @@ use crate::base::error::EvotError;
 use crate::base::error::Result;
 use crate::types::ListSessions;
 use crate::types::SessionMeta;
+
+const PARALLEL_SCAN_THRESHOLD: usize = 32;
+const MAX_SCAN_THREADS: usize = 8;
 
 /// Keep one scan on a blocking worker instead of dispatching every small read
 /// and metadata lookup separately. Entered through `crate::base::blocking::blocking_io`,
@@ -22,25 +26,71 @@ pub(super) fn scan(
         Err(error) => return Err(EvotError::Io(error)),
     };
 
-    let mut sessions = Vec::new();
-    let mut entries = entries;
-    loop {
+    let mut dirs = Vec::new();
+    for entry in entries {
         check_cancelled(cancel)?;
-        let Some(entry) = entries.next() else {
-            break;
-        };
         let entry = entry?;
         // Skip non-directory entries (e.g. .DS_Store), including symlinks.
         match entry.file_type() {
-            Ok(file_type) if file_type.is_dir() => {}
+            Ok(file_type) if file_type.is_dir() => dirs.push(entry.path()),
             Ok(_) => continue,
             Err(error) => {
                 tracing::warn!(path = ?entry.path(), "skipping session entry: {error}");
                 continue;
             }
         }
+    }
+
+    let mut sessions = if dirs.len() >= PARALLEL_SCAN_THRESHOLD {
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(4)
+            .clamp(2, MAX_SCAN_THREADS)
+            .min(dirs.len());
+        let chunk_size = dirs.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = dirs
+                .chunks(chunk_size)
+                .map(|chunk| scope.spawn(move || scan_chunk(chunk, cancel)))
+                .collect();
+            let mut merged = Vec::with_capacity(dirs.len());
+            for handle in handles {
+                let part = handle.join().unwrap_or_else(|_| {
+                    Err(EvotError::Store("session listing worker panicked".into()))
+                })?;
+                merged.extend(part);
+            }
+            Ok::<_, EvotError>(merged)
+        })?
+    } else {
+        scan_chunk(&dirs, cancel)?
+    };
+
+    check_cancelled(cancel)?;
+    if params.limit > 0 {
+        let needed = params.offset.saturating_add(params.limit);
+        if needed < sessions.len() {
+            sessions.select_nth_unstable_by(needed, |a, b| b.updated_at.cmp(&a.updated_at));
+            sessions.truncate(needed);
+        }
+    }
+    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    check_cancelled(cancel)?;
+    Ok(sessions
+        .into_iter()
+        .skip(params.offset)
+        .take(if params.limit == 0 {
+            usize::MAX
+        } else {
+            params.limit
+        })
+        .collect())
+}
+
+fn scan_chunk(dirs: &[PathBuf], cancel: &CancellationToken) -> Result<Vec<SessionMeta>> {
+    let mut sessions = Vec::with_capacity(dirs.len());
+    for session_dir in dirs {
         check_cancelled(cancel)?;
-        let session_dir = entry.path();
         let path = session_dir.join("session.json");
         let content = match std::fs::read_to_string(&path) {
             Ok(content) => content,
@@ -74,19 +124,7 @@ pub(super) fn scan(
         }
         sessions.push(session);
     }
-
-    check_cancelled(cancel)?;
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    check_cancelled(cancel)?;
-    Ok(sessions
-        .into_iter()
-        .skip(params.offset)
-        .take(if params.limit == 0 {
-            usize::MAX
-        } else {
-            params.limit
-        })
-        .collect())
+    Ok(sessions)
 }
 
 fn check_cancelled(cancel: &CancellationToken) -> Result<()> {

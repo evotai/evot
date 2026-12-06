@@ -96,14 +96,6 @@ export async function drainOwnedServer(): Promise<void> {
   activePort = ownedSince = null
 }
 
-export async function stopOwnedServer(): Promise<void> {
-  activePort = null
-  ownedSince = null
-  // @ts-ignore — generated native bindings
-  const { stopServerBackground } = await import('../../native/binding.js')
-  await stopServerBackground()
-}
-
 export function ownedDashboardPort(state: ServerState | null): number | null {
   return state?.owned ? state.port : null
 }

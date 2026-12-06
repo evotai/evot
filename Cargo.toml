@@ -12,14 +12,12 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros", "ws"] }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 indexmap = { version = "2", features = ["serde"] }
 parking_lot = "0.12"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 similar = "2.4"
 serde = { version = "1", features = ["derive"] }
-serde_ignored = "0.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "=0.9.34"
 thiserror = "2"
@@ -29,8 +27,6 @@ toml = "0.8"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-ulid = "1"
 uuid = { version = "1", features = ["v4", "v7"] }
-htmd = "0.5"
 headless_chrome = "1.0"
 html2text = "0.13"

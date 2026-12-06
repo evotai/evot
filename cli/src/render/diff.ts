@@ -156,10 +156,13 @@ export function colorizeUnifiedDiffRows(diff: string, showSigns = true, minGutte
     if (hi > 0 && !hunk.section) output.push({ text: style.ellipsis('  …'), kind: 'ellipsis' })
     if (hunk.section) output.push({ text: style.header(formatDiffHunkHeader(hunk)), kind: 'header' })
     for (const line of perHunk[hi]!) {
+      const gutter = style.gutter(`${String(line.lineNum).padStart(numW)} `)
+      const code = renderLine(line, numW, showSigns, false)
       output.push({
-        text: renderLine(line, numW, showSigns), kind: line.type,
-        gutter: style.gutter(`${String(line.lineNum).padStart(numW)} `),
-        code: renderLine(line, numW, showSigns, false),
+        text: gutter + code,
+        kind: line.type,
+        gutter,
+        code,
       })
     }
   }

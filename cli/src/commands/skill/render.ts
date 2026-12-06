@@ -48,6 +48,8 @@ export interface SkillUnitView extends SkillDisplayResult {
   label: string
   /** Short source label: `@40b5130`, `acme/pack@1a2b3c4`, or `~/.evotai/skills`. */
   origin: string
+  /** Last installed/updated date (`YYYY-MM-DD`), when known. */
+  updatedAt?: string
   /** Whether this unit belongs to the auto-managed official catalog. */
   official?: boolean
   /** Skills inside a group, with the group's own name prefix stripped. Empty for a lone skill. */
@@ -70,6 +72,7 @@ interface Row {
   marker: string
   label: string
   origin: string
+  updatedAt: string
   official: boolean
   count: string
 }
@@ -80,6 +83,7 @@ function toRow(unit: SkillUnitView): Row {
     marker: grouped ? '●' : '○',
     label: unit.label,
     origin: unit.origin,
+    updatedAt: unit.updatedAt ?? '',
     official: unit.official === true,
     count: grouped ? String(unit.members.length) : '',
   }
@@ -89,15 +93,39 @@ function rowLabelWidth(row: Row): number {
   return stringWidth(row.label)
 }
 
-function renderRow(row: Row, labelWidth: number, originWidth: number, showMarker = true): string {
+function sectionTrailingWidths(section: Row[]): { originWidth: number; updatedWidth: number } {
+  // Only rows carrying a trailing column (updated date or group count) size the
+  // origin column, so a long local path on an undated row cannot push counts right.
+  const trailing = section.filter((row) => row.updatedAt !== '' || row.count !== '')
+  const originWidth = trailing.length ? Math.max(...trailing.map((row) => stringWidth(row.origin))) : 0
+  const dated = section.filter((row) => row.updatedAt !== '')
+  const updatedWidth = dated.length ? Math.max(...dated.map((row) => stringWidth(row.updatedAt))) : 0
+  return { originWidth, updatedWidth }
+}
+
+function renderRow(
+  row: Row,
+  labelWidth: number,
+  originWidth: number,
+  updatedWidth = 0,
+  showMarker = true,
+): string {
   const theme = getTheme()
   const prefix = showMarker ? `${theme.accent.paint(row.marker)} ` : '  '
   const head = `${' '.repeat(INDENT)}${prefix}${theme.brandBold.paint(row.label)}`
-  if (!row.origin && !row.count) return head
+  if (!row.origin && !row.updatedAt && !row.count) return head
   const labelPad = ' '.repeat(labelWidth - rowLabelWidth(row) + COLUMN_GAP)
-  if (!row.count) return `${head}${labelPad}${muted(row.origin)}`
-  const originPad = ' '.repeat(originWidth - stringWidth(row.origin) + COLUMN_GAP)
-  return `${head}${labelPad}${muted(row.origin)}${originPad}${muted(row.count)}`
+  let out = `${head}${labelPad}${muted(row.origin)}`
+  if (!row.updatedAt && !row.count) return out
+  const originPad = ' '.repeat(Math.max(0, originWidth - stringWidth(row.origin)) + COLUMN_GAP)
+  if (row.updatedAt) {
+    out += `${originPad}${muted(row.updatedAt)}`
+    if (!row.count) return out
+    const updatedPad = ' '.repeat(Math.max(0, updatedWidth - stringWidth(row.updatedAt)) + COLUMN_GAP)
+    return `${out}${updatedPad}${muted(row.count)}`
+  }
+  const dateSkip = updatedWidth > 0 ? updatedWidth + COLUMN_GAP : 0
+  return `${out}${originPad}${' '.repeat(dateSkip)}${muted(row.count)}`
 }
 
 /** Detailed categorized inventory for `/skill list`. */
@@ -108,20 +136,14 @@ export function renderSkillInventoryLines(view: SkillListView, width: number): s
   const official = rows.filter((row) => row.official)
   const custom = rows.filter((row) => !row.official)
   const labelWidth = Math.max(...rows.map(rowLabelWidth))
-  const groupedRows = rows.filter((row) => row.count !== '')
-  // Only group rows carry a count, so only they need the origin column padded.
-  // Sizing it across every row let one long directory path push the counts far
-  // to the right of the origins they follow.
-  const originWidth = groupedRows.length
-    ? Math.max(...groupedRows.map((row) => stringWidth(row.origin)))
-    : 0
 
   const unitWord = view.units.length === 1 ? 'unit' : 'units'
   const lines = sectionHeaderLines('Skills', width, `${view.total} · ${view.units.length} ${unitWord}`)
   lines.push('')
 
   const appendRows = (section: Row[]): void => {
-    for (const row of section) lines.push(renderRow(row, labelWidth, originWidth))
+    const { originWidth, updatedWidth } = sectionTrailingWidths(section)
+    for (const row of section) lines.push(renderRow(row, labelWidth, originWidth, updatedWidth))
   }
 
   if (official.length > 0) {
@@ -183,12 +205,13 @@ export function renderSkillStartupLines(view: SkillListView, width: number): str
   }
 
   if (custom.length) {
-    // Startup rows omit markers, retaining alignment, origin and group count.
+    // Startup rows omit markers, retaining alignment, origin, date, and group count.
     const rows = view.units.map(toRow)
+    const customRows = custom.map(toRow)
     const customLabelWidth = Math.max(...rows.map(rowLabelWidth))
-    const originWidth = Math.max(0, ...rows.filter(row => row.count).map(row => stringWidth(row.origin)))
+    const { originWidth, updatedWidth } = sectionTrailingWidths(customRows)
     lines.push(...sectionHeaderLines('Custom', columns))
-    for (const unit of custom) lines.push(renderRow(toRow(unit), customLabelWidth, originWidth, false))
+    for (const row of customRows) lines.push(renderRow(row, customLabelWidth, originWidth, updatedWidth, false))
   }
   return lines.flatMap(line => wrapTextWithAnsi(line, columns))
 }

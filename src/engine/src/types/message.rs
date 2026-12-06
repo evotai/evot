@@ -158,32 +158,109 @@ impl Content {
     /// with the data. This is the one place every image passes through on
     /// its way to a provider, so it is where the declaration is settled.
     pub fn resolve_image_data(&self) -> Option<(String, String)> {
+        use std::collections::HashMap;
+        use std::hash::Hash;
+        use std::hash::Hasher;
+        use std::sync::LazyLock;
+
         use base64::Engine;
-        let raw = match self {
-            Content::Image { mime_type, source } => match source {
-                ImageSource::Base64 { data } if !data.is_empty() => {
-                    let mime = sniffed_mime_type_from_base64(data).unwrap_or(mime_type.as_str());
-                    Some((data.clone(), mime.to_string()))
-                }
-                ImageSource::Path { path } => match std::fs::read(path) {
-                    Ok(bytes) => {
-                        let mime = crate::media::detect_image_mime_type(&bytes)
-                            .unwrap_or(mime_type.as_str());
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        Some((b64, mime.to_string()))
-                    }
-                    Err(_) => None,
-                },
-                ImageSource::Base64 { .. } => None,
+
+        #[derive(Hash, PartialEq, Eq)]
+        enum ImageCacheKey {
+            Path {
+                path: String,
+                len: u64,
+                modified_ns: u128,
+                mime_type: String,
             },
-            _ => None,
+            Base64 {
+                len: usize,
+                hash: u64,
+                head: [u8; 16],
+                tail: [u8; 16],
+                mime_type: String,
+            },
+        }
+
+        const IMAGE_CACHE_MAX: usize = 32;
+        static IMAGE_CACHE: LazyLock<parking_lot::Mutex<HashMap<ImageCacheKey, (String, String)>>> =
+            LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+        let Content::Image { mime_type, source } = self else {
+            return None;
+        };
+
+        let cache_key = match source {
+            ImageSource::Base64 { data } if !data.is_empty() => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                data.hash(&mut hasher);
+                let bytes = data.as_bytes();
+                let mut head = [0u8; 16];
+                let mut tail = [0u8; 16];
+                let head_n = bytes.len().min(16);
+                head[..head_n].copy_from_slice(&bytes[..head_n]);
+                tail[..head_n].copy_from_slice(&bytes[bytes.len() - head_n..]);
+                Some(ImageCacheKey::Base64 {
+                    len: bytes.len(),
+                    hash: hasher.finish(),
+                    head,
+                    tail,
+                    mime_type: mime_type.clone(),
+                })
+            }
+            ImageSource::Path { path } => std::fs::metadata(path).ok().map(|meta| {
+                let modified_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                ImageCacheKey::Path {
+                    path: path.clone(),
+                    len: meta.len(),
+                    modified_ns,
+                    mime_type: mime_type.clone(),
+                }
+            }),
+            ImageSource::Base64 { .. } => return None,
+        };
+
+        if let Some(key) = cache_key.as_ref() {
+            if let Some(cached) = IMAGE_CACHE.lock().get(key) {
+                return Some(cached.clone());
+            }
+        }
+
+        let raw = match source {
+            ImageSource::Base64 { data } if !data.is_empty() => {
+                let mime = sniffed_mime_type_from_base64(data).unwrap_or(mime_type.as_str());
+                Some((data.clone(), mime.to_string()))
+            }
+            ImageSource::Path { path } => match std::fs::read(path) {
+                Ok(bytes) => {
+                    let mime =
+                        crate::media::detect_image_mime_type(&bytes).unwrap_or(mime_type.as_str());
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    Some((b64, mime.to_string()))
+                }
+                Err(_) => None,
+            },
+            ImageSource::Base64 { .. } => None,
         };
 
         // Apply resize to cap dimensions at 2000×2000 and size at 5MB.
         // Token budgeting uses pi's fixed 4,800-character image heuristic;
         // resizing still bounds the actual provider payload and cost.
         // If resize fails (e.g., unrecognized format), fall back to original data.
-        raw.map(|(data, mime)| crate::media::resize_image(&data, &mime).unwrap_or((data, mime)))
+        let resolved = raw
+            .map(|(data, mime)| crate::media::resize_image(&data, &mime).unwrap_or((data, mime)));
+        if let (Some(key), Some(val)) = (cache_key, resolved.as_ref()) {
+            let mut cache = IMAGE_CACHE.lock();
+            if cache.len() >= IMAGE_CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(key, val.clone());
+        }
+        resolved
     }
 }
 
@@ -192,7 +269,11 @@ fn sniffed_mime_type_from_base64(data: &str) -> Option<&'static str> {
     use base64::Engine;
     // 4 base64 chars per 3 bytes; take whole quads so the prefix decodes.
     let prefix_len = (crate::media::IMAGE_SNIFF_BYTES / 3 + 1) * 4;
-    let prefix = &data[..data.len().min(prefix_len)];
+    let mut end = data.len().min(prefix_len);
+    while end > 0 && !data.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &data[..end];
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(prefix)
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(prefix))

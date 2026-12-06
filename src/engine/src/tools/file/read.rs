@@ -288,7 +288,7 @@ impl AgentTool for ReadFileTool {
         let offset = optional_positive_usize(&params, "offset")?;
         let limit = optional_positive_usize(&params, "limit")?;
 
-        if metadata.len() as usize > self.max_bytes {
+        if metadata.len() > self.max_bytes as u64 {
             let Some(lim) = limit else {
                 return Err(ToolError::Failed(format!(
                     "File too large ({} bytes, max {}). Use offset and limit for partial reads.",
@@ -341,7 +341,7 @@ impl AgentTool for ReadFileTool {
         let (start, end) = match (offset, limit) {
             (Some(off), Some(lim)) => {
                 let s = (off - 1).min(total);
-                (s, (s + lim).min(total))
+                (s, s.saturating_add(lim).min(total))
             }
             (Some(off), None) => {
                 let s = (off - 1).min(total);
@@ -404,6 +404,12 @@ impl AgentTool for ReadFileTool {
             retention: Retention::Normal,
         })
     }
+
+    fn on_context_compacted(&self) {
+        if let Ok(mut last_reads) = self.last_reads.lock() {
+            last_reads.clear();
+        }
+    }
 }
 
 impl ReadFileTool {
@@ -422,26 +428,68 @@ impl ReadFileTool {
         let mut lines = reader.lines();
 
         let start = offset.saturating_sub(1);
-        let end = start + limit;
-        let mut collected: Vec<String> = Vec::with_capacity(limit);
+        let requested_end = start.saturating_add(limit);
+        let effective_limit = limit.min(MAX_READ_LINES);
+        let mut collected: Vec<String> = Vec::with_capacity(effective_limit.min(256));
         let mut line_num: usize = 0;
+        let mut byte_count: usize = 0;
+        let mut truncated_by: Option<&'static str> = None;
+        let mut has_more = false;
 
         while let Some(line) = lines
             .next_line()
             .await
             .map_err(|e| ToolError::Failed(format!("Read error: {e}")))?
         {
-            if line_num >= end {
+            if line_num >= requested_end {
+                has_more = true;
                 break;
             }
             if line_num >= start {
+                if collected.len() >= MAX_READ_LINES {
+                    truncated_by = Some("2000 line");
+                    has_more = true;
+                    break;
+                }
+                let next_bytes = byte_count.saturating_add(line.len().saturating_add(1));
+                if next_bytes > MAX_READ_BYTES {
+                    if !collected.is_empty() {
+                        truncated_by = Some(MAX_READ_BYTES_LABEL);
+                        has_more = true;
+                        break;
+                    }
+                    collected.push(line);
+                    // Single line already exceeds MAX_READ_BYTES; check if more follow.
+                    if lines
+                        .next_line()
+                        .await
+                        .map_err(|e| ToolError::Failed(format!("Read error: {e}")))?
+                        .is_some()
+                    {
+                        truncated_by = Some(MAX_READ_BYTES_LABEL);
+                        has_more = true;
+                    }
+                    break;
+                }
+                byte_count = next_bytes;
                 collected.push(line);
             }
             line_num += 1;
         }
 
-        let mut remaining = 0usize;
-        if line_num >= end {
+        let mut output = collected.join("\n");
+        let next_offset = start.saturating_add(collected.len()).saturating_add(1);
+        if let Some(reason_str) = truncated_by {
+            output.push_str(&format!(
+                "\n\n[Showing lines {}-{} ({} limit). Use offset={} to continue.]",
+                start.saturating_add(1),
+                start.saturating_add(collected.len()),
+                reason_str,
+                next_offset
+            ));
+        } else if has_more {
+            // We already consumed the first line past `requested_end`.
+            let mut remaining = 1usize;
             while lines
                 .next_line()
                 .await
@@ -450,10 +498,6 @@ impl ReadFileTool {
             {
                 remaining += 1;
             }
-        }
-        let mut output = collected.join("\n");
-        if remaining > 0 {
-            let next_offset = start + collected.len() + 1;
             output.push_str(&format!(
                 "\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]"
             ));

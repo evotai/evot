@@ -115,6 +115,18 @@ pub(super) enum FileLines {
 /// What the packs and the user's terms find in `text`. `field` is the JSON
 /// field holding it. Known values are added by the caller.
 pub(super) fn find(policy: &Policy, text: &str, sensitive: bool, field: Option<&str>) -> Vec<Span> {
+    use sha2::Digest as _;
+
+    let cache_digest = (text.len() >= 16).then(|| {
+        let digest: [u8; 32] = sha2::Sha256::digest(text.as_bytes()).into();
+        digest
+    });
+    if let Some(digest) = cache_digest {
+        if let Some(cached) = policy.get_cached_find(digest, sensitive, field) {
+            return cached;
+        }
+    }
+
     let covers = |category: Category| policy.covers(category);
     let source = Source {
         sensitive,
@@ -128,6 +140,9 @@ pub(super) fn find(policy: &Policy, text: &str, sensitive: bool, field: Option<&
                 Span::new(m.start(), m.end(), TERM, Finder::Term).rule("term", Confidence::High),
             );
         }
+    }
+    if let Some(digest) = cache_digest {
+        policy.insert_cached_find(digest, sensitive, field, found.clone());
     }
     found
 }

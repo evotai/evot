@@ -91,22 +91,6 @@ fn embedded_server() -> &'static tokio::sync::Mutex<Option<EmbeddedServer>> {
     SERVER.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
-#[napi]
-pub async fn stop_server_background() -> Result<()> {
-    let mut slot = embedded_server().lock().await;
-    if let Some(mut server) = slot.take() {
-        server.cancel.cancel();
-        if tokio::time::timeout(std::time::Duration::from_secs(5), &mut server.handle)
-            .await
-            .is_err()
-        {
-            server.handle.abort();
-            let _ = server.handle.await;
-        }
-    }
-    Ok(())
-}
-
 /// Unlike process exit, handoff may not abort an active Console response. A
 /// writer closes admission and waits for the last response body, including SSE.
 #[napi]

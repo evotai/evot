@@ -148,18 +148,6 @@ fn default_compact_reason() -> CompactReason {
     CompactReason::Threshold
 }
 
-/// Historical pruning stats. Kept for lossless read/write of saved transcripts;
-/// no current runtime produces these records.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContextPrunedStats {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decided: Option<evot_engine::context::compaction::DecideReport>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applied: Option<evot_engine::context::compaction::ApplyReport>,
-    #[serde(default)]
-    pub context_window: usize,
-}
-
 // ---------------------------------------------------------------------------
 // TranscriptStats — aggregating enum
 // ---------------------------------------------------------------------------
@@ -174,7 +162,6 @@ pub enum TranscriptStats {
     ToolFinished(ToolFinishedStats),
     ContextCompactionStarted(ContextCompactionStartedStats),
     ContextCompactionCompleted(ContextCompactionCompletedStats),
-    ContextPruned(ContextPrunedStats),
     RunFinished(RunFinishedStats),
 }
 
@@ -188,7 +175,6 @@ impl TranscriptStats {
             Self::ToolFinished(_) => "tool_finished",
             Self::ContextCompactionStarted(_) => "context_compaction_started",
             Self::ContextCompactionCompleted(_) => "context_compaction_completed",
-            Self::ContextPruned(_) => "context_pruned",
             Self::RunFinished(_) => "run_finished",
         }
     }

@@ -253,7 +253,7 @@ describe('skillListFromDirs', () => {
 
       const out = stripAnsi(skillListFromDirs([root], { columns: 80, env: {} }))
       expect(out).toContain('[Official]  auto-updated · https://github.com/evotai/evot-skills')
-      expect(out).toContain('● lark/  @40b5130  1')
+      expect(out).toContain('● lark/  @40b5130  2024-01-01  1')
       expect(out).not.toContain('[official]')
       expect(out.match(/evotai\/evot-skills/g)?.length).toBe(1)
     } finally {
@@ -278,7 +278,9 @@ describe('skillListFromDirs', () => {
         }),
       )
 
-      expect(stripAnsi(skillListFromDirs([root], { columns: 80, env: {} }))).toContain('acme/pack@1a2b3c4')
+      const out = stripAnsi(skillListFromDirs([root], { columns: 80, env: {} }))
+      expect(out).toContain('acme/pack@1a2b3c4')
+      expect(out).toContain('2024-01-01')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

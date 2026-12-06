@@ -7,10 +7,11 @@
  * a cell or two and framed borders stop lining up.
  */
 
-import stringWidth from 'string-width'
-import { visibleWidth } from '../../ui/wrap.js'
+import { truncateAnsiToWidth, visibleWidth } from '../../ui/wrap.js'
 import { wrapEditorText } from '../input/grapheme.js'
 import type { StyledSpan } from './types.js'
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 /**
  * Visible width of a span list. Uses `visibleWidth` rather than `stringWidth`
@@ -38,32 +39,23 @@ export function finiteSize(value: number, fallback: number): number {
 
 /** Truncate to `width` columns, marking the cut with a trailing ellipsis. */
 export function truncateToWidth(text: string, width: number): string {
-  if (width <= 0) return ''
-  if (stringWidth(text) <= width) return text
-  if (width <= 1) return '…'.slice(0, width)
-  let result = ''
-  let used = 0
-  for (const char of text) {
-    const charWidth = stringWidth(char)
-    if (used + charWidth > width - 1) break
-    result += char
-    used += charWidth
-  }
-  return `${result}…`
+  return truncateAnsiToWidth(text, width)
 }
 
 /** Keep the tail instead of the head — for paths, where the leaf matters most. */
 export function truncateTailToWidth(text: string, width: number): string {
   if (width <= 0) return ''
-  if (stringWidth(text) <= width) return text
+  if (visibleWidth(text) <= width) return text
   if (width <= 1) return '…'.slice(0, width)
+  const graphemes = Array.from(graphemeSegmenter.segment(text), s => s.segment)
   let result = ''
   let used = 0
-  for (const char of [...text].reverse()) {
-    const charWidth = stringWidth(char)
-    if (used + charWidth > width - 1) break
-    result = char + result
-    used += charWidth
+  for (let i = graphemes.length - 1; i >= 0; i--) {
+    const seg = graphemes[i]!
+    const segWidth = visibleWidth(seg)
+    if (used + segWidth > width - 1) break
+    result = seg + result
+    used += segWidth
   }
   return `…${result}`
 }

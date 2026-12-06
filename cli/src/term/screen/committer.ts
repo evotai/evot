@@ -172,7 +172,7 @@ export class Committer {
     return timer
   }
 
-  /** Erase every pending reveal now, then drop its timer. For shutdown. */
+  /** Cancel every pending reveal timer so shutdown leaves no dangling callbacks. */
   flushReveals(): void {
     for (const timer of this.pendingReveals) clearTimeout(timer)
     this.pendingReveals.clear()

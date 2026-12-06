@@ -162,10 +162,11 @@ impl Bm25Index {
                 *tf.entry(t.as_str()).or_default() += 1;
             }
             for (term, count) in tf {
-                inverted
-                    .entry(term.to_string())
-                    .or_default()
-                    .push((idx as u32, count as f32));
+                if let Some(postings) = inverted.get_mut(term) {
+                    postings.push((idx as u32, count as f32));
+                } else {
+                    inverted.insert(term.to_string(), vec![(idx as u32, count as f32)]);
+                }
             }
         }
 

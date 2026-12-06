@@ -8,7 +8,6 @@ license = "MIT"
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
-tokio-stream = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 async-trait = "0.1"
@@ -17,10 +16,7 @@ uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
 parking_lot = { workspace = true }
 reqwest = { workspace = true }
-reqwest-eventsource = "0.6"
-htmd = { workspace = true }
 futures = "0.3"
-jsonrepair = "0.1"
 unicode-normalization = "0.1"
 rand = "0.8"
 base64 = "0.22"
@@ -39,18 +35,8 @@ tree-sitter-go = { version = "0.23" }
 tree-sitter-java = { version = "0.23" }
 tree-sitter-c = { version = "0.23" }
 tree-sitter-cpp = { version = "0.23" }
-tree-sitter-c-sharp = { version = "0.23" }
 tree-sitter-ruby = { version = "0.23" }
-tree-sitter-php = { version = "0.23" }
-tree-sitter-swift = { version = "0.7" }
-tree-sitter-kotlin-ng = { version = "1.1" }
-tree-sitter-scala = { version = "0.23" }
-tree-sitter-bash = { version = "0.23" }
-tree-sitter-lua = { version = "0.4" }
-tree-sitter-elixir = { version = "0.3" }
-tree-sitter-haskell = { version = "0.23" }
 similar = "2"
-lru = "0.12"
 ignore = "0.4"
 globset = "0.4"
 grep = "0.4"

@@ -64,8 +64,3 @@ export function takeRestartCheckpoint(home: string, path: string | undefined): T
     rmSync(file, { force: true })
   }
 }
-
-/** A restart that could not exec removes its own checkpoint. */
-export function discardRestartCheckpoint(path: string): void {
-  rmSync(path, { force: true })
-}

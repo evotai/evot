@@ -125,17 +125,25 @@ impl SessionDigest {
                 }),
         );
         let mut selected = Vec::new();
+        let mut current_chars = serialized_chars(&digest);
         for index in priority {
             let message = &excerpts[index];
-            digest.messages.push(MessageExcerpt {
+            let candidate = MessageExcerpt {
                 role: message.role,
                 text: message.text.clone(),
-            });
-            digest.omitted_messages -= 1;
-            if serialized_chars(&digest) > SESSION_CHARS {
-                digest.messages.pop();
-                digest.omitted_messages += 1;
-            } else {
+            };
+            let item_chars = serialized_item_chars(&candidate);
+            let comma = usize::from(!selected.is_empty());
+            let prev_omitted_digits = decimal_digits(digest.omitted_messages);
+            let next_omitted = digest.omitted_messages - 1;
+            let next_omitted_digits = decimal_digits(next_omitted);
+            let candidate_total = current_chars
+                .saturating_add(item_chars)
+                .saturating_add(comma)
+                .saturating_sub(prev_omitted_digits.saturating_sub(next_omitted_digits));
+            if candidate_total <= SESSION_CHARS {
+                digest.omitted_messages = next_omitted;
+                current_chars = candidate_total;
                 selected.push(index);
             }
         }
@@ -255,4 +263,24 @@ fn serialized_chars(digest: &SessionDigest) -> usize {
         Ok(text) => text.chars().count(),
         Err(_) => usize::MAX,
     }
+}
+
+fn serialized_item_chars(item: &MessageExcerpt) -> usize {
+    match serde_json::to_string(item) {
+        Ok(text) => text.chars().count(),
+        Err(_) => usize::MAX,
+    }
+}
+
+fn decimal_digits(n: usize) -> usize {
+    if n == 0 {
+        return 1;
+    }
+    let mut v = n;
+    let mut digits = 0;
+    while v > 0 {
+        v /= 10;
+        digits += 1;
+    }
+    digits
 }

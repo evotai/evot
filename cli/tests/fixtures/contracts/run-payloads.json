@@ -1,27 +1,240 @@
 [
-  {"kind":"run_started","payload":{}},
-  {"kind":"turn_started","payload":{}},
-  {"kind":"privacy_card","payload":{"card":{"schema_version":1,"cwd":"/work","findings":[{"tag":"PASSWORD_fixture","kind":"PASSWORD","action":"mask","rule":"contexts.password-assignment","preview":"DB_PASSWORD=[mask]","at":"user input"}]}}},
-  {"kind":"assistant_delta","payload":{"content_index":0,"content_type":"text","delta":"hello"}},
-  {"kind":"assistant_delta","payload":{"content_index":1,"content_type":"thinking","delta":"reason"}},
-  {"kind":"assistant_tool_call","payload":{"content_index":2,"tool_call_id":"call","tool_name":"bash","phase":"start"}},
-  {"kind":"assistant_tool_call","payload":{"content_index":2,"tool_call_id":"call","tool_name":"bash","phase":"delta","delta":"{}"}},
-  {"kind":"assistant_tool_call","payload":{"content_index":2,"tool_call_id":"call","tool_name":"bash","phase":"end","args":[1,null,"opaque"]}},
-  {"kind":"assistant_completed","payload":{"content":[{"type":"thinking","text":"reason"},{"type":"text","text":"answer"},{"type":"tool_call","id":"call","name":"bash","input":{"command":"true"}}],"usage":{"input":5,"output":3},"stop_reason":"tool_use"}},
-  {"kind":"tool_started","payload":{"tool_call_id":"call","tool_name":"bash","args":null}},
-  {"kind":"tool_progress","payload":{"tool_call_id":"call","tool_name":"bash","text":"working","details":[1,2]}},
-  {"kind":"tool_finished","payload":{"tool_call_id":"call","tool_name":"bash","content":"ok","is_error":false}},
-  {"kind":"tool_calls_reviewed","payload":{"calls":[{"tool_call_id":"call","tool_name":"bash","arguments":"{\"command\":\"ls\"}","relevance":0.87}]}},
-  {"kind":"llm_call_started","payload":{"turn":1,"attempt":0,"injected_count":1,"model":"fixture","message_count":1,"message_bytes":5,"system_prompt_tokens":3,"tool_count":1}},
-  {"kind":"llm_call_retry","payload":{"turn":1,"attempt":1,"max_retries":3,"delay_ms":100,"error":"busy"}},
-  {"kind":"quota_waiting","payload":{"delay_ms":100}},
-  {"kind":"outage_waiting","payload":{"delay_ms":100,"error":"offline"}},
-  {"kind":"llm_call_completed","payload":{"turn":1,"attempt":0,"usage":{"input":5,"output":3}}},
-  {"kind":"context_compaction_started","payload":{"reason":"threshold","estimated_tokens":100,"budget_tokens":80,"context_window":120}},
-  {"kind":"context_compaction_phase","payload":{"phase":"local_fallback"}},
-  {"kind":"context_compaction_completed","payload":{"reason":"threshold","result":{"type":"no_op"}}},
-  {"kind":"context_compaction_completed","payload":{"reason":"manual","result":{"type":"compacted","before_message_count":3,"after_message_count":1,"before_tokens":100,"after_tokens":30,"messages_evicted":2,"current_run_reclaimed":0}}},
-  {"kind":"context_pruned","payload":{"decided":{"verdicts":[{"call_id":"call","tool_name":"bash","arguments":"{\"command\":\"true\"}","decision":"remove","keep_call":0.12,"keep_result":0.04,"saves_tokens":900}],"context_tokens":5000,"pending_tokens":900,"requests":1,"elapsed_ms":320},"applied":{"removed":1,"truncated":0,"skipped":0,"before_tokens":5000,"after_tokens":4100,"before_messages":9,"after_messages":7,"trigger":"cold_cache"},"context_window":120000}},
-  {"kind":"run_finished","payload":{"text":"answer","usage":{"input":5,"output":3},"turn_count":1,"duration_ms":100,"transcript_count":2}},
-  {"kind":"error","payload":{"message":"fixture failure"}}
+  {
+    "kind": "run_started",
+    "payload": {}
+  },
+  {
+    "kind": "turn_started",
+    "payload": {}
+  },
+  {
+    "kind": "privacy_card",
+    "payload": {
+      "card": {
+        "schema_version": 1,
+        "cwd": "/work",
+        "findings": [
+          {
+            "tag": "PASSWORD_fixture",
+            "kind": "PASSWORD",
+            "action": "mask",
+            "rule": "contexts.password-assignment",
+            "preview": "DB_PASSWORD=[mask]",
+            "at": "user input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "assistant_delta",
+    "payload": {
+      "content_index": 0,
+      "content_type": "text",
+      "delta": "hello"
+    }
+  },
+  {
+    "kind": "assistant_delta",
+    "payload": {
+      "content_index": 1,
+      "content_type": "thinking",
+      "delta": "reason"
+    }
+  },
+  {
+    "kind": "assistant_tool_call",
+    "payload": {
+      "content_index": 2,
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "phase": "start"
+    }
+  },
+  {
+    "kind": "assistant_tool_call",
+    "payload": {
+      "content_index": 2,
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "phase": "delta",
+      "delta": "{}"
+    }
+  },
+  {
+    "kind": "assistant_tool_call",
+    "payload": {
+      "content_index": 2,
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "phase": "end",
+      "args": [
+        1,
+        null,
+        "opaque"
+      ]
+    }
+  },
+  {
+    "kind": "assistant_completed",
+    "payload": {
+      "content": [
+        {
+          "type": "thinking",
+          "text": "reason"
+        },
+        {
+          "type": "text",
+          "text": "answer"
+        },
+        {
+          "type": "tool_call",
+          "id": "call",
+          "name": "bash",
+          "input": {
+            "command": "true"
+          }
+        }
+      ],
+      "usage": {
+        "input": 5,
+        "output": 3
+      },
+      "stop_reason": "tool_use"
+    }
+  },
+  {
+    "kind": "tool_started",
+    "payload": {
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "args": null
+    }
+  },
+  {
+    "kind": "tool_progress",
+    "payload": {
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "text": "working",
+      "details": [
+        1,
+        2
+      ]
+    }
+  },
+  {
+    "kind": "tool_finished",
+    "payload": {
+      "tool_call_id": "call",
+      "tool_name": "bash",
+      "content": "ok",
+      "is_error": false
+    }
+  },
+  {
+    "kind": "llm_call_started",
+    "payload": {
+      "turn": 1,
+      "attempt": 0,
+      "injected_count": 1,
+      "model": "fixture",
+      "message_count": 1,
+      "message_bytes": 5,
+      "system_prompt_tokens": 3,
+      "tool_count": 1
+    }
+  },
+  {
+    "kind": "llm_call_retry",
+    "payload": {
+      "turn": 1,
+      "attempt": 1,
+      "max_retries": 3,
+      "delay_ms": 100,
+      "error": "busy"
+    }
+  },
+  {
+    "kind": "quota_waiting",
+    "payload": {
+      "delay_ms": 100
+    }
+  },
+  {
+    "kind": "outage_waiting",
+    "payload": {
+      "delay_ms": 100,
+      "error": "offline"
+    }
+  },
+  {
+    "kind": "llm_call_completed",
+    "payload": {
+      "turn": 1,
+      "attempt": 0,
+      "usage": {
+        "input": 5,
+        "output": 3
+      }
+    }
+  },
+  {
+    "kind": "context_compaction_started",
+    "payload": {
+      "reason": "threshold",
+      "estimated_tokens": 100,
+      "budget_tokens": 80,
+      "context_window": 120
+    }
+  },
+  {
+    "kind": "context_compaction_phase",
+    "payload": {
+      "phase": "local_fallback"
+    }
+  },
+  {
+    "kind": "context_compaction_completed",
+    "payload": {
+      "reason": "threshold",
+      "result": {
+        "type": "no_op"
+      }
+    }
+  },
+  {
+    "kind": "context_compaction_completed",
+    "payload": {
+      "reason": "manual",
+      "result": {
+        "type": "compacted",
+        "before_message_count": 3,
+        "after_message_count": 1,
+        "before_tokens": 100,
+        "after_tokens": 30,
+        "messages_evicted": 2,
+        "current_run_reclaimed": 0
+      }
+    }
+  },
+  {
+    "kind": "run_finished",
+    "payload": {
+      "text": "answer",
+      "usage": {
+        "input": 5,
+        "output": 3
+      },
+      "turn_count": 1,
+      "duration_ms": 100,
+      "transcript_count": 2
+    }
+  },
+  {
+    "kind": "error",
+    "payload": {
+      "message": "fixture failure"
+    }
+  }
 ]

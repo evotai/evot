@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use crate::auth::types::AuthState;
@@ -15,13 +17,29 @@ pub fn models_cache_path() -> Result<PathBuf> {
     Ok(paths::state_root_dir()?.join("models.cache.json"))
 }
 
+fn lock_auth_store() -> Result<File> {
+    let path = auth_file_path()?.with_extension("store.lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
 pub fn load_auth() -> Result<Option<AuthState>> {
     let path = auth_file_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|error| EvotError::Conf(format!("read {}: {error}", path.display())))?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(EvotError::Conf(format!("read {}: {error}", path.display())));
+        }
+    };
     if raw.trim().is_empty() {
         return Ok(None);
     }
@@ -31,6 +49,7 @@ pub fn load_auth() -> Result<Option<AuthState>> {
 }
 
 pub fn save_auth(state: &AuthState) -> Result<()> {
+    let _lock = lock_auth_store()?;
     let path = auth_file_path()?;
     crate::base::atomic_file::write_private_atomic(
         &path,
@@ -38,21 +57,52 @@ pub fn save_auth(state: &AuthState) -> Result<()> {
     )
 }
 
-pub fn clear_auth() -> Result<()> {
-    let path = auth_file_path()?;
-    if path.exists() {
-        std::fs::remove_file(&path)?;
+/// Atomically save a rotated token only if `auth.json` still matches `expected`
+/// (neither logged out nor replaced by a newer `/login` while rotating).
+/// Returns `Ok(None)` if cleared, `Ok(Some(current))` with the winning state.
+pub(crate) fn save_rotated_auth(
+    expected: &AuthState,
+    next: &AuthState,
+) -> Result<Option<AuthState>> {
+    let _lock = lock_auth_store()?;
+    match load_auth()? {
+        None => Ok(None),
+        Some(current)
+            if current.cli_token != expected.cli_token
+                || current.server_base_url != expected.server_base_url =>
+        {
+            Ok(Some(current))
+        }
+        Some(_) => {
+            let path = auth_file_path()?;
+            crate::base::atomic_file::write_private_atomic(
+                &path,
+                serde_json::to_string_pretty(next)?.as_bytes(),
+            )?;
+            Ok(Some(next.clone()))
+        }
     }
-    Ok(())
+}
+
+pub fn clear_auth() -> Result<()> {
+    let _lock = lock_auth_store()?;
+    let path = auth_file_path()?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub fn load_models_cache() -> Result<Option<ModelsCache>> {
     let path = models_cache_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|error| EvotError::Conf(format!("read {}: {error}", path.display())))?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(EvotError::Conf(format!("read {}: {error}", path.display())));
+        }
+    };
     let cache = serde_json::from_str::<ModelsCache>(&raw)
         .map_err(|error| EvotError::Conf(format!("parse {}: {error}", path.display())))?;
     if cache.schema_version > MODELS_CACHE_SCHEMA_VERSION {

@@ -77,15 +77,15 @@ pub(crate) fn cap_to_line_boundary(s: &str) -> &str {
     if s.len() <= MAX_OUTPUT_BYTES {
         return s;
     }
-    let window = &s[..MAX_OUTPUT_BYTES];
-    if let Some(nl) = window.rfind('\n') {
-        return &s[..nl];
-    }
     let mut end = MAX_OUTPUT_BYTES;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    &s[..end]
+    let window = &s[..end];
+    if let Some(nl) = window.rfind('\n') {
+        return &s[..nl];
+    }
+    window
 }
 
 /// Cap a result string to `MAX_OUTPUT_BYTES`, appending a truncation note.

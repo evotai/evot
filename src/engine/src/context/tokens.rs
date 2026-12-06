@@ -20,7 +20,44 @@ use crate::types::*;
 const IMAGE_FIXED_CHAR_ESTIMATE: usize = 4_800;
 
 fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    if text.is_ascii() {
+        return text.len();
+    }
+    utf16_len_utf8_bytes(text.as_bytes())
+}
+
+/// Exact UTF-16 code-unit count of valid UTF-8 bytes without decoding.
+/// Every non-continuation lead byte contributes 1 unit (< 0xF0) or 2 units (>= 0xF0).
+#[inline]
+fn utf16_len_utf8_bytes(bytes: &[u8]) -> usize {
+    let mut units = 0usize;
+    for &b in bytes {
+        if !(0x80..0xC0).contains(&b) {
+            units += 1 + usize::from(b >= 0xF0);
+        }
+    }
+    units
+}
+
+struct Utf16CountWriter(usize);
+
+impl std::io::Write for Utf16CountWriter {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += utf16_len_utf8_bytes(buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_utf16_len<T: serde::Serialize>(value: &T) -> Option<usize> {
+    let mut counter = Utf16CountWriter(0);
+    serde_json::to_writer(&mut counter, value).ok()?;
+    Some(counter.0)
 }
 
 fn chars_to_tokens(chars: usize) -> usize {
@@ -41,7 +78,7 @@ fn content_chars(content: &[Content]) -> usize {
             Content::Thinking { thinking, .. } => utf16_len(thinking),
             Content::ToolCall {
                 name, arguments, ..
-            } => utf16_len(name) + utf16_len(&arguments.to_string()),
+            } => utf16_len(name) + json_utf16_len(arguments).unwrap_or(0),
         })
         .sum()
 }
@@ -77,7 +114,7 @@ fn single_content_tokens(content: &Content) -> usize {
         Content::Thinking { thinking, .. } => utf16_len(thinking),
         Content::ToolCall {
             name, arguments, ..
-        } => utf16_len(name) + utf16_len(&arguments.to_string()),
+        } => utf16_len(name) + json_utf16_len(arguments).unwrap_or(0),
     };
     chars_to_tokens(chars)
 }
@@ -86,9 +123,9 @@ fn single_content_tokens(content: &Content) -> usize {
 pub fn tool_definition_tokens(tools: &[ToolDefinition]) -> usize {
     tools
         .iter()
-        .map(|tool| match serde_json::to_string(tool) {
-            Ok(json) => estimate_tokens(&json),
-            Err(_) => estimate_tokens(&tool.name) + estimate_tokens(&tool.description),
+        .map(|tool| match json_utf16_len(tool) {
+            Some(chars) => chars_to_tokens(chars),
+            None => estimate_tokens(&tool.name) + estimate_tokens(&tool.description),
         })
         .sum()
 }

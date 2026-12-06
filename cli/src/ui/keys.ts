@@ -40,8 +40,6 @@ export type KeyEvent =
   /** Terminal reported a paste shortcut as a key, so the clipboard read is ours. */
   | { type: 'paste-clipboard' }
 
-export type KeyHandler = (event: KeyEvent) => void
-
 export type TerminalControlEvent =
   | { type: 'kitty-flags'; flags: number }
   | { type: 'device-attributes' }

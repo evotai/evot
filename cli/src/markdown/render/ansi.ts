@@ -17,11 +17,19 @@ import { getTheme, type Theme } from '../../ui/theme/index.js'
 import { renderLatexMath } from '../math/ansi.js'
 import type { MathToken } from '../math/marked.js'
 
+let highlighterLoaded = false
 let highlighter: typeof import('cli-highlight') | null = null
-try {
-  highlighter = await import('cli-highlight')
-} catch {
-  // cli-highlight not available — code blocks render without syntax highlighting
+
+function getHighlighter(): typeof import('cli-highlight') | null {
+  if (!highlighterLoaded) {
+    highlighterLoaded = true
+    try {
+      highlighter = require('cli-highlight') as typeof import('cli-highlight')
+    } catch {
+      highlighter = null
+    }
+  }
+  return highlighter
 }
 
 // ---------------------------------------------------------------------------
@@ -97,22 +105,24 @@ export function resolveLanguage(lang: string | undefined): string | undefined {
  * reflow when the fence finally closes. Returns the line verbatim if no
  * highlighter is available or highlighting throws.
  */
+const JSON_LITERAL_RE = /(?:true|false|null)\b/y
+const JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+
 function highlightJsonLine(line: string): string {
-  const chars = Array.from(line)
-  let out = ''
+  const len = line.length
+  const parts: string[] = []
   let i = 0
   let expectingKey = true
 
-  while (i < chars.length) {
-    const ch = chars[i]!
+  while (i < len) {
+    const ch = line[i]!
 
     if (ch === '"') {
-      let token = ch
+      const start = i
       i += 1
       let escaped = false
-      while (i < chars.length) {
-        const next = chars[i]!
-        token += next
+      while (i < len) {
+        const next = line[i]!
         i += 1
         if (escaped) {
           escaped = false
@@ -122,63 +132,83 @@ function highlightJsonLine(line: string): string {
           break
         }
       }
+      const token = line.slice(start, i)
 
       let j = i
-      while (j < chars.length && /\s/.test(chars[j]!)) j += 1
-      if (expectingKey && chars[j] === ':') {
-        out += chalk.cyan(token)
+      while (j < len) {
+        const c = line.charCodeAt(j)
+        if (c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a) j += 1
+        else break
+      }
+      if (expectingKey && line[j] === ':') {
+        parts.push(chalk.cyan(token))
         expectingKey = false
       } else {
-        out += chalk.green(token)
+        parts.push(chalk.green(token))
       }
       continue
     }
 
-    const rest = chars.slice(i).join('')
-    const literal = /^(true|false|null)\b/.exec(rest)
-    if (literal) {
-      out += chalk.magenta(literal[1]!)
-      i += literal[1]!.length
-      continue
+    if (ch === 't' || ch === 'f' || ch === 'n') {
+      JSON_LITERAL_RE.lastIndex = i
+      const literal = JSON_LITERAL_RE.exec(line)
+      if (literal) {
+        parts.push(chalk.magenta(literal[0]))
+        i += literal[0].length
+        continue
+      }
     }
 
-    const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest)
-    if (number) {
-      out += chalk.yellow(number[0])
-      i += number[0].length
-      continue
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      JSON_NUMBER_RE.lastIndex = i
+      const num = JSON_NUMBER_RE.exec(line)
+      if (num) {
+        parts.push(chalk.yellow(num[0]))
+        i += num[0].length
+        continue
+      }
     }
 
     if (ch === ':') {
-      out += chalk.gray(ch)
+      parts.push(chalk.gray(ch))
       expectingKey = false
       i += 1
       continue
     }
     if (ch === ',') {
-      out += chalk.gray(ch)
+      parts.push(chalk.gray(ch))
       expectingKey = true
       i += 1
       continue
     }
     if (ch === '{' || ch === '[') {
-      out += chalk.gray(ch)
+      parts.push(chalk.gray(ch))
       expectingKey = true
       i += 1
       continue
     }
     if (ch === '}' || ch === ']') {
-      out += chalk.gray(ch)
+      parts.push(chalk.gray(ch))
       expectingKey = false
       i += 1
       continue
     }
 
-    out += ch
+    // Batch plain/whitespace runs so we don't allocate 1-char entries unnecessarily.
+    const plainStart = i
     i += 1
+    while (i < len) {
+      const c = line[i]!
+      if (
+        c === '"' || c === ':' || c === ',' || c === '{' || c === '}' || c === '[' || c === ']' ||
+        c === 't' || c === 'f' || c === 'n' || c === '-' || (c >= '0' && c <= '9')
+      ) break
+      i += 1
+    }
+    parts.push(line.slice(plainStart, i))
   }
 
-  return out
+  return parts.join('')
 }
 
 function highlightJsonCode(text: string): string {
@@ -443,13 +473,16 @@ export function formatToken(
         return padCodeBlock(highlighted) + EOL
       } else if (lang === 'json') {
         highlighted = highlightJsonCode(highlighted)
-      } else if (highlighter) {
-        try {
-          if (highlighter.supportsLanguage(lang)) {
-            highlighted = highlighter.highlight(highlighted, { language: lang })
+      } else {
+        const hl = getHighlighter()
+        if (hl) {
+          try {
+            if (hl.supportsLanguage(lang)) {
+              highlighted = hl.highlight(highlighted, { language: lang })
+            }
+          } catch {
+            // fallback to plain text
           }
-        } catch {
-          // fallback to plain text
         }
       }
       // Wrap fenced code in ```lang / ``` borders (matching pi) so a code block

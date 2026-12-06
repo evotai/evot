@@ -11,7 +11,16 @@
  * Styling is by class only (`md-*`, `hljs-*`), coloured from the TUI theme.
  */
 import type { Token, Tokens } from 'marked'
-import hljs from 'highlight.js'
+import type Hljs from 'highlight.js'
+
+let cachedHljs: typeof Hljs | null = null
+function getHljs(): typeof Hljs {
+  if (!cachedHljs) {
+    const mod = require('highlight.js') as typeof Hljs & { default?: typeof Hljs }
+    cachedHljs = mod.default ?? mod
+  }
+  return cachedHljs
+}
 import { prepareMarkdownFences } from '../normalize/fences/index.js'
 import { escapePipesInTableInlineCode } from '../normalize/tables.js'
 import { lexMarkdownTokens } from '../parse/marked.js'
@@ -29,8 +38,11 @@ function codeBlock(text: string, lang: string | undefined): string {
   if (language === null) return `<pre class="md-diagram">${escape(normalizeDiagramIndent(text))}</pre>`
   const aligned = alignTrailingCodeComments(text, language)
   let body = escape(aligned)
-  if (language !== 'plaintext' && hljs.getLanguage(language)) {
-    try { body = hljs.highlight(aligned, { language, ignoreIllegals: true }).value } catch { /* plain, as in the TUI */ }
+  if (language !== 'plaintext') {
+    const hljs = getHljs()
+    if (hljs.getLanguage(language)) {
+      try { body = hljs.highlight(aligned, { language, ignoreIllegals: true }).value } catch { /* plain, as in the TUI */ }
+    }
   }
   // The fence label echoes the author's first info word, like the TUI's ```lang line.
   const label = language === 'plaintext' ? 'text' : (lang ?? '').trim().split(/\s+/)[0] || language

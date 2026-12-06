@@ -26,15 +26,6 @@ pub enum AssistantContentType {
     Thinking,
 }
 
-/// One reviewed tool call, an item of `tool_calls_reviewed`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ReviewedCallPayload {
-    pub tool_call_id: String,
-    pub tool_name: String,
-    pub arguments: String,
-    pub relevance: f64,
-}
-
 /// Adjacently tagged so a [`RunEvent`] flattens it to sibling `kind` and
 /// `payload` keys, the published wire shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,19 +198,6 @@ pub enum RunEventPayload {
         #[serde(default)]
         will_retry: bool,
     },
-    /// Retired wire event, readable for historical addon payloads only.
-    ToolCallsReviewed {
-        calls: Vec<ReviewedCallPayload>,
-    },
-    /// Retired wire event, readable for historical addon payloads only.
-    ContextPruned {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        decided: Option<evot_engine::context::compaction::DecideReport>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        applied: Option<evot_engine::context::compaction::ApplyReport>,
-        #[serde(default)]
-        context_window: usize,
-    },
     RunFinished {
         text: String,
         usage: UsageSummary,
@@ -303,8 +281,6 @@ impl RunEventPayload {
             Self::ContextCompactionStarted { .. } => "context_compaction_started",
             Self::ContextCompactionPhase { .. } => "context_compaction_phase",
             Self::ContextCompactionCompleted { .. } => "context_compaction_completed",
-            Self::ToolCallsReviewed { .. } => "tool_calls_reviewed",
-            Self::ContextPruned { .. } => "context_pruned",
             Self::RunFinished { .. } => "run_finished",
             Self::Error { .. } => "error",
         }

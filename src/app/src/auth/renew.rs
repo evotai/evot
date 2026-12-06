@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 
 use super::fetch_catalog;
 use super::load_auth;
-use super::save_auth;
+use super::store::save_rotated_auth;
 use super::CatalogOutcome;
 use super::CloudUser;
 use crate::auth::types::AuthState;
@@ -43,7 +43,7 @@ pub enum RefreshOutcome {
 pub fn needs_refresh(state: &AuthState, now_ms: i64) -> bool {
     state
         .cli_token_expires_at
-        .is_none_or(|expires_at| expires_at - now_ms <= REFRESH_AHEAD_MS)
+        .is_none_or(|expires_at| expires_at.saturating_sub(now_ms) <= REFRESH_AHEAD_MS)
 }
 
 /// The stored login, rotated first when its deadline is near.
@@ -109,8 +109,9 @@ pub async fn refresh_login(stale: &AuthState) -> RefreshOutcome {
         return RefreshOutcome::Refused;
     }
     match rotate(&latest).await {
-        Ok(Some(next)) => match save_auth(&next) {
-            Ok(()) => RefreshOutcome::Refreshed(next),
+        Ok(Some(next)) => match save_rotated_auth(&latest, &next) {
+            Ok(Some(winner)) => RefreshOutcome::Refreshed(winner),
+            Ok(None) => RefreshOutcome::Refused,
             Err(error) => RefreshOutcome::Unavailable(format!("save rotated login: {error}")),
         },
         Ok(None) => RefreshOutcome::Refused,
@@ -191,7 +192,7 @@ async fn rotate(state: &AuthState) -> Result<Option<AuthState>> {
 pub fn expires_at(expires_in_ms: Option<i64>) -> Option<i64> {
     expires_in_ms
         .filter(|duration| *duration > 0)
-        .map(|duration| evot_engine::now_ms() as i64 + duration)
+        .map(|duration| (evot_engine::now_ms() as i64).saturating_add(duration))
 }
 
 async fn lock_refresh() -> Result<File> {

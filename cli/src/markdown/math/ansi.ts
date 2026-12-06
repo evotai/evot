@@ -1,4 +1,12 @@
-import { parseMath } from '@unified-latex/unified-latex-util-parse'
+let cachedParseMath: ((source: string) => unknown) | null = null
+
+function getParseMath(): (source: string) => unknown {
+  if (!cachedParseMath) {
+    const mod = require('@unified-latex/unified-latex-util-parse') as { parseMath: (source: string) => unknown }
+    cachedParseMath = mod.parseMath
+  }
+  return cachedParseMath
+}
 
 interface LatexArgument {
   content?: LatexNode[]
@@ -290,7 +298,7 @@ export function renderLatexMath(source: string): string {
   if (!fallback || fallback.length > 10_000) return fallback
 
   try {
-    const ast = parseMath(fallback) as LatexNode[]
+    const ast = getParseMath()(fallback) as LatexNode[]
     const rendered = renderNodes(ast)
     if (!rendered.supported) return fallback
     const normalized = rendered.text.replace(/\s+/g, ' ').trim()

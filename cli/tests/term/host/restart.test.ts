@@ -38,6 +38,8 @@ function harness({ installed = true } = {}) {
     runCtl: { runInteractionInput: () => ({ active: st.isLoading, owner: st.isLoading ? 1 : null, backgroundTasks: world.background }) },
     scrollback: { commitSystem: (_id: string, text: string) => { calls.notices.push(text.trim()) } },
     restartAfterCleanup: (handoff: Record<string, string> = {}) => { calls.restarted.push(handoff) },
+    pollMs: 10,
+    handoverDelayMs: 10,
   } satisfies RestartDeps
   const restart = createRestartController(st, deps)
   const enqueue = (text: string, paused = false) => {
@@ -56,7 +58,7 @@ test('idle: /restart hands the composer, queue and Remote role to the next image
   h.restart.command('safe')
   expect(h.restart.holdsQueue()).toBe(true) // nothing dispatches into the handover gap
   expect(h.calls.restarted).toEqual([])
-  await Bun.sleep(150)
+  await Bun.sleep(30)
   expect(h.calls.restarted).toHaveLength(1)
   const saved = h.checkpoint()
   expect(saved).toMatchObject({ version: 1, session: 'session-a', remote: gateway, draft: { text: 'unsent thought' } })
@@ -75,11 +77,11 @@ test('a running turn finishes first; the restart happens before the next queued 
   expect(h.restart.control.status()).toMatchObject({ restart: 'pending', waitingFor: 'turn', session: 'session-a', outdated: true })
   h.restart.command('safe') // asking again neither repeats the notice nor restarts early
   expect(h.calls.notices.filter(text => text.includes('scheduled'))).toHaveLength(1)
-  await Bun.sleep(600)
+  await Bun.sleep(35)
   expect(h.calls.restarted).toEqual([])
   h.st.isLoading = false
   expect(h.restart.holdsQueue()).toBe(true) // the settled run must not dispatch into the old image
-  await Bun.sleep(700)
+  await Bun.sleep(45)
   expect(h.calls.restarted).toHaveLength(1)
   expect(h.checkpoint().queue.map(prompt => [prompt.text, prompt.paused])).toEqual([['after the turn', false]])
 })
@@ -90,10 +92,10 @@ test('background tasks and their undelivered results keep the window on its buil
   expect(h.restart.control.request({ action: 'restart' })).toMatchObject({ accepted: true, status: { restart: 'pending', waitingFor: 'background' } })
   expect(h.calls.notices.at(-1)).toContain('Requested with evot restart')
   h.world.background = 0; h.world.undelivered = 1
-  await Bun.sleep(600)
+  await Bun.sleep(35)
   expect(h.calls.restarted).toEqual([])
   h.world.undelivered = 0
-  await Bun.sleep(700)
+  await Bun.sleep(45)
   expect(h.calls.restarted).toHaveLength(1)
 })
 
@@ -104,7 +106,7 @@ test('cancel releases the queue; a window not started from an install refuses in
   expect(h.restart.control.request({ action: 'cancel' })).toMatchObject({ accepted: true, status: { restart: 'none' } })
   expect(h.calls.dispatched).toBe(1)
   h.st.isLoading = false
-  await Bun.sleep(600)
+  await Bun.sleep(35)
   expect(h.calls.restarted).toEqual([])
   expect(h.restart.control.request({ action: 'cancel' }).accepted).toBe(false)
 
@@ -112,7 +114,7 @@ test('cancel releases the queue; a window not started from an install refuses in
   expect(dev.restart.control.request({ action: 'restart' })).toMatchObject({ accepted: false, status: { restart: 'none' } })
   dev.restart.command('safe')
   expect(dev.calls.notices.at(-1)).toContain('/restart now')
-  await Bun.sleep(150)
+  await Bun.sleep(30)
   expect(dev.calls.restarted).toEqual([])
 })
 
@@ -120,11 +122,11 @@ test('work that starts in the handover gap postpones the restart to its end', as
   const h = harness()
   h.restart.command('safe')
   h.st.isLoading = true
-  await Bun.sleep(150)
+  await Bun.sleep(30)
   expect(h.calls.restarted).toEqual([])
   expect(h.restart.control.status()).toMatchObject({ restart: 'pending', waitingFor: 'turn' })
   h.st.isLoading = false
-  await Bun.sleep(700)
+  await Bun.sleep(45)
   expect(h.calls.restarted).toHaveLength(1)
 })
 

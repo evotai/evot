@@ -41,10 +41,9 @@ pub(super) fn context(policy: &Policy, history: &Value) -> UploadContext {
     let mut sensitive = HashSet::new();
     sensitive_ids(engine, history, &mut sensitive);
     let known = KnownValues::default();
-    let mut history = history.clone();
-    visit(
+    visit_ref(
         engine,
-        &mut history,
+        history,
         &sensitive,
         false,
         None,
@@ -114,6 +113,37 @@ pub(super) fn scrub_value(
         }
     });
     hits
+}
+
+fn visit_ref(
+    engine: &Engine,
+    value: &Value,
+    sensitive: &HashSet<String>,
+    from_sensitive: bool,
+    field: Option<&str>,
+    f: &mut dyn FnMut(&str, bool, Option<&str>),
+) {
+    match value {
+        Value::String(text) => f(text, from_sensitive, field),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| visit_ref(engine, item, sensitive, from_sensitive, field, f)),
+        Value::Object(map) => {
+            let from_sensitive =
+                from_sensitive || result_of(engine, map).is_some_and(|id| sensitive.contains(id));
+            let binary = is_binary(engine, map);
+            let s = &engine.structure;
+            for (key, item) in map.iter() {
+                let skip = s.skip_keys.iter().any(|k| k == key)
+                    || s.skip_suffixes.iter().any(|x| key.ends_with(x.as_str()))
+                    || (binary && s.binary_keys.iter().any(|k| k == key));
+                if !skip {
+                    visit_ref(engine, item, sensitive, from_sensitive, Some(key), f);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn visit(

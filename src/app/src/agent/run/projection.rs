@@ -331,12 +331,9 @@ pub fn map_agent_event(event: &evot_engine::AgentEvent) -> Vec<RuntimeEvent> {
             let message_count = request.messages.len();
             let tool_count = request.tools.len();
 
-            // Compute message_bytes for transcript (still needs serialization)
-            let message_bytes: usize = request
-                .messages
-                .iter()
-                .map(|msg| serialize_or_placeholder(msg, "message").to_string().len())
-                .sum();
+            // Compute exact serialized JSON byte length without building an
+            // intermediate Value DOM or String copy of the entire history.
+            let message_bytes: usize = request.messages.iter().map(serialized_json_bytes).sum();
 
             let message_stats = Some(LlmMessageStats::from(stats.clone()));
 
@@ -589,16 +586,28 @@ fn map_compact_reason(reason: evot_engine::CompactReason) -> crate::types::Compa
     }
 }
 
-fn serialize_or_placeholder<T: serde::Serialize>(value: &T, kind: &str) -> serde_json::Value {
-    match serde_json::to_value(value) {
-        Ok(v) => v,
+struct ByteCountWriter(usize);
+
+impl std::io::Write for ByteCountWriter {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_bytes<T: serde::Serialize>(value: &T) -> usize {
+    let mut counter = ByteCountWriter(0);
+    match serde_json::to_writer(&mut counter, value) {
+        Ok(()) => counter.0,
         Err(e) => {
-            tracing::warn!("failed to serialize {kind}: {e}");
-            serde_json::json!({
-                "type": "serialization_error",
-                "kind": kind,
-                "message": e.to_string(),
-            })
+            tracing::warn!("failed to serialize message for byte count: {e}");
+            0
         }
     }
 }

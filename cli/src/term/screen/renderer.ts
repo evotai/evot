@@ -31,8 +31,6 @@
 import { CURSOR_MARKER, type RenderFrame, type RenderOverlay } from './render-frame.js'
 import { performance } from 'node:perf_hooks'
 import { overlaySize } from '../../ui/overlay-size.js'
-import stringWidth from 'string-width'
-import stripAnsi from 'strip-ansi'
 import { normalizeTerminalOutput, wrapTextWithAnsi, visibleWidth } from '../../ui/wrap.js'
 
 // --- Constants ---
@@ -508,7 +506,7 @@ export class TermRenderer {
       const viewportTop = Math.max(0, newLines.length - height)
       const viewportTail = newLines.slice(viewportTop)
       const maxVisibleWidth = viewportTail.reduce(
-        (max, line) => Math.max(max, stringWidth(stripAnsi(line))),
+        (max, line) => Math.max(max, visibleWidth(line)),
         0,
       )
       const osc133Markers = viewportTail.reduce(
@@ -927,7 +925,7 @@ export class TermRenderer {
     // left edge, which shifts rows against each other and destroys any column
     // alignment the overlay content built with padding.
     const blockWidth = visibleOverlay.reduce(
-      (max, line) => Math.max(max, stringWidth(stripAnsi(line))),
+      (max, line) => Math.max(max, visibleWidth(line)),
       0,
     )
     const col = Math.max(0, Math.floor((width - Math.min(blockWidth, width)) / 2))
@@ -967,7 +965,7 @@ export class TermRenderer {
       const markerIndex = text.indexOf(CURSOR_MARKER)
       if (markerIndex !== -1) {
         if (!cursor && row >= viewportTop) {
-          const col = stringWidth(stripAnsi(text.slice(0, markerIndex)))
+          const col = visibleWidth(text.slice(0, markerIndex))
           // Do not let CHA clamp an off-row marker onto unrelated text at the
           // terminal edge. Layout must provide an addressable cursor cell.
           if (col < this.termCols) cursor = { row, col }

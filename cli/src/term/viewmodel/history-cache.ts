@@ -66,7 +66,7 @@ export class HistoryRenderCache {
     } else if (this.count < history.length) {
       const newLines = history.slice(this.count)
       const appended = blocksToLines(buildOutputBlocks(newLines, { prevKind: this.prevKind, columns }))
-      if (appended.length > 0) this.lines = this.lines.concat(appended)
+      for (const line of appended) this.lines.push(line)
       this.prevKind = advancePrevKind(this.prevKind, newLines)
       this.count = history.length
     }

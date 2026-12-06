@@ -1,21 +1,14 @@
 /// Try to parse JSON, repairing malformed input only when it looks like JSON.
 ///
 /// LLMs sometimes produce truncated or slightly invalid JSON for tool call
-/// arguments (trailing commas, missing closing braces, etc.). This function
-/// attempts a standard parse first, and only falls back to repair when the
-/// input starts with `{`, `[`, or `"` — i.e., it actually looks like JSON.
+/// arguments (trailing commas, missing closing braces, unclosed strings, etc.).
+/// This function attempts a standard parse first, and only falls back to a
+/// single-pass O(N) structural repair when the input starts with `{`, `[`, or
+/// `"` — i.e., it actually looks like JSON.
 ///
-/// Non-JSON strings (plain text, markdown, etc.) are never "repaired" into
-/// JSON — the original parse error is returned instead.
-///
-/// Repair is also rejected when it changes the top-level shape of the value.
-/// `jsonrepair` wraps concatenated top-level values (`{..}{..}`) into an
-/// array, which turns "several tool calls' arguments landed in one buffer"
-/// into a plausible-looking array that later fails schema validation with a
-/// misleading "do not wrap arguments in an array" message. Input that starts
-/// with `{` must repair to an object, `[` to an array, `"` to a string;
-/// anything else is treated as unrecoverable and the original parse error is
-/// returned so callers fall back to their empty-object default.
+/// Non-JSON strings (plain text, markdown, etc.) and concatenated top-level
+/// objects (`{..}{..}`) are never "repaired" into an array — the original parse
+/// error is returned instead.
 pub fn try_repair_json(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
     // Fast path: standard parse
     let err = match serde_json::from_str(raw) {
@@ -27,7 +20,8 @@ pub fn try_repair_json(raw: &str) -> Result<serde_json::Value, serde_json::Error
         return Err(err);
     };
 
-    match jsonrepair::repair_to_value(raw, &jsonrepair::Options::default()) {
+    let candidate = repair_json_single_pass(raw);
+    match serde_json::from_str::<serde_json::Value>(&candidate) {
         Ok(v) if shape_matches_lead(lead, &v) => {
             tracing::warn!(
                 raw_len = raw.len(),
@@ -47,6 +41,94 @@ pub fn try_repair_json(raw: &str) -> Result<serde_json::Value, serde_json::Error
             Err(err)
         }
         Err(_) => Err(err),
+    }
+}
+
+/// Strictly O(N), panic-free, terminating single-pass structural JSON repair:
+/// - escapes raw `\n`/`\r`/`\t` inside string literals
+/// - removes trailing commas immediately before `}` or `]` (or EOF)
+/// - closes an unclosed trailing string (stripping any dangling `\`)
+/// - closes unclosed `{` / `[` delimiters in LIFO order
+fn repair_json_single_pass(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut out = String::with_capacity(trimmed.len().saturating_add(16));
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for ch in trimmed.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+                out.push(ch);
+                continue;
+            }
+            match ch {
+                '\\' => {
+                    escaped = true;
+                    out.push(ch);
+                }
+                '"' => {
+                    in_string = false;
+                    out.push(ch);
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                other => out.push(other),
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push('"');
+            }
+            '{' => {
+                stack.push('}');
+                out.push('{');
+            }
+            '[' => {
+                stack.push(']');
+                out.push('[');
+            }
+            '}' | ']' => {
+                strip_trailing_comma(&mut out);
+                if stack.last() == Some(&ch) {
+                    stack.pop();
+                }
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+
+    if in_string {
+        if escaped {
+            // Drop dangling backslash before closing quote.
+            out.pop();
+        }
+        out.push('"');
+    }
+
+    strip_trailing_comma(&mut out);
+    if out.trim_end().ends_with(':') {
+        out.push_str("null");
+    }
+
+    while let Some(close) = stack.pop() {
+        strip_trailing_comma(&mut out);
+        out.push(close);
+    }
+
+    out
+}
+
+fn strip_trailing_comma(out: &mut String) {
+    let trimmed_len = out.trim_end().len();
+    if out[..trimmed_len].ends_with(',') {
+        out.truncate(trimmed_len - 1);
     }
 }
 

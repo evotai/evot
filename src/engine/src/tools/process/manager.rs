@@ -385,11 +385,11 @@ impl ProcessManager {
             .write()
             .insert(task_id.clone(), Arc::clone(&task));
 
-        let stdout_task = stdout.map(|pipe| {
+        let mut stdout_task = stdout.map(|pipe| {
             let output = Arc::clone(&task.output);
             tokio::spawn(read_output(pipe, output))
         });
-        let stderr_task = stderr.map(|pipe| {
+        let mut stderr_task = stderr.map(|pipe| {
             let output = Arc::clone(&task.output);
             tokio::spawn(read_output(pipe, output))
         });
@@ -434,15 +434,24 @@ impl ProcessManager {
                 }
             };
 
-            let _ = tokio::time::timeout(IO_DRAIN_TIMEOUT, async {
-                if let Some(handle) = stdout_task {
+            if tokio::time::timeout(IO_DRAIN_TIMEOUT, async {
+                if let Some(handle) = stdout_task.as_mut() {
                     let _ = handle.await;
                 }
-                if let Some(handle) = stderr_task {
+                if let Some(handle) = stderr_task.as_mut() {
                     let _ = handle.await;
                 }
             })
-            .await;
+            .await
+            .is_err()
+            {
+                if let Some(handle) = stdout_task {
+                    handle.abort();
+                }
+                if let Some(handle) = stderr_task {
+                    handle.abort();
+                }
+            }
             task.output.lock().finish();
 
             let exit_code = match wait_result {

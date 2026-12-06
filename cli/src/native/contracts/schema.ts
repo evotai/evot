@@ -93,11 +93,17 @@ export function array<T>(schema: Schema<T>): Schema<T[]> {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-export function object<const S extends Record<string, Schema<unknown>>>(fields: S): Schema<{ [K in keyof S]: Infer<S[K]> }> {
+type Prettify<T> = { [K in keyof T]: T[K] } & {}
+type ObjectShape<S extends Record<string, Schema<unknown>>> = Prettify<
+  { [K in keyof S as undefined extends Infer<S[K]> ? never : K]: Infer<S[K]> } &
+  { [K in keyof S as undefined extends Infer<S[K]> ? K : never]?: Exclude<Infer<S[K]>, undefined> }
+>
+
+export function object<const S extends Record<string, Schema<unknown>>>(fields: S): Schema<ObjectShape<S>> {
   return { read(value, path) {
     if (!isRecord(value)) invalid(path)
     for (const [key, schema] of Object.entries(fields)) schema.read(value[key], `${path}.${key}`)
-    return value as { [K in keyof S]: Infer<S[K]> }
+    return value as ObjectShape<S>
   } }
 }
 /** A JSON object used as a map: every value matches `schema`. */

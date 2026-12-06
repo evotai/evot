@@ -26,7 +26,6 @@ export const runAcp = binding.runAcp
 export const startServerBackground = binding.startServerBackground
 export const consolePort = binding.consolePort
 export const drainServerBackground = binding.drainServerBackground
-export const stopServerBackground = binding.stopServerBackground
 export const fastExit = binding.fastExit
 export const reapExitedChildren = binding.reapExitedChildren
 export const authBegin = binding.authBegin

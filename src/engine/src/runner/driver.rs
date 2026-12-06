@@ -25,6 +25,7 @@ use super::tool_exec::build_tool_definitions;
 use super::tool_exec::execute_tool_calls;
 use super::tool_exec::fail_tool_calls;
 use super::tool_exec::skip_tool_call_doom_loop;
+use super::tool_exec::ToolExecEnv;
 use crate::context::ContextTracker;
 use crate::context::ExecutionTracker;
 use crate::context::SharedExecutionTracker;
@@ -265,6 +266,7 @@ async fn run_loop(
                 &mut compaction_controller,
                 &mut context_tracker,
                 &mut context.messages,
+                &context.tools,
                 CompactionCheckInput {
                     assistant_message: &previous_assistant,
                     config,
@@ -509,6 +511,7 @@ async fn run_loop(
                     &mut compaction_controller,
                     &mut context_tracker,
                     &mut context.messages,
+                    &context.tools,
                     CompactionCheckInput {
                         assistant_message: &message,
                         config,
@@ -601,24 +604,26 @@ async fn run_loop(
                 .await;
             } else {
                 let execution = execute_tool_calls(
-                    &context.tools,
+                    ToolExecEnv {
+                        tools: &context.tools,
+                        tx,
+                        cancel,
+                        cwd: &context.cwd,
+                        path_guard: &context.path_guard,
+                        spill: &config.spill,
+                        idle_clock: idle_clock.as_ref(),
+                        supports_image: config
+                            .model_config
+                            .as_ref()
+                            .map(|m| m.supports_image())
+                            .unwrap_or(true),
+                    },
                     &tool_calls,
-                    tx,
-                    cancel,
                     config
                         .get_steering_messages
                         .as_ref()
                         .filter(|_| !segment_tool),
                     &config.tool_execution,
-                    &context.cwd,
-                    &context.path_guard,
-                    &config.spill,
-                    idle_clock.as_ref(),
-                    config
-                        .model_config
-                        .as_ref()
-                        .map(|m| m.supports_image())
-                        .unwrap_or(true),
                 )
                 .await;
 
@@ -692,6 +697,7 @@ async fn run_loop(
                     &mut compaction_controller,
                     &mut context_tracker,
                     &mut context.messages,
+                    &context.tools,
                     CompactionCheckInput {
                         assistant_message: &message,
                         config,
@@ -778,6 +784,7 @@ async fn run_loop(
             &mut compaction_controller,
             &mut context_tracker,
             &mut context.messages,
+            &context.tools,
             CompactionCheckInput {
                 assistant_message: &message,
                 config,

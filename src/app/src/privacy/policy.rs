@@ -1,7 +1,9 @@
 //! The user's privacy settings (persisted) and the policy compiled from them.
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
@@ -95,6 +97,9 @@ pub(super) enum Mode {
     Upload,
 }
 
+type FindCacheKey = ([u8; 32], bool, Option<String>);
+const FIND_CACHE_MAX_ENTRIES: usize = 2048;
+
 /// Settings compiled for scanning, over the merged rule packs.
 pub(super) struct Policy {
     pub enabled: bool,
@@ -103,6 +108,7 @@ pub(super) struct Policy {
     actions: BTreeMap<String, Action>,
     allow: Vec<String>,
     terms: Option<Regex>,
+    find_cache: Mutex<HashMap<FindCacheKey, Vec<super::scan::Span>>>,
 }
 
 impl Policy {
@@ -140,7 +146,34 @@ impl Policy {
                 .filter(|v| !v.is_empty())
                 .collect(),
             terms,
+            find_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(super) fn get_cached_find(
+        &self,
+        digest: [u8; 32],
+        sensitive: bool,
+        field: Option<&str>,
+    ) -> Option<Vec<super::scan::Span>> {
+        let cache = self.find_cache.lock();
+        cache
+            .get(&(digest, sensitive, field.map(str::to_string)))
+            .cloned()
+    }
+
+    pub(super) fn insert_cached_find(
+        &self,
+        digest: [u8; 32],
+        sensitive: bool,
+        field: Option<&str>,
+        spans: Vec<super::scan::Span>,
+    ) {
+        let mut cache = self.find_cache.lock();
+        if cache.len() >= FIND_CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert((digest, sensitive, field.map(str::to_string)), spans);
     }
 
     pub fn covers(&self, category: Category) -> bool {

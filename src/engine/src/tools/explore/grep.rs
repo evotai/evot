@@ -377,46 +377,64 @@ fn search_one_file(
     context: usize,
     per_file_cap: usize,
 ) -> Option<FileHits> {
-    let mut searcher = SearcherBuilder::new()
-        .line_number(true)
-        .multi_line(opts.multiline)
-        .before_context(context)
-        .after_context(context)
-        .binary_detection(BinaryDetection::quit(b'\x00'))
-        .build();
+    use std::cell::RefCell;
 
-    if opts.files_with_matches {
-        let mut matched = false;
-        let sink = FilesWithMatchesSink {
-            matched: &mut matched,
+    thread_local! {
+        static THREAD_SEARCHER: RefCell<Option<(bool, usize, grep::searcher::Searcher)>> =
+            const { RefCell::new(None) };
+    }
+
+    THREAD_SEARCHER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let needs_rebuild = match slot.as_ref() {
+            Some((ml, ctx, _)) => *ml != opts.multiline || *ctx != context,
+            None => true,
+        };
+        if needs_rebuild {
+            let built = SearcherBuilder::new()
+                .line_number(true)
+                .multi_line(opts.multiline)
+                .before_context(context)
+                .after_context(context)
+                .binary_detection(BinaryDetection::quit(b'\x00'))
+                .build();
+            *slot = Some((opts.multiline, context, built));
+        }
+        let (_, _, searcher) = slot.as_mut()?;
+
+        if opts.files_with_matches {
+            let mut matched = false;
+            let sink = FilesWithMatchesSink {
+                matched: &mut matched,
+            };
+            let _ = searcher.search_path(matcher, path, sink);
+            return matched.then(|| FileHits {
+                rel: rel.to_string(),
+                lines: Vec::new(),
+                matched: true,
+            });
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut count = 0usize;
+        let mut last_line: Option<u64> = None;
+        let sink = GrepSink {
+            rel,
+            lines: &mut lines,
+            count: &mut count,
+            per_file_cap,
+            last_line: &mut last_line,
+            context_gap: context > 0,
         };
         let _ = searcher.search_path(matcher, path, sink);
-        return matched.then(|| FileHits {
+        if lines.is_empty() {
+            return None;
+        }
+        Some(FileHits {
             rel: rel.to_string(),
-            lines: Vec::new(),
+            lines,
             matched: true,
-        });
-    }
-
-    let mut lines: Vec<String> = Vec::new();
-    let mut count = 0usize;
-    let mut last_line: Option<u64> = None;
-    let sink = GrepSink {
-        rel,
-        lines: &mut lines,
-        count: &mut count,
-        per_file_cap,
-        last_line: &mut last_line,
-        context_gap: context > 0,
-    };
-    let _ = searcher.search_path(matcher, path, sink);
-    if lines.is_empty() {
-        return None;
-    }
-    Some(FileHits {
-        rel: rel.to_string(),
-        lines,
-        matched: true,
+        })
     })
 }
 

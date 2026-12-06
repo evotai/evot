@@ -1,6 +1,13 @@
-import stringWidth from 'string-width'
 import { parsePasteRefs } from './paste_refs.js'
 import { graphemeSegmenter } from '../../ui/grapheme.js'
+
+function segmentWidth(segment: string): number {
+  if (segment.length === 1) {
+    const code = segment.charCodeAt(0)
+    if (code >= 0x20 && code <= 0x7e) return 1
+  }
+  return Bun.stringWidth(segment)
+}
 
 export interface TextSegment {
   text: string
@@ -29,7 +36,7 @@ export function segmentEditorText(text: string): TextSegment[] {
         text: ref.match,
         start: ref.start,
         end: ref.end,
-        width: stringWidth(ref.match),
+        width: Bun.stringWidth(ref.match),
         atomic: true,
       })
       offset = ref.end
@@ -45,7 +52,7 @@ export function segmentEditorText(text: string): TextSegment[] {
         text: item.segment,
         start,
         end: segmentEnd,
-        width: stringWidth(item.segment),
+        width: segmentWidth(item.segment),
         atomic: false,
       })
     }
@@ -123,7 +130,7 @@ export function wrapEditorText(text: string, maxWidth: number): TextChunk[] {
     text: item.segment,
     start: item.index,
     end: item.index + item.segment.length,
-    width: stringWidth(item.segment),
+    width: segmentWidth(item.segment),
   }))
   const chunks: TextChunk[] = []
   let chunkStartIndex = 0

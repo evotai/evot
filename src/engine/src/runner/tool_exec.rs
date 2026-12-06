@@ -30,69 +30,38 @@ pub(super) struct ToolExecutionResult {
     pub steering_messages: Option<Vec<AgentMessage>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Shared execution environment forwarded across sequential, batched, and
+/// parallel tool dispatch without repeating 8–10 parameters at every hop.
+#[derive(Clone, Copy)]
+pub(super) struct ToolExecEnv<'a> {
+    pub tools: &'a [Box<dyn AgentTool>],
+    pub tx: &'a EventSink,
+    pub cancel: &'a tokio_util::sync::CancellationToken,
+    pub cwd: &'a std::path::Path,
+    pub path_guard: &'a Arc<PathGuard>,
+    pub spill: &'a Option<Arc<FsSpill>>,
+    pub idle_clock: Option<&'a crate::context::IdleClock>,
+    pub supports_image: bool,
+}
+
 pub(super) async fn execute_tool_calls(
-    tools: &[Box<dyn AgentTool>],
+    env: ToolExecEnv<'_>,
     tool_calls: &[(String, String, serde_json::Value)],
-    tx: &EventSink,
-    cancel: &tokio_util::sync::CancellationToken,
     get_steering: Option<&GetMessagesFn>,
     strategy: &ToolExecutionStrategy,
-    cwd: &std::path::Path,
-    path_guard: &Arc<PathGuard>,
-    spill: &Option<Arc<FsSpill>>,
-    idle_clock: Option<&crate::context::IdleClock>,
-    supports_image: bool,
 ) -> ToolExecutionResult {
     match strategy {
         ToolExecutionStrategy::Sequential => {
-            execute_sequential(
-                tools,
-                tool_calls,
-                tx,
-                cancel,
-                get_steering,
-                cwd,
-                path_guard,
-                spill,
-                idle_clock,
-                supports_image,
-            )
-            .await
+            execute_sequential(env, tool_calls, get_steering).await
         }
-        ToolExecutionStrategy::Parallel => {
-            execute_batch(
-                tools,
-                tool_calls,
-                tx,
-                cancel,
-                get_steering,
-                cwd,
-                path_guard,
-                spill,
-                idle_clock,
-                supports_image,
-            )
-            .await
-        }
+        ToolExecutionStrategy::Parallel => execute_batch(env, tool_calls, get_steering).await,
         ToolExecutionStrategy::Batched { size } => {
+            let batch_size = (*size).max(1);
             let mut results: Vec<Message> = Vec::new();
             let mut steering_messages: Option<Vec<AgentMessage>> = None;
 
-            for (batch_idx, batch) in tool_calls.chunks(*size).enumerate() {
-                let batch_result = execute_batch(
-                    tools,
-                    batch,
-                    tx,
-                    cancel,
-                    None,
-                    cwd,
-                    path_guard,
-                    spill,
-                    idle_clock,
-                    supports_image,
-                )
-                .await;
+            for (batch_idx, batch) in tool_calls.chunks(batch_size).enumerate() {
+                let batch_result = execute_batch(env, batch, None).await;
                 results.extend(batch_result.tool_results);
 
                 // Check steering between batches
@@ -101,10 +70,10 @@ pub(super) async fn execute_tool_calls(
                     if !steering.is_empty() {
                         steering_messages = Some(steering);
                         // Skip remaining batches
-                        let executed = (batch_idx + 1) * *size;
+                        let executed = (batch_idx + 1) * batch_size;
                         if executed < tool_calls.len() {
                             for (skip_id, skip_name, _) in &tool_calls[executed..] {
-                                results.push(skip_tool_call(skip_id, skip_name, tx).await);
+                                results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
                             }
                         }
                         break;
@@ -121,37 +90,16 @@ pub(super) async fn execute_tool_calls(
 }
 
 /// Execute tool calls one at a time, checking steering between each.
-#[allow(clippy::too_many_arguments)]
 async fn execute_sequential(
-    tools: &[Box<dyn AgentTool>],
+    env: ToolExecEnv<'_>,
     tool_calls: &[(String, String, serde_json::Value)],
-    tx: &EventSink,
-    cancel: &tokio_util::sync::CancellationToken,
     get_steering: Option<&GetMessagesFn>,
-    cwd: &std::path::Path,
-    path_guard: &Arc<PathGuard>,
-    spill: &Option<Arc<FsSpill>>,
-    idle_clock: Option<&crate::context::IdleClock>,
-    supports_image: bool,
 ) -> ToolExecutionResult {
     let mut results: Vec<Message> = Vec::new();
     let mut steering_messages: Option<Vec<AgentMessage>> = None;
 
     for (index, (id, name, args)) in tool_calls.iter().enumerate() {
-        let (msg, _is_error) = execute_single_tool(
-            tools,
-            id,
-            name,
-            args,
-            tx,
-            cancel,
-            cwd,
-            path_guard,
-            spill,
-            idle_clock,
-            supports_image,
-        )
-        .await;
+        let (msg, _is_error) = execute_single_tool(env, id, name, args).await;
         results.push(msg);
 
         // Check for steering — skip remaining tools if user interrupted
@@ -160,7 +108,7 @@ async fn execute_sequential(
             if !steering.is_empty() {
                 steering_messages = Some(steering);
                 for (skip_id, skip_name, _) in &tool_calls[index + 1..] {
-                    results.push(skip_tool_call(skip_id, skip_name, tx).await);
+                    results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
                 }
                 break;
             }
@@ -174,38 +122,16 @@ async fn execute_sequential(
 }
 
 /// Execute a batch of tool calls concurrently using futures::join_all.
-#[allow(clippy::too_many_arguments)]
 async fn execute_batch(
-    tools: &[Box<dyn AgentTool>],
+    env: ToolExecEnv<'_>,
     tool_calls: &[(String, String, serde_json::Value)],
-    tx: &EventSink,
-    cancel: &tokio_util::sync::CancellationToken,
     get_steering: Option<&GetMessagesFn>,
-    cwd: &std::path::Path,
-    path_guard: &Arc<PathGuard>,
-    spill: &Option<Arc<FsSpill>>,
-    idle_clock: Option<&crate::context::IdleClock>,
-    supports_image: bool,
 ) -> ToolExecutionResult {
     use futures::future::join_all;
 
     let futures: Vec<_> = tool_calls
         .iter()
-        .map(|(id, name, args)| {
-            execute_single_tool(
-                tools,
-                id,
-                name,
-                args,
-                tx,
-                cancel,
-                cwd,
-                path_guard,
-                spill,
-                idle_clock,
-                supports_image,
-            )
-        })
+        .map(|(id, name, args)| execute_single_tool(env, id, name, args))
         .collect();
 
     let batch_results = join_all(futures).await;
@@ -231,20 +157,22 @@ async fn execute_batch(
 }
 
 /// Execute a single tool call and emit events.
-#[allow(clippy::too_many_arguments)]
 async fn execute_single_tool(
-    tools: &[Box<dyn AgentTool>],
+    env: ToolExecEnv<'_>,
     id: &str,
     name: &str,
     args: &serde_json::Value,
-    tx: &EventSink,
-    cancel: &tokio_util::sync::CancellationToken,
-    cwd: &std::path::Path,
-    path_guard: &Arc<PathGuard>,
-    spill: &Option<Arc<FsSpill>>,
-    idle_clock: Option<&crate::context::IdleClock>,
-    supports_image: bool,
 ) -> (Message, bool) {
+    let ToolExecEnv {
+        tools,
+        tx,
+        cancel,
+        cwd,
+        path_guard,
+        spill,
+        idle_clock,
+        supports_image,
+    } = env;
     let tool = tools.iter().find(|t| t.matches_call_name(name));
 
     let preview_command = tool.and_then(|t| t.preview_command(args));

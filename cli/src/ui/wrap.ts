@@ -66,6 +66,8 @@ function graphemeWidth(segment: string): number {
   return width
 }
 
+const apcRegex = /\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g
+
 /** Visible width of a string in terminal columns (ANSI/OSC/APC stripped). */
 export function visibleWidth(str: string): number {
   if (str.length === 0) return 0
@@ -75,26 +77,9 @@ export function visibleWidth(str: string): number {
   if (cached !== undefined) return cached
 
   let clean = str
-  if (str.includes('\t')) clean = clean.replace(/\t/g, '   ')
-  if (clean.includes('\x1b')) {
-    let stripped = ''
-    let i = 0
-    while (i < clean.length) {
-      const ansi = extractAnsiCode(clean, i)
-      if (ansi) {
-        i += ansi.length
-        continue
-      }
-      stripped += clean[i]
-      i++
-    }
-    clean = stripped
-  }
-
-  let width = 0
-  for (const { segment } of graphemeSegmenter.segment(clean)) {
-    width += graphemeWidth(segment)
-  }
+  if (clean.includes('\t')) clean = clean.replace(/\t/g, '   ')
+  if (clean.includes('\x1b_')) clean = clean.replace(apcRegex, '')
+  const width = Bun.stringWidth(clean)
 
   if (widthCache.size >= WIDTH_CACHE_SIZE) {
     const firstKey = widthCache.keys().next().value
@@ -132,11 +117,25 @@ function extractAnsiCode(str: string, pos: number): { code: string, length: numb
   if (pos >= str.length || str[pos] !== '\x1b') return null
   const next = str[pos + 1]
 
-  // CSI: ESC [ ... final byte (m/G/K/H/J)
+  // CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
   if (next === '[') {
     let j = pos + 2
-    while (j < str.length && !/[mGKHJ]/.test(str[j]!)) j++
-    if (j < str.length) return { code: str.substring(pos, j + 1), length: j + 1 - pos }
+    while (j < str.length) {
+      const code = str.charCodeAt(j)
+      if (code >= 0x30 && code <= 0x3f) { j++; continue }
+      break
+    }
+    while (j < str.length) {
+      const code = str.charCodeAt(j)
+      if (code >= 0x20 && code <= 0x2f) { j++; continue }
+      break
+    }
+    if (j < str.length) {
+      const finalCode = str.charCodeAt(j)
+      if (finalCode >= 0x40 && finalCode <= 0x7e) {
+        return { code: str.substring(pos, j + 1), length: j + 1 - pos }
+      }
+    }
     return null
   }
 
@@ -403,7 +402,7 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): s
     const grapheme = seg.value
     if (!grapheme) continue
     const gw = graphemeWidth(grapheme)
-    if (currentWidth + gw > width) {
+    if (currentWidth > 0 && currentWidth + gw > width) {
       const lineEndReset = tracker.getLineEndReset()
       if (lineEndReset) currentLine += lineEndReset
       lines.push(currentLine)

@@ -68,11 +68,12 @@ impl FsStorage {
         &self,
         path: PathBuf,
         expected_seq: Option<u64>,
-        entries: Vec<TranscriptEntry>,
+        mut entries: Vec<TranscriptEntry>,
     ) -> Result<bool> {
         if entries.is_empty() {
             return Ok(true);
         }
+        deduplicate_compact_messages(&mut entries);
         let mut line = serde_json::to_vec(&entries)?;
         line.push(b'\n');
 
@@ -255,10 +256,10 @@ fn ensure_current_transcript_format(path: &Path) -> Result<()> {
             if first == b'[' {
                 return Ok(());
             }
-            drop(file);
-            let content = std::fs::read(path)?;
-            super::migrate::migrate_if_needed(path, content)?;
-            return Ok(());
+            return Err(unsupported_transcript(format!(
+                "expected '[' at start of {}",
+                path.display()
+            )));
         }
     }
 }
@@ -428,9 +429,12 @@ fn read_current_active_tail(path: &Path) -> Result<Vec<TranscriptEntry>> {
                     | crate::types::TranscriptItem::Marker { .. }
             )
         }) {
-            return Ok(entries.split_off(control_index));
+            let mut active = entries.split_off(control_index);
+            hydrate_compact_messages(&mut active);
+            return Ok(active);
         }
         if offset == 0 {
+            hydrate_compact_messages(&mut entries);
             return Ok(entries);
         }
         window = window.saturating_mul(2).min(file_len);
@@ -449,7 +453,57 @@ fn parse_current_transcript(content: &[u8]) -> Result<Vec<TranscriptEntry>> {
         entries.extend(batch);
     }
     validate_stored_sequence(&entries)?;
+    hydrate_compact_messages(&mut entries);
     Ok(entries)
+}
+
+/// Strip the redundant `messages` mirror from `Compact` entries before writing
+/// to disk whenever `engine_messages` is present and no rich UI-only tool
+/// `details` would be lost. Cuts on-disk `Compact` payload size in half.
+fn deduplicate_compact_messages(entries: &mut [TranscriptEntry]) {
+    use crate::types::TranscriptItem;
+
+    for entry in entries {
+        let TranscriptItem::Compact {
+            messages,
+            engine_messages,
+            ..
+        } = &mut entry.item
+        else {
+            continue;
+        };
+        if engine_messages.is_empty() || messages.is_empty() {
+            continue;
+        }
+        let has_rich_details = messages.iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::ToolResult { details, .. } if !details.is_null()
+            )
+        });
+        if !has_rich_details {
+            messages.clear();
+        }
+    }
+}
+
+/// Reconstruct omitted `Compact::messages` from canonical `engine_messages`.
+fn hydrate_compact_messages(entries: &mut [TranscriptEntry]) {
+    use crate::types::TranscriptItem;
+
+    for entry in entries {
+        if let TranscriptItem::Compact {
+            messages,
+            engine_messages,
+            ..
+        } = &mut entry.item
+        {
+            if messages.is_empty() && !engine_messages.is_empty() {
+                *messages =
+                    crate::session::conversation::convert::from_agent_messages(engine_messages);
+            }
+        }
+    }
 }
 
 fn validate_stored_batch(entries: &[TranscriptEntry]) -> Result<()> {

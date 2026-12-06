@@ -102,6 +102,7 @@ pub(super) async fn check_compaction(
     controller: &mut Option<CompactionController>,
     tracker: &mut ContextTracker,
     messages: &mut Vec<AgentMessage>,
+    tools: &[Box<dyn AgentTool>],
     input: CompactionCheckInput<'_>,
     cancel: CancellationToken,
     tx: &EventSink,
@@ -247,6 +248,11 @@ pub(super) async fn check_compaction(
     };
 
     let should_retry = response.action == AfterResponseAction::Retry;
+    if response.stats.is_some() {
+        for tool in tools {
+            tool.on_context_compacted();
+        }
+    }
     emit_compaction_events(ctrl, tracker, messages, &response, tx).await;
     should_retry
 }

@@ -10,8 +10,7 @@
  */
 
 import stripAnsi from 'strip-ansi'
-import stringWidth from 'string-width'
-import { wrapTextWithAnsi } from '../ui/wrap.js'
+import { visibleWidth, wrapTextWithAnsi } from '../ui/wrap.js'
 
 export const EOL = '\n'
 export const SAFETY_MARGIN = 4
@@ -22,7 +21,7 @@ export const CODE_FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/
 export const BOX_DRAWING_RE = /[\u2500-\u257f]/
 
 export function terminalDisplayWidth(text: string): number {
-  return stringWidth(stripAnsi(text))
+  return visibleWidth(text)
 }
 
 function safeTerminalColumns(): number {

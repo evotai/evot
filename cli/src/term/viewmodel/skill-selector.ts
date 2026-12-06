@@ -1,3 +1,4 @@
+import stringWidth from 'string-width'
 import { getTheme } from '../../ui/theme/index.js'
 import { clipDisplayText } from '../../ui/format.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
@@ -22,27 +23,49 @@ export function buildSkillSelectorLines(state: SelectorState, width: number, row
   if (state.focusIndex < start) start = state.focusIndex
   if (state.focusIndex >= start + budget) start = state.focusIndex - budget + 1
   const end = Math.min(state.items.length, start + budget)
+  const visible = state.items.slice(start, end).map(item => {
+    const child = Boolean(item.group && item.expanded === undefined)
+    const groupOpen = item.expanded !== undefined && (item.expanded || Boolean(state.query.trim()))
+    const prefix = item.expanded !== undefined ? (groupOpen ? '▾ ' : '▸ ') : child ? '    ' : ''
+    // Official source is already shown by the section heading; children inherit parent badges.
+    const badge = item.badge && item.badge !== 'official' && !child ? ` [${item.badge}]` : ''
+    return { item, child, prefix, badge, detail: !child ? (item.detail ?? '') : '' }
+  })
+  const detailCol = Math.max(0, ...visible.map(row => stringWidth(row.detail)))
+  const labelCol = Math.max(0, ...visible.filter(row => !row.child).map(row => stringWidth(row.prefix + row.item.label)))
+  const showDetails = detailCol > 0 && listWidth >= 2 + 8 + 2 + detailCol
+
   const list: string[] = []
   let category: string | undefined
-  for (let index = start; index < end; index++) {
-    const item = state.items[index]!
+  for (let offset = 0; offset < visible.length; offset++) {
+    const index = start + offset
+    const { item, child, prefix, badge, detail } = visible[offset]!
     const source = item.badge === 'official' ? 'Official' : 'Custom'
     if (source !== category) {
       if (category) list.push('')
       list.push(theme.accent.paint(`  ${source}`))
       category = source
     }
-    const child = Boolean(item.group && item.expanded === undefined)
     // Preserve package context when its parent has scrolled out of the window.
     if (index === start && child) list.push(muted(clip(`    ${item.group}/`, listWidth)))
-    const groupOpen = item.expanded !== undefined && (item.expanded || Boolean(state.query.trim()))
-    const prefix = item.expanded !== undefined ? (groupOpen ? '▾ ' : '▸ ') : child ? '    ' : ''
-    // Official source is already shown by the section heading; children inherit parent badges.
-    const badge = item.badge && item.badge !== 'official' && !child ? ` [${item.badge}]` : ''
-    const label = clip(prefix + item.label, listWidth - 2 - badge.length)
-    let text = styledLineToAnsi(buildSelectorRow({ ...item, label, detail: undefined }, {
-      highlighted: index === state.focusIndex, query: state.query,
-    }))
+    const badgeWidth = stringWidth(badge)
+    let text: string
+    if (showDetails && detail) {
+      const maxLabel = Math.max(1, listWidth - 2 - badgeWidth - 2 - detailCol)
+      const label = clip(prefix + item.label, maxLabel)
+      const labelPad = Math.max(0, Math.min(labelCol, maxLabel) - stringWidth(label))
+      const detailPad = Math.max(0, detailCol - stringWidth(detail))
+      text = styledLineToAnsi(buildSelectorRow({ ...item, label, detail }, {
+        highlighted: index === state.focusIndex,
+        query: state.query,
+        detailGap: ' '.repeat(labelPad + 2 + detailPad),
+      }))
+    } else {
+      const label = clip(prefix + item.label, listWidth - 2 - badgeWidth)
+      text = styledLineToAnsi(buildSelectorRow({ ...item, label, detail: undefined }, {
+        highlighted: index === state.focusIndex, query: state.query,
+      }))
+    }
     if (badge) text += theme.accent.paint(badge)
     list.push(text)
   }
@@ -62,6 +85,7 @@ export function buildSkillSelectorLines(state: SelectorState, width: number, row
   }
   if (selected) {
     append(preview[0] ?? selected.label, 1, theme.brandBold.paint)
+    if (preview[1]) append(preview[1], 2, muted)
     details.push('')
     append(preview[2] ?? 'No description available.', 3, theme.text.paint)
     if (preview[5]) {

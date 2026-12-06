@@ -1,4 +1,4 @@
-import { array, boolean, json, nullable, number, object, oneOf, optional, tagged, text, toolDetail, uint, type Infer } from './schema.js'
+import { array, boolean, json, nullable, object, oneOf, optional, tagged, text, toolDetail, uint, type Infer } from './schema.js'
 
 const usage = object({ input: uint, output: uint, cache_read: optional(uint), cache_write: optional(uint) })
 const metrics = object({ duration_ms: uint, ttfb_ms: uint, ttft_ms: uint, streaming_ms: uint, chunk_count: uint })
@@ -70,34 +70,6 @@ export const runPayloadSchemas = {
     activity: optional(nullable(oneOf('waiting', 'generating'))),
   }),
   context_compaction_completed: object({ reason, result: compactionResult, summary: optional(nullable(text)), context_window: optional(uint), will_retry: optional(boolean) }),
-  // Retired events are decoded for historical payloads, never acted on.
-  tool_calls_reviewed: object({
-    calls: array(object({ tool_call_id: text, tool_name: text, arguments: text, relevance: number })),
-  }),
-  context_pruned: object({
-    decided: optional(nullable(object({
-      verdicts: array(object({
-        call_id: text, tool_name: text, arguments: text,
-        decision: oneOf('keep', 'truncate', 'remove'),
-        keep_call: optional(nullable(number)), keep_result: optional(nullable(number)),
-        saves_tokens: uint,
-      })),
-      context_tokens: uint, pending_tokens: uint, requests: uint, elapsed_ms: uint,
-      // Evidence for the verdicts; studied offline, not rendered.
-      user_requests: optional(array(object({
-        message_index: uint, text, probability: optional(nullable(number)), in_play: boolean,
-      }))),
-      batches: optional(array(object({ from: uint, to: uint, state_tokens: uint, call_ids: array(text) }))),
-    }))),
-    applied: optional(nullable(object({
-      removed: uint, truncated: uint, skipped: uint,
-      before_tokens: uint, after_tokens: uint, before_messages: uint, after_messages: uint,
-      // `savings` / `cold_cache` were emitted before the prune threshold
-      // existed; events persisted then must still decode.
-      trigger: oneOf('run_end', 'threshold', 'before_compaction', 'manual', 'savings', 'cold_cache'),
-    }))),
-    context_window: optional(uint),
-  }),
   run_finished: object({
     text, usage, turn_count: uint, duration_ms: uint, transcript_count: uint,
     compact_history: optional(array(object({ level: uint, from_tokens: uint, to_tokens: uint, action_map: text }))),

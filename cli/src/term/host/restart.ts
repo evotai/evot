@@ -33,6 +33,9 @@ export interface RestartDeps {
   readonly scrollback: Pick<ScrollbackController, 'commitSystem'>
   /** Tear down and exec the installed binary with `handoff` added to its environment. */
   readonly restartAfterCleanup: (handoff?: Record<string, string>) => void
+  /** Optional timing overrides for deterministic fast tests. */
+  readonly pollMs?: number
+  readonly handoverDelayMs?: number
 }
 
 export type RestartCommand = 'safe' | 'now' | 'cancel'
@@ -88,7 +91,7 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
     if (st.restartPoll) return
     st.restartPoll = setInterval(() => {
       if (st.restartPending && !st.restarting && waitingFor() === null) begin()
-    }, POLL_MS)
+    }, deps.pollMs ?? POLL_MS)
     st.restartPoll.unref?.()
   }
 
@@ -145,7 +148,7 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
   function begin() {
     if (st.restarting) return
     st.restarting = true
-    setTimeout(() => perform('safe'), HANDOVER_DELAY_MS).unref?.()
+    setTimeout(() => perform('safe'), deps.handoverDelayMs ?? HANDOVER_DELAY_MS).unref?.()
   }
 
   function requestSafe(fromPeer: boolean): RestartReply {

@@ -56,6 +56,7 @@ pub struct BashTool {
     /// Directories the OS sandbox allows the child process to access.
     pub sandbox_dirs: Option<Vec<PathBuf>>,
     process_manager: Arc<ProcessManager>,
+    explicit_bg_start_lock: tokio::sync::Mutex<()>,
     background_enabled: bool,
     foreground_wait: Option<Duration>,
 }
@@ -77,6 +78,7 @@ impl Default for BashTool {
             envs: Vec::new(),
             sandbox_dirs: None,
             process_manager: Arc::new(ProcessManager::new()),
+            explicit_bg_start_lock: tokio::sync::Mutex::new(()),
             background_enabled: false,
             foreground_wait: NO_FOREGROUND_WAIT,
         }
@@ -268,6 +270,11 @@ impl AgentTool for BashTool {
         // shell at once, and a yield or an elapsed deadline hands back a command
         // that is already running. Refusing those would kill live work or strand
         // the caller, so only an explicit request is capped.
+        let _explicit_bg_guard = if run_in_background {
+            Some(self.explicit_bg_start_lock.lock().await)
+        } else {
+            None
+        };
         if run_in_background {
             let already_backgrounded = self.process_manager.summaries().iter().any(|summary| {
                 matches!(
@@ -326,6 +333,7 @@ impl AgentTool for BashTool {
                 background_on_timeout: self.background_enabled,
             })
             .await?;
+        drop(_explicit_bg_guard);
 
         if run_in_background {
             // No wait elapsed: backgrounding was the request, not an outcome.
