@@ -167,9 +167,22 @@ export class ConversationTail {
       this.offset++
     }
   }
-  append(role: RemoteMessage['role'], text: string, photoId?: string): void {
+  /** First line of the latest user prompt, labelling that run's change review. */
+  lastUserText = ''
+  append(role: RemoteMessage['role'], text: string, photoId?: string): RemoteMessage | undefined {
     if (role === 'user' && !this.openingTitle) this.openingTitle = openingTitle(text)
-    if (text.trim()) this.push({ role, text: boundedText(text), ...(photoId ? {photoId} : {}) })
+    if (role === 'user') this.lastUserText = openingTitle(text)
+    if (!text.trim()) return undefined
+    const message: RemoteMessage = { role, text: boundedText(text), ...(photoId ? {photoId} : {}) }
+    this.push(message)
+    return message
+  }
+  /** A run's changes arrive after its footer; replace that row, if it is still in the tail. */
+  attachChanges(footer: RemoteMessage, changes: NonNullable<RemoteMessage['changes']>) {
+    const row = this.rows.find(r => r.compact === footer)
+    if (!row) return
+    const message = { ...footer, changes }
+    row.compact = row.expanded = message
   }
   commitCommand(lines: readonly OutputLine[], replacedStatus = false) {
     const message = commandNotice(lines)

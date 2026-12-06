@@ -1,6 +1,9 @@
 // Standalone review document. Never poll: keep the reviewed snapshot until Refresh.
 const el = id => document.getElementById(id), params = new URLSearchParams(location.search);
 const terminal = params.get('terminal'), dark = params.get('theme') === 'dark';
+// A run's review (from its changes card) instead of the working tree; `file` picks a name to open first.
+const turn = params.get('turn'), focusFile = params.get('file');
+let focused = false;
 document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 let split = matchMedia('(min-width: 850px)').matches, snapshot;
 // Import only passive diff layout nodes. Repository content cannot supply links,
@@ -64,7 +67,8 @@ function paint() {
   let added = 0, deleted = 0, counted = 0;
   paintLayoutButtons();
   el('folder').textContent = [snapshot.folder,snapshot.branch].filter(Boolean).join(' · ');
-  el('message').textContent = snapshot.message || (snapshot.files.length ? '' : 'Working tree clean.');
+  el('message').textContent = snapshot.message || (snapshot.files.length ? '' : turn ? 'No file changes in this run.' : 'Working tree clean.');
+  if (turn) { document.querySelector('h1').textContent = 'Changes in this run'; if (snapshot.turn) el('folder').textContent = snapshot.turn; }
   for (const [i,file] of snapshot.files.entries()) {
     const row = document.createElement('section'), bar = document.createElement('div'), title = document.createElement('button'), body = document.createElement('div');
     row.className = 'file'; bar.className = 'file-bar'; title.className = 'file-toggle'; body.className = 'file-body';
@@ -82,6 +86,11 @@ function paint() {
     row.append(bar,body); files.append(row); jump.add(new Option(file.name,String(i)));
   }
   paintTotal(added,deleted,counted);
+  if (focusFile && !focused) {
+    focused = true;
+    const index = snapshot.files.findIndex(f => f.name === focusFile);
+    if (index >= 0) requestAnimationFrame(() => jumpTo(index));
+  }
 }
 function paintLayoutButtons() {
   el('unified').setAttribute('aria-pressed',String(!split)); el('split').setAttribute('aria-pressed',String(split));
@@ -90,7 +99,7 @@ async function refresh() {
   el('refresh').disabled = true; el('message').textContent = 'Loading changes…';
   try {
     const token = sessionStorage.getItem('evot.remote'); if (!token || !terminal) throw Error('Open Changes from a connected chat.');
-    const r = await fetch('/changes/snapshot',{headers:{Authorization:'Bearer '+token,'X-Evot-Terminal':terminal},cache:'no-store',signal:AbortSignal.timeout(20000)});
+    const r = await fetch('/changes/snapshot' + (turn ? '?' + new URLSearchParams({turn}) : ''),{headers:{Authorization:'Bearer '+token,'X-Evot-Terminal':terminal},cache:'no-store',signal:AbortSignal.timeout(20000)});
     if (!r.ok) {
       if ([401,403,409].includes(r.status)) { snapshot=null; for (const id of ['files','jump','count','total','folder']) el(id).replaceChildren(); el('jump').hidden=el('layout').hidden=true; }
       throw Error(r.status===404 ? 'Update the selected evot window to review changes.' : r.status===401 ? 'Reconnect in chat to review changes.' : 'Changes unavailable. Return to chat or try again.');

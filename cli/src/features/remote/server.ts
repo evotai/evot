@@ -1,4 +1,5 @@
 import { phoneBuild, phonePage, phoneScriptHash, phoneStyleHash } from './assets.js'
+import { TURN_ID } from './turn-changes.js'
 import { reviewPage } from './review-page.js'
 import { stateStream } from './state-stream.js'
 import { validTerminal } from './discovery.js'
@@ -98,7 +99,9 @@ export function listenRemote(
       if (path === '/changes/snapshot') {
         if (req.method !== 'GET') return fail(405,'Method not allowed')
         if (!target || !workspace || !shared()) return fail(409,'Window no longer shared.')
-        const response = other ? await workspace.bus.request(other,'/changes') : host.changes ? Response.json(await host.changes()) : null
+        const turn = url.searchParams.get('turn') ?? undefined
+        if (turn !== undefined && !TURN_ID.test(turn)) return fail(400,'Invalid change review.')
+        const response = other ? await workspace.bus.request(other,'/changes',undefined,undefined,turn) : host.changes ? Response.json(await host.changes(turn)) : null
         if (!authorized() || !shared()) return unauthorized()
         if (!response || response.status === 404) return fail(404,'Update the selected evot window to review changes.')
         if (!response.ok) return fail(response.status,'Window no longer available.')

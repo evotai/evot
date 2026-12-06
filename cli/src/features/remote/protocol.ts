@@ -22,6 +22,8 @@ export interface RemoteMessage {
   blocks?: RemoteBlock[]
   /** Optional presentation; earlier phones use `text`, `styled` and `link`. */
   command?: { styled?: true; link?: string; spans?: NoticeSpan[]; list?: CommandList }
+  /** On a run footer: what that run changed in the Git work tree. `id` opens its review. */
+  changes?: import('./turn-changes.js').TurnChangeSummary
 }
 export interface RemoteQuestion {
   header: string
@@ -149,7 +151,7 @@ export type RemoteAction = { generation: number } & (
 export interface RemoteHost {
   snapshot(backgroundView?: string): RemoteSnapshot
   /** Only on explicit review; older terminals have no working-tree endpoint. */
-  changes?(): Promise<import('./worktree-review.js').WorktreeReview>
+  changes?(turn?: string): Promise<import('./worktree-review.js').WorktreeReview>
   /** Synchronous admission: never await completion of the run in an HTTP request. */
   act(action: RemoteAction): void
 }

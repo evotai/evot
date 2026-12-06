@@ -11,29 +11,35 @@ export function reviewNavigation(dialog, button, target) {
   let showing = null;
   function sync() {
     const terminal = target();
-    const wanted = terminal && terminal === history.state?.reviewTerminal ? terminal : null;
-    if (wanted === showing) return;
-    showing = wanted;
+    const state = history.state;
+    const wanted = terminal && terminal === state?.reviewTerminal ? terminal : null;
+    // One run's changes (a card's Review) or the whole working tree (the header button).
+    const key = wanted && JSON.stringify([wanted, state.reviewTurn ?? null, state.reviewFile ?? null]);
+    if (key === showing) return;
+    showing = key;
     dialog.replaceChildren();
     if (!wanted) { if (dialog.open) dialog.close(); return; }
     const frame = document.createElement('iframe');
-    frame.title = 'Working tree changes';
+    frame.title = state.reviewTurn ? 'Changes from this run' : 'Working tree changes';
     const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-    frame.src = '/changes?' + new URLSearchParams({terminal:wanted,theme});
+    frame.src = '/changes?' + new URLSearchParams({terminal:wanted, theme,
+      ...(state.reviewTurn ? {turn:state.reviewTurn} : {}), ...(state.reviewFile ? {file:state.reviewFile} : {})});
     dialog.append(frame);
     if (!dialog.open) dialog.showModal();
   }
-  button.onclick = () => {
+  function open(turn, file) {
     if (!target()) return;
     const url = new URL(location.href);
     url.searchParams.set('changes','');
-    history.pushState({...history.state, reviewTerminal:target()}, '', url.href);
+    const {reviewTurn:_t, reviewFile:_f, ...rest} = history.state ?? {};
+    history.pushState({...rest, reviewTerminal:target(), ...(turn ? {reviewTurn:turn} : {}), ...(file ? {reviewFile:file} : {})}, '', url.href);
     sync();
-  };
+  }
+  button.onclick = () => open();
   window.addEventListener('popstate',sync);
   window.addEventListener('message',e=>{
     if (e.origin===location.origin && e.source===dialog.firstChild?.contentWindow && e.data==='evot-close-changes') history.back();
   });
   dialog.addEventListener('cancel',e=>{e.preventDefault();history.back();});
-  return sync;
+  return Object.assign(sync, { open });
 }

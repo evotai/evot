@@ -2,6 +2,7 @@ import type { TerminalBus } from '../../features/remote/discovery.js'
 import type { SharedEnvironment } from '../../features/remote/environment.js'
 import type { RemoteSessionSearch } from '../../features/remote/protocol.js'
 import { ConversationTail } from '../app/remote/conversation.js'
+import { TurnChanges } from '../../features/remote/turn-changes.js'
 import { createInitialState } from '../app/run/state.js'
 import { createPendingQueueState } from '../app/queue/pending-queue.js'
 import { createSpinnerState, setSpinnerPhase } from '../widgets/spinner.js'
@@ -172,6 +173,8 @@ export interface ReplState {
   /** The checkpoint is written and the process is handing over. */
   restarting: boolean
   readonly conversationTail: ConversationTail
+  /** Per-run Git snapshots behind the phone's "files changed" cards. */
+  readonly turnChanges: TurnChanges
   // Dashboard state
   serviceHost: { scope: string; port: number; controller: ServiceHost } | null
   /** Last service-host failure shown, so a fault that repeats every tick is reported once. */
@@ -289,6 +292,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     nextSessionSearchId: 0,
     remoteSessionSearch: null,
     conversationTail: new ConversationTail(),
+    turnChanges: new TurnChanges(),
     serviceHost: null, serviceHostError: null, serverState: null,
     updateAvailable: null,
     updateStatus: 'idle',

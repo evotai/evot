@@ -162,6 +162,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   // use, so a controller sees a later-declared service exactly as a closure would.
   const host: ReplHost = {
     get agent() { return agent },
+    cwd: () => agent.cwd,
     get activity() { return activity },
     get remoteCtl() { return remoteCtl },
     get restartCtl() { return restartCtl },

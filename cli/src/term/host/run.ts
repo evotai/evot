@@ -250,6 +250,12 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     let terminalError = false
     let finished = false
     try {
+      // A paired window records the tree before the agent can touch it, so the
+      // phone can review exactly what this run changed.
+      if (st.terminalBus) {
+        await st.turnChanges.begin(deps.agent.cwd)
+        if (!ownsRun(generation)) { prebuiltStream?.abort(); return false }
+      }
       const stream = prebuiltStream
         ?? await deps.agent.query(text, st.sessionId ?? undefined, 'interactive', contentJson, JSON.stringify(hostToolExtension?.specs ?? HOST_TOOL_SPECS))
       if (!ownsRun(generation)) {

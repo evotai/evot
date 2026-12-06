@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { TURN_ID } from './turn-changes.js'
 import { unlinkSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -114,7 +115,9 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
       }
       if (!allowed()) return new Response(null, { status: 403 })
       if (req.method === 'GET' && path === '/changes' && host.changes) {
-        const review = await host.changes()
+        const turn = req.headers.get('x-evot-turn')
+        if (turn !== null && !TURN_ID.test(turn)) return new Response(null, { status: 400 })
+        const review = await host.changes(turn ?? undefined)
         return allowed() ? Response.json(review) : new Response(null,{status:403})
       }
       if (req.method === 'GET' && path === '/state')
@@ -133,10 +136,10 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         status: e instanceof RemoteConflict ? 409 : 503,
       }),
   })
-  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action', body?: unknown, background?: string) {
-    return requestInScope(terminal, path, routerScope || scope || '', body, background)
+  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action', body?: unknown, background?: string, turn?: string) {
+    return requestInScope(terminal, path, routerScope || scope || '', body, background, turn)
   }
-  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string) {
+  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string, turn?: string) {
     if (!validTerminal(terminal)) throw new RemoteConflict('Invalid terminal.')
     const ticket = routerScope ? permits.issue(terminal, path) : null
     try {
@@ -146,6 +149,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
           'x-evot-scope': requestedScope,
           ...(ticket ? { 'x-evot-relay': ticket } : {}),
           ...(background ? { 'x-evot-background': background } : {}),
+          ...(turn ? { 'x-evot-turn': turn } : {}),
         },
         method: body ? 'POST' : 'GET',
         body: body ? JSON.stringify(body) : undefined,

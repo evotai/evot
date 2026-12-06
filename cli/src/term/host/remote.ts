@@ -227,7 +227,12 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       live: live?.text ?? '',
       liveBlocks: live?.blocks,
       active: !!activity || !!ask,
-      statusDetail: description?.detail,
+      statusDetail: description?.detail ?? (!input && !ask && !activity
+        ? (st.overlay.kind !== 'none' ? 'Menu open in terminal'
+          : st.foregroundCommand ? 'Running command'
+          : st.loginInFlight || st.cloudLoginRequired ? 'Finish sign-in on computer'
+          : undefined)
+        : undefined),
       expanded: st.expanded,
       ...(st.remoteSessionSearch ? { sessionSearch: st.remoteSessionSearch } : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
@@ -426,7 +431,9 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const view = snapshot(background)
       return { ...view, worktreeChanged:changesStatus(deps.agent.cwd) }
     },
-    act, changes: () => worktreeReview(deps.agent.cwd),
+    act, changes: (turn?: string) => turn
+      ? st.turnChanges.review(turn) ?? Promise.resolve({ folder:'', branch:'', files:[], turn:'', message:'These changes are no longer available.' })
+      : worktreeReview(deps.agent.cwd),
   }
   function register(handoff: RemoteHandoff | null = null) {
     if (st.terminalBus) return

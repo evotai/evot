@@ -21,6 +21,8 @@ export interface ScrollbackDeps {
   readonly runThinking: RunThinking
   readonly screenLog: ScreenLog
   readonly suggestionContext: SuggestionContext
+  /** The folder whose run changes are recorded. */
+  readonly cwd: () => string
 }
 
 export interface ScrollbackController {
@@ -77,10 +79,10 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     if (st.runStartedAt === null) return
     const line = buildRunFooterLine(st.runStartedAt, Date.now(), st.runTurnCount, deps.runThinking.finish())
     st.runStartedAt = null
-    if (line) {
-      commitLines([line])
-      st.conversationTail.append('footer', stripVTControlCharacters(line.text).trim())
-    }
+    const footer = line ? st.conversationTail.append('footer', stripVTControlCharacters(line.text).trim()) : undefined
+    if (line) commitLines([line])
+    void st.turnChanges.finish(deps.cwd(), st.conversationTail.lastUserText,
+      footer ? changes => st.conversationTail.attachChanges(footer, changes) : null)
     // One memory line per run in the screen log: a report of a bloated
     // process then comes with the trend and what this client retained.
     deps.screenLog.logLines([memoryLine()])
