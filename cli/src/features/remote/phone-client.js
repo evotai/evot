@@ -36,8 +36,7 @@ let token = sessionStorage.getItem('evot.remote'),
 let timer,
   noticeTimer,
   epoch = 0,
-  catalogKey = '',
-  levelsKey = '';
+  catalogKey = '';
 registerActivityMarks(document, document.documentElement.dataset.activityFrames.split(' '));
 const messageField = installTouchDraft($('draft'), max => notice(`Message limit: ${max} characters.`));
 const renderCommandGhost = inlineCommandGhost(messageField, $('draftGhost'));
@@ -46,12 +45,11 @@ const compactComposer = $('compactComposer');
 const prompts = promptPreview({load:async (session,before) => {
   const params = new URLSearchParams({session}); if (before != null) params.set('before',String(before));
   return (await api('/prompts?'+params)).json();
-}, previous:$('previousTurn'), older:$('olderPrompt'), next:$('nextTurn'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText')});
+}, previous:$('previousTurn'), older:$('olderPrompt'), next:$('nextTurn'), use:$('usePrompt'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText'), apply:text => { $('draft').focus(); setDraft(text); }});
 const transcript = conversationScroll({chat:$('chat'), seat:$('seat'), editor:$('composerContent'),
   dock:compactComposer, write:$('writeMessage'), writeLabel:$('writeLabel'), jump:$('jump'), draft:messageField, isComposing:() => tab.composing, compactChanged:value => { shortcuts.setCompact(value); tab.setCompact(value); prompts.setCompact(value); }});
 const askPanel = questionPanel($('questions'), action);
 const reminder = completionReminder($('completionSound'), () => inventory(), notice);
-const pickStart = new WeakMap();
 // A QR code or account return only starts pairing. Which session to follow is
 // always the user's pick from the list, never the window that happened to show the code.
 const nav = navigation(null, !!returnTicket, history, sessionStorage);
@@ -123,6 +121,11 @@ const pickers = createPickers({ api, changed:() => resize(),
     void action({kind:'select-model', generation:view.generation, revision:view.models.revision, spec}, () => {
       if (!fromButton && $('draft').value === submitted) setDraft('');
     });
+  },
+  // A level applies to the model being shown (the queued one during a switch).
+  selectEffort:effort => {
+    if (!view) return;
+    void action({kind:'select-model', generation:view.generation, revision:view.models.revision, spec:displayedModel(view.models).spec, effort});
   } });
 const commands = commandMenu($('draft'), $('commandMenu'), resize, pickers);
 const tab = composerTab($('draft'),$('tabKey'), {commands, changed:resize, queue:() => submitMessage('queue'),
@@ -307,7 +310,6 @@ function controls() {
   tab.render(connected ? view : null, busy, photos.count, candidate);
   background.setConnected(connected);
   $('modelButton').disabled = !switchable || !view.models.options.length;
-  $('effort').disabled = !switchable || !$('effort').options.length;
   $('compose').hidden = !!view?.ask;
   $('compose').toggleAttribute('data-locked', connected && !!view && !input);
   askPanel.render(view?.ask, view?.generation, busy || !connected);
@@ -329,17 +331,12 @@ function models(m) {
   $('modelLabel').textContent = shown.label || 'Model';
   $('compactModel').textContent = shown.label;
   $('modelButton').title = shown.option?.spec || shown.spec;
-  const levels = shown.levels,
-    lk = JSON.stringify(levels);
-  if (levelsKey !== lk) {
-    levelsKey = lk;
-    $('effort').replaceChildren(...levels.map((l) => new Option(titleCase(l), l)));
-  }
-  $('effortPicker').hidden = !levels.length;
-  $('effort').value = shown.effort;
-  const effort = titleCase(shown.effort);
-  $('effortLabel').textContent = effort || 'Thinking';
-  $('compactEffort').textContent = levels.length ? effort : '';
+  // One button, one baseline: "Claude Opus 5.5 · High ⌄". The level is chosen in the model panel.
+  const effort = shown.levels.length ? titleCase(shown.effort) : '';
+  $('effortLabel').textContent = effort;
+  $('effortLabel').hidden = !effort;
+  $('modelButton').ariaLabel = effort ? `Model ${shown.label}, thinking ${effort}` : `Model ${shown.label || ''}`.trim();
+  $('compactEffort').textContent = effort;
 }
 function setLinkStatus(label, spinning = false) {
   linkStatus = label ? {label, spinning} : null;
@@ -806,29 +803,6 @@ async function action(payload, done, failed, command = false, dispatch = message
     sendingMessage = false; busy = stopping.pending;
     controls();
   }
-}
-{
-  const el = $('effort');
-  const capture = () => {
-    if (view)
-      pickStart.set(el, { generation: view.generation, revision: view.models.revision, spec: view.models.pending?.spec || view.models.active });
-  };
-  el.onpointerdown = capture;
-  el.onfocus = capture;
-  el.onchange = () => {
-    if (!view) return;
-    const intent = pickStart.get(el) ?? {
-      generation: view.generation,
-      revision: view.models.revision,
-      spec: view.models.pending?.spec || view.models.active,
-    };
-    pickStart.delete(el);
-    void action({
-      kind: 'select-model',
-      ...intent,
-      effort: el.value,
-    });
-  };
 }
 $('modelButton').onclick = () => commands.open('model');
 $('pair').onsubmit = (e) => {

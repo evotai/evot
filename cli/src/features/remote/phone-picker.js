@@ -75,6 +75,12 @@ export function modelRows(models, query) {
   }));
 }
 
+/** The thinking levels of the shown model, as one segmented row at the top of the model panel. */
+export function effortLevels(models) {
+  const shown = displayedModel(models);
+  return shown.levels.map(level => ({ value: level, label: level[0].toUpperCase() + level.slice(1), current: level === shown.effort }));
+}
+
 export function folderRows(folders, query, currentPath) {
   return (folders ?? []).filter(f => matches(query, f.name, f.path)).map(f => ({
     key: `folder:${f.id}`, icon: 'folder', label: f.name, detail: f.path,
@@ -87,7 +93,7 @@ export function folderRows(folders, query, currentPath) {
  * Data for the pickers. Sessions page in as the panel scrolls; folders load
  * once per opening; models come from the followed window's snapshot.
  */
-export function createPickers({ api, changed, choose, selectModel, selection, now = () => Date.now(), delay = 150 }) {
+export function createPickers({ api, changed, choose, selectModel, selectEffort = () => {}, selection, now = () => Date.now(), delay = 150 }) {
   let sessions = null, folders = null, timer;
   function close() { clearTimeout(timer); sessions = null; folders = null; }
   function loadSessions(state, wait) {
@@ -127,7 +133,7 @@ export function createPickers({ api, changed, choose, selectModel, selection, no
     if (target.kind !== 'new') folders = null;
     if (target.kind === 'model') {
       const rows = modelRows(view?.models, target.query);
-      return { rows, status: rows.length ? '' : NO_MATCH };
+      return { rows, levels: effortLevels(view?.models), status: rows.length ? '' : NO_MATCH };
     }
     if (target.kind === 'new') {
       const state = folderState();
@@ -153,7 +159,7 @@ export function createPickers({ api, changed, choose, selectModel, selection, no
     else if (target.kind === 'new') choose(null, null, row.folder);
     else choose(row.target.terminal, row.target.session, null, row.current);
   }
-  return { list, more, run, close };
+  return { list, more, run, close, effort: level => selectEffort(level) };
 }
 
 // Line icons on a 24px grid, drawn in the row's muted ink. Commands without

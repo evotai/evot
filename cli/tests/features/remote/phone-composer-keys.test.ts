@@ -184,6 +184,23 @@ test('picker commands list their choices in the same panel, and a row runs its a
   commands.open('model'); commands.open('model'); expect(panel.hidden).toBe(true) // a second tap closes it
 })
 
+test('the model panel shows thinking levels as one row that applies a level and closes', () => {
+  const view = {commands:phoneCommands([]),slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
+  const levels: string[] = []
+  const pickers = {
+    list: () => ({rows:[{key:'a', icon:'model', label:'One', current:true}], status:'',
+      levels:[{value:'low', label:'Low', current:false}, {value:'high', label:'High', current:true}]}),
+    run(){}, more: () => false, close(){}, effort: (level: string) => { levels.push(level) },
+  }
+  const {panel, commands, labels, type} = menuHarness(view, pickers)
+  type(''); commands.open('model')
+  const row = panel.children.find(c => c.className === 'menu-levels')!
+  expect(row.children.filter(c => c.tag === 'button').map(c => [c.textContent, c.attributes['aria-checked']])).toEqual([['Low','false'], ['High','true']])
+  expect(labels()).toEqual(['One']) // the level row is not a list row
+  row.children.filter(c => c.tag === 'button')[0]!.onclick!()
+  expect(levels).toEqual(['low']); expect(panel.hidden).toBe(true)
+})
+
 test('selected text and unavailable views suppress inline completion; old windows still work', () => {
   expect(phoneCompletion('/share pu',7,9,running)).toBeNull()
   expect(phoneCompletion('/review',7,7,null)).toBeNull()

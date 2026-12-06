@@ -170,7 +170,7 @@ export function commandMenu(draft, panel, changed, pickers = null) {
   let forced = null, picker = null, rows = [], listKey = '';
   const doc = panel.ownerDocument;
   function highlight(scroll) {
-    const buttons = panel.querySelectorAll('button');
+    const buttons = [...panel.querySelectorAll('button')].filter(b => b.id?.startsWith('completion-'));
     buttons.forEach((b,i) => b.toggleAttribute('data-current', i === selected));
     if (scroll) buttons[selected]?.scrollIntoView({block:'nearest'});
     if (buttons[selected]) draft.setAttribute('aria-activedescendant', buttons[selected].id);
@@ -215,6 +215,20 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     b.onfocus = b.onmouseenter = () => { selected = i; highlight(false); };
     return b;
   }
+  // The model panel's thinking levels: one segmented row above the models.
+  function levelRow(levels) {
+    const line = doc.createElement('div'); line.className = 'menu-levels';
+    line.setAttribute('role', 'radiogroup'); line.setAttribute('aria-label', 'Thinking level');
+    const label = doc.createElement('span'); label.textContent = 'Thinking'; line.append(label);
+    for (const level of levels) {
+      const b = doc.createElement('button'); b.type = 'button'; b.textContent = level.label;
+      b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(level.current));
+      b.onmousedown = e => e.preventDefault();
+      b.onclick = () => { forced = null; pickers.effort(level.value); changed(); };
+      line.append(b);
+    }
+    return line;
+  }
   function render(view) {
     const {value, selectionStart:cursor, selectionEnd:end} = draft;
     const next = JSON.stringify([value,cursor,end]);
@@ -225,16 +239,16 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     const shortcut = token => shortcutKind(token, view?.commands, view?.slashHints);
     picker = view && dismissed === null && pickers ? forced ?? pickerTarget(value, cursor, end, shortcut) : null;
     edit = !picker && dismissed === null ? phoneCompletion(value,cursor,end,view) : null;
-    let note = '', status = null;
+    let note = '', status = null, levels = [];
     if (picker) {
       const list = pickers.list(picker, view);
-      rows = list.rows; status = list.status ? {text:list.status, loading:!!list.loading} : null;
+      rows = list.rows; levels = list.levels ?? []; status = list.status ? {text:list.status, loading:!!list.loading} : null;
     } else {
       pickers?.close();
       const shown = opened || (!!view && autoOpens(value, cursor, end));
       rows = shown ? edit?.items ?? [] : []; note = shown ? edit?.note ?? '' : '';
     }
-    const key = JSON.stringify([picker, rows, note, status]);
+    const key = JSON.stringify([picker, rows, note, status, levels]);
     if (key === painted) return;
     painted = key;
     const list = picker ? `${picker.kind}:${picker.query}` : source;
@@ -245,6 +259,7 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     if (note) {
       const line = doc.createElement('small'); line.className = 'menu-status'; line.textContent = note; panel.append(line);
     }
+    if (levels.length) panel.append(levelRow(levels));
     for (const [i,item] of rows.entries()) panel.append(row(item, i, view));
     if (status) {
       const line = doc.createElement('div'); line.className = 'menu-status'; line.setAttribute('role', 'status');
