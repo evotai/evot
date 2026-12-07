@@ -14,6 +14,13 @@ export {
   type OfficialSyncResult,
 } from './manage.js'
 export {
+  syncRemoteSkills,
+  remoteSkills,
+  type RemoteFetchFn,
+  type RemoteSkillDef,
+  type RemoteSkillResponse,
+} from './remote.js'
+export {
   renderNotice,
   renderOperation,
   renderProgress,
