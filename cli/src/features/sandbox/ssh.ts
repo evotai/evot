@@ -1,39 +1,225 @@
+import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BoxRequest } from './client.js'
 
 const execute = promisify(execFile)
 
-/** Run `command` on the machine over a one-off, machine-scoped SSH grant.
- *  Output streams straight to this process, so a Bash tool call shows it live
- *  and gets the remote exit status as its own. */
-export async function sandboxSsh(api: BoxRequest, id: string, command: string, gateway = 'ssh.box.evot.ai'): Promise<number> {
-  const dir = await mkdtemp(join(tmpdir(), 'evot-sandbox-'))
-  const key = join(dir, 'identity'), hosts = join(dir, 'known_hosts')
+// Server SSH key grants live 60 minutes; reuse a per-machine keypair & grant for 45 minutes.
+const GRANT_TTL_MS = 45 * 60_000
+const NAME_TTL_MS = 10 * 60_000
+const CONTROL_PERSIST_SEC = '300'
+
+export interface SshEndpoint {
+  host: string
+  port: number
+  user: string
+  hostKey: string
+}
+
+interface CachedGrant extends SshEndpoint {
+  accountId?: string
+  expiresAt: number
+}
+
+interface CachedNames {
+  accountId: string
+  updatedAt: number
+  byName: Record<string, string>
+}
+
+export interface SshCacheOptions {
+  cacheDir?: string
+  socketDir?: string
+  accountId?: string
+  now?: () => number
+  runSsh?: (args: string[]) => Promise<number>
+  keygen?: (keyPath: string) => Promise<void>
+}
+
+function defaultCacheDir() {
+  return join(homedir(), '.evotai', 'cache', 'sandbox-ssh')
+}
+
+function defaultSocketDir() {
+  const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'u'
+  return join(tmpdir(), `evot-ssh-${uid}`)
+}
+
+async function ensurePrivateDir(dir: string) {
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await chmod(dir, 0o700).catch(() => {})
+}
+
+async function exists(path: string) {
+  try { await stat(path); return true } catch { return false }
+}
+
+function validEndpoint(ep: Partial<SshEndpoint> | null | undefined, id: string, gateway: string): ep is SshEndpoint {
+  if (!ep) return false
+  const { host, port, user, hostKey } = ep
+  return host === gateway && Number.isInteger(port) && port! >= 1 && port! <= 65535 &&
+    typeof user === 'string' && /^(?:gh|gg)_\d{1,32}\.[0-9a-f]{16}$/.test(user) && user.endsWith('.' + id) &&
+    typeof hostKey === 'string' && /^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/.test(hostKey) && !/[\r\n]/.test(hostKey)
+}
+
+function socketPathFor(socketDir: string, ep: SshEndpoint): string | null {
+  const tag = createHash('sha256').update(`${ep.user}@${ep.host}:${ep.port}`).digest('hex').slice(0, 12)
+  const path = join(socketDir, `${tag}.sock`)
+  // Unix domain socket sun_path limit is 104 bytes on macOS, 108 on Linux.
+  return Buffer.byteLength(path, 'utf8') < 96 ? path : null
+}
+
+function defaultRunSsh(args: string[]): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
+    child.on('error', reject)
+    child.on('exit', (code, signal) => resolve(code ?? (signal ? 128 + 15 : 1)))
+  })
+}
+
+async function defaultKeygen(keyPath: string): Promise<void> {
+  await rm(keyPath, { force: true })
+  await rm(keyPath + '.pub', { force: true })
+  await execute('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'evot-sandbox', '-f', keyPath], { timeout: 10_000 })
+}
+
+async function closeControlSocket(controlPath: string | null, ep: SshEndpoint) {
+  if (!controlPath) return
+  await execute('/usr/bin/ssh', ['-F', '/dev/null', '-S', controlPath, '-O', 'exit', `${ep.user}@${ep.host}`], { timeout: 2_000 }).catch(() => {})
+  await rm(controlPath, { force: true }).catch(() => {})
+}
+
+function buildSshArgs(ep: SshEndpoint, key: string, hosts: string, controlPath: string | null, command: string): string[] {
+  const mux = controlPath
+    ? ['-o', 'ControlMaster=auto', '-o', `ControlPath=${controlPath}`, '-o', `ControlPersist=${CONTROL_PERSIST_SEC}`]
+    : ['-o', 'ControlMaster=no']
+  return [
+    '-F', '/dev/null', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
+    '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `UserKnownHostsFile=${hosts}`,
+    '-o', 'ConnectTimeout=60', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3',
+    ...mux, '-i', key, '-p', String(ep.port), `${ep.user}@${ep.host}`, command,
+  ]
+}
+
+export async function readCachedMachineId(accountId: string, name: string, cacheDir = defaultCacheDir(), now = Date.now()): Promise<string | null> {
   try {
-    await execute('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'evot-sandbox', '-f', key], { timeout: 10_000 })
-    await api(`/api/v1/machines/${id}/ssh-keys`, {
-      name: 'evot-sandbox', publicKey: await readFile(key + '.pub', 'utf8'),
-    })
-    const { host, port, user, hostKey } = await api(`/api/v1/machines/${id}/ssh-keys`)
-    if (host !== gateway || !Number.isInteger(port) || port < 1 || port > 65535 ||
-      typeof user !== 'string' || !/^gh_\d{1,32}\.[0-9a-f]{16}$/.test(user) || !user.endsWith('.' + id) ||
-      typeof hostKey !== 'string' || !/^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/.test(hostKey) || /[\r\n]/.test(hostKey)) {
-      throw Error('Invalid SSH endpoint from Box.')
-    }
-    await writeFile(hosts, `${port === 22 ? host : `[${host}]:${port}`} ${hostKey}\n`, { mode: 0o600 })
-    const args = ['-F', '/dev/null', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
-      '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `UserKnownHostsFile=${hosts}`,
-      '-o', 'ConnectTimeout=60', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3', '-i', key, '-p', String(port), `${user}@${host}`, command]
-    return await new Promise<number>((resolve, reject) => {
-      const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
-      child.on('error', reject)
-      child.on('exit', (code, signal) => resolve(code ?? (signal ? 128 + 15 : 1)))
-    })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+    const raw = await readFile(join(cacheDir, 'names.json'), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<CachedNames>
+    if (parsed.accountId !== accountId || typeof parsed.updatedAt !== 'number' || now - parsed.updatedAt > NAME_TTL_MS) return null
+    const id = parsed.byName?.[name]
+    return typeof id === 'string' && /^[0-9a-f]{16}$/.test(id) ? id : null
+  } catch {
+    return null
   }
+}
+
+export async function writeCachedMachineNames(accountId: string, machines: Array<{ name: string; id: string }>, cacheDir = defaultCacheDir(), now = Date.now()): Promise<void> {
+  try {
+    await ensurePrivateDir(cacheDir)
+    const counts = new Map<string, number>()
+    for (const m of machines) counts.set(m.name, (counts.get(m.name) ?? 0) + 1)
+    const byName: Record<string, string> = {}
+    for (const m of machines) {
+      if (counts.get(m.name) === 1) byName[m.name] = m.id
+    }
+    const payload: CachedNames = { accountId, updatedAt: now, byName }
+    await writeFile(join(cacheDir, 'names.json'), JSON.stringify(payload) + '\n', { mode: 0o600 })
+  } catch { /* best-effort cache */ }
+}
+
+export async function invalidateCachedMachineName(name: string, cacheDir = defaultCacheDir()): Promise<void> {
+  try {
+    const path = join(cacheDir, 'names.json')
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<CachedNames>
+    if (parsed.byName && name in parsed.byName) {
+      delete parsed.byName[name]
+      await writeFile(path, JSON.stringify(parsed) + '\n', { mode: 0o600 })
+    }
+  } catch { /* ignore */ }
+}
+
+export async function invalidateMachineSshCache(id: string, cacheDir = defaultCacheDir()): Promise<void> {
+  await rm(join(cacheDir, `${id}.json`), { force: true }).catch(() => {})
+}
+
+/** Run `command` on the machine over a machine-scoped SSH grant, reusing the
+ *  cached Ed25519 grant and OpenSSH ControlMaster socket across calls.
+ *  If a cached session fails with SSH transport error 255 (remote command never
+ *  ran), tears down the stale state and retries once with a fresh grant. */
+export async function sandboxSsh(
+  api: BoxRequest | (() => Promise<BoxRequest>),
+  id: string,
+  command: string,
+  gateway = 'ssh.box.evot.ai',
+  options: SshCacheOptions = {},
+): Promise<number> {
+  const cacheDir = options.cacheDir ?? defaultCacheDir()
+  const socketDir = options.socketDir ?? defaultSocketDir()
+  const now = options.now ?? Date.now
+  const runSsh = options.runSsh ?? defaultRunSsh
+  const keygen = options.keygen ?? defaultKeygen
+  const resolveApi = async () => (typeof api === 'function' && api.length === 0 ? await (api as () => Promise<BoxRequest>)() : (api as BoxRequest))
+
+  await ensurePrivateDir(cacheDir)
+  const key = join(cacheDir, `${id}.key`)
+  const hosts = join(cacheDir, `${id}.hosts`)
+  const metaPath = join(cacheDir, `${id}.json`)
+
+  const readCachedGrant = async (): Promise<CachedGrant | null> => {
+    try {
+      const parsed = JSON.parse(await readFile(metaPath, 'utf8')) as Partial<CachedGrant>
+      if (options.accountId && parsed.accountId && parsed.accountId !== options.accountId) return null
+      if (typeof parsed.expiresAt !== 'number' || parsed.expiresAt <= now()) return null
+      if (!validEndpoint(parsed, id, gateway)) return null
+      if (!(await exists(key)) || !(await exists(hosts))) return null
+      return parsed as CachedGrant
+    } catch {
+      return null
+    }
+  }
+
+  // 1. Warm path: reuse cached key + endpoint + ControlMaster (0 HTTP calls).
+  const cached = await readCachedGrant()
+  if (cached) {
+    const controlPath = socketPathFor(socketDir, cached)
+    if (controlPath) await ensurePrivateDir(socketDir)
+    const code = await runSsh(buildSshArgs(cached, key, hosts, controlPath, command))
+    if (code !== 255) return code
+    // Exit 255 means SSH transport/auth failed before running the remote command:
+    // drop stale mux socket & cached grant, then fall through to a fresh grant once.
+    await closeControlSocket(controlPath, cached)
+    await rm(metaPath, { force: true }).catch(() => {})
+  }
+
+  // 2. Cold path: reuse per-machine keypair (avoids burning 50 grants/hr), refresh grant & connect.
+  if (!(await exists(key)) || !(await exists(key + '.pub'))) {
+    await keygen(key)
+  }
+  const box = await resolveApi()
+  await box(`/api/v1/machines/${id}/ssh-keys`, {
+    name: 'evot-sandbox',
+    publicKey: await readFile(key + '.pub', 'utf8'),
+  })
+  const endpoint = await box(`/api/v1/machines/${id}/ssh-keys`)
+  if (!validEndpoint(endpoint, id, gateway)) {
+    throw Error('Invalid SSH endpoint from Box.')
+  }
+  const hostLine = `${endpoint.port === 22 ? endpoint.host : `[${endpoint.host}]:${endpoint.port}`} ${endpoint.hostKey}\n`
+  await writeFile(hosts, hostLine, { mode: 0o600 })
+  const grant: CachedGrant = {
+    host: endpoint.host,
+    port: endpoint.port,
+    user: endpoint.user,
+    hostKey: endpoint.hostKey,
+    ...(options.accountId ? { accountId: options.accountId } : {}),
+    expiresAt: now() + GRANT_TTL_MS,
+  }
+  await writeFile(metaPath, JSON.stringify(grant) + '\n', { mode: 0o600 })
+  const controlPath = socketPathFor(socketDir, grant)
+  if (controlPath) await ensurePrivateDir(socketDir)
+  return runSsh(buildSshArgs(grant, key, hosts, controlPath, command))
 }

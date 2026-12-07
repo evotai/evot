@@ -1,8 +1,12 @@
 import { expect, mock, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { sandboxCommand } from '../../src/features/sandbox/command.js'
 import { sandboxGuide } from '../../src/features/sandbox/guide.js'
 import { SandboxList } from '../../src/features/sandbox/list.js'
 import { suggestName } from '../../src/features/sandbox/name.js'
+import { readCachedMachineId, sandboxSsh, writeCachedMachineNames } from '../../src/features/sandbox/ssh.js'
 import type { AskUserParams } from '../../src/features/host-tools.js'
 import type { SelectorState } from '../../src/ui/selector.js'
 
@@ -249,4 +253,65 @@ test('creation names its wait and keeps the milestone in scrollback', async () =
   expect(events[0]).toBe('step sandbox_create')
   expect(events[1]).toMatch(/^note Created smoke · running · large · 8 vCPU · 16 GiB RAM · 100 GiB disk · \d+s$/)
   expect(events).toHaveLength(2)
+})
+
+test('list prints built-in workspace S3 storage when /api/v1/me includes it', async () => {
+  const api = async (path: string) => path === '/api/v1/me'
+    ? { storage: { uri: 's3://bbx-5c3820/56fbeca6a4bf/', bucket: 'bbx-5c3820', prefix: '56fbeca6a4bf/', region: 'us-east-2' } }
+    : { machines: [box] }
+  const show = mock((_text: string) => {})
+  expect(await sandboxCommand(['list'], show, async () => false, async () => api)).toBe(0)
+  expect(show.mock.calls[0]?.[0]).toContain('Storage: s3://bbx-5c3820/56fbeca6a4bf/ (region: us-east-2 · https://box.evot.ai/storage)')
+})
+
+test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and never retries command errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'evot-ssh-test-'))
+  const sockDir = join(dir, 's')
+  try {
+    const endpoint = { host: 'ssh.box.evot.ai', port: 2222, user: `gg_12345.${box.id}`, hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey' }
+    const api = mock(async (_path: string, body?: object) => (body ? undefined : endpoint))
+    const keygen = mock(async (keyPath: string) => {
+      writeFileSync(keyPath, 'PRIVATE', { mode: 0o600 })
+      writeFileSync(keyPath + '.pub', 'ssh-ed25519 AAAA test\n')
+    })
+    const sshCalls: string[][] = []
+    let nextCodes = [0, 0, 1, 255, 0]
+    const runSsh = mock(async (args: string[]) => {
+      sshCalls.push(args)
+      return nextCodes.shift() ?? 0
+    })
+
+    const opts = { cacheDir: dir, socketDir: sockDir, accountId: 'gg_12345', runSsh, keygen }
+
+    // 1. Cold call: generates key once, uploads & fetches grant, runs ssh with ControlMaster.
+    expect(await sandboxSsh(api, box.id, 'echo 1', 'ssh.box.evot.ai', opts)).toBe(0)
+    expect(keygen).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(sshCalls[0]).toContain('ControlMaster=auto')
+    expect(sshCalls[0]).toContain('ControlPersist=300')
+
+    // 2. Warm call: 0 API calls, 0 keygen calls.
+    expect(await sandboxSsh(api, box.id, 'echo 2', 'ssh.box.evot.ai', opts)).toBe(0)
+    expect(keygen).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(2)
+
+    // 3. Remote command exit 1: NOT retried, 0 API calls.
+    expect(await sandboxSsh(api, box.id, 'false', 'ssh.box.evot.ai', opts)).toBe(1)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(runSsh).toHaveBeenCalledTimes(3)
+
+    // 4. SSH transport error 255: invalidates grant, reuses keypair, refreshes grant once, retries -> 0.
+    expect(await sandboxSsh(api, box.id, 'echo 4', 'ssh.box.evot.ai', opts)).toBe(0)
+    expect(keygen).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(4)
+    expect(runSsh).toHaveBeenCalledTimes(5)
+
+    // 5. Name cache respects account isolation and unique names.
+    await writeCachedMachineNames('gg_12345', [{ name: 'meta', id: box.id }, { name: 'dup', id: '1111111111111111' }, { name: 'dup', id: '2222222222222222' }], dir)
+    expect(await readCachedMachineId('gg_12345', 'meta', dir)).toBe(box.id)
+    expect(await readCachedMachineId('gg_12345', 'dup', dir)).toBeNull()
+    expect(await readCachedMachineId('gh_99999', 'meta', dir)).toBeNull()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

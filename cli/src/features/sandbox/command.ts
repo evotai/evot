@@ -1,9 +1,9 @@
-import { personalBox, type BoxRequest } from './client.js'
+import { BOX, currentAccount, personalBox, type BoxRequest } from './client.js'
 import {
   findMachine, listMachines, machineSettings, machineSummary, machineUrl, mutateMachine, PORT_LINKS, portDomains, portLines,
-  publishPort, setAutoSuspend, setInternal, unpublishPort, validInternal, validName, validPort, type PortLink, type SandboxMachine,
+  publishPort, setAutoSuspend, setInternal, unpublishPort, validInternal, validName, validPort, workspaceInfo, type PortLink, type SandboxMachine,
 } from './machines.js'
-import { sandboxSsh } from './ssh.js'
+import { invalidateCachedMachineName, invalidateMachineSshCache, readCachedMachineId, sandboxSsh, writeCachedMachineNames } from './ssh.js'
 import { SANDBOX_USAGE } from './usage.js'
 
 type Ssh = typeof sandboxSsh
@@ -59,7 +59,36 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
   if (action === 'ssh') {
     const command = args[0] === '--' ? args.slice(1).join(' ') : ''
     if (!validName(name) || !command.trim()) { show(SANDBOX_USAGE); return 2 }
+    const useCache = connect === personalBox && ssh === sandboxSsh
     try {
+      if (useCache) {
+        const { id: accountId } = await currentAccount()
+        const cachedId = await readCachedMachineId(accountId, name)
+        if (cachedId) {
+          let lazyApi: BoxRequest | null = null
+          const getApi = async () => (lazyApi ??= await connect())
+          const code = await sandboxSsh(getApi, cachedId, command, undefined, { accountId })
+          if (code !== 255) return code
+          // Machine may have been deleted/recreated under the same name; resolve fresh once.
+          await invalidateCachedMachineName(name)
+          await invalidateMachineSshCache(cachedId)
+          const api = await getApi()
+          const machines = await listMachines(api)
+          await writeCachedMachineNames(accountId, machines)
+          const matches = machines.filter(m => m.name === name)
+          if (matches.length !== 1) throw Error(`No unique personal sandbox named ${name}.`)
+          if (matches[0]!.id !== cachedId) {
+            return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId })
+          }
+          return code
+        }
+        const api = await connect()
+        const machines = await listMachines(api)
+        await writeCachedMachineNames(accountId, machines)
+        const matches = machines.filter(m => m.name === name)
+        if (matches.length !== 1) throw Error(`No unique personal sandbox named ${name}.`)
+        return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId })
+      }
       const api = await connect()
       const target = await findMachine(api, name)
       return await ssh(api, target.id, command)
@@ -75,9 +104,19 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
   try {
     const api = await connect()
     if (list) {
-      const machines = await listMachines(api)
-      const domains = machines.some(m => m.ports?.length) ? await portDomains(api) : {}
-      show(machines.length ? machines.map(m => [`${m.name} · ${machineSummary(m)}`, machineSettings(m), ...portLines(m, domains).map(p => `Port ${p}`), machineUrl(m)].join('\n  ')).join('\n')
+      const [machines, info] = await Promise.all([
+        listMachines(api),
+        workspaceInfo(api).catch(() => ({ domains: {}, storage: undefined })),
+      ])
+      if (connect === personalBox) {
+        const acct = await currentAccount().catch(() => null)
+        if (acct) await writeCachedMachineNames(acct.id, machines)
+      }
+      const lines = machines.map(m => [`${m.name} · ${machineSummary(m)}`, machineSettings(m), ...portLines(m, info.domains).map(p => `Port ${p}`), machineUrl(m)].join('\n  '))
+      if (info.storage) {
+        lines.push(`Storage: ${info.storage.uri} (region: ${info.storage.region} · ${BOX}/storage)`)
+      }
+      show(lines.length ? lines.join('\n')
         : 'No personal sandboxes. Describe what you need in the evot chat.')
       return 0
     }
@@ -85,6 +124,10 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
     if (edit) { show(await edit(api, target)); return 0 }
     if (!await confirmDelete(target.name)) { show('Deletion cancelled.'); return 1 }
     await mutateMachine(api, target, 'delete')
+    if (connect === personalBox) {
+      await invalidateCachedMachineName(target.name)
+      await invalidateMachineSshCache(target.id)
+    }
     show(`Deleted ${target.name}.`)
     return 0
   } catch (error) {

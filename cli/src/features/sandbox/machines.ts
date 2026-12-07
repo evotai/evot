@@ -111,10 +111,23 @@ export async function unpublishPort(api: BoxRequest, target: SandboxMachine, por
 
 /** Domain suffixes of public and private-link addresses, when Box has them. */
 export interface PortDomains { preview?: string; private?: string }
-export async function portDomains(api: BoxRequest): Promise<PortDomains> {
+export interface WorkspaceStorage { uri: string; bucket: string; prefix: string; region: string }
+export interface WorkspaceInfo { domains: PortDomains; storage?: WorkspaceStorage }
+
+export async function workspaceInfo(api: BoxRequest): Promise<WorkspaceInfo> {
   const me = await api('/api/v1/me')
   const suffix = (value: unknown) => typeof value === 'string' && /^(\.[a-z0-9-]+)+$/.test(value) ? value : undefined
-  return { preview: suffix(me?.previewSuffix), private: suffix(me?.privateSuffix) }
+  const st = me?.storage
+  const storage = st && typeof st === 'object'
+    && typeof st.uri === 'string' && /^s3:\/\/[a-z0-9.-]+\/[A-Za-z0-9._/-]+$/.test(st.uri)
+    && typeof st.bucket === 'string' && typeof st.prefix === 'string' && typeof st.region === 'string'
+    ? { uri: st.uri, bucket: st.bucket, prefix: st.prefix, region: st.region }
+    : undefined
+  return { domains: { preview: suffix(me?.previewSuffix), private: suffix(me?.privateSuffix) }, storage }
+}
+
+export async function portDomains(api: BoxRequest): Promise<PortDomains> {
+  return (await workspaceInfo(api)).domains
 }
 
 /** One line per published port, as the console's Ports tab names them. A
