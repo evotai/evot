@@ -57,6 +57,41 @@ test('creation hands back to the model with SSH usage; a decline or failure cann
   expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([['/api/v1/machines', { name: 'smoke', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
 })
 
+test('chat deletion asks with Cancel first; only Delete removes the machine, once per name', async () => {
+  const api = boxApi(() => ({}), [box])
+  const del = { tool_name: 'sandbox_delete', tool_call_id: 'deletion', arguments: { name: 'smoke' } }
+  const steps: AskUserParams[] = []
+  const events: string[] = []
+  const progress = { step: (step: string) => events.push(`step ${step}`), note: (text: string) => events.push(`note ${text}`) }
+  const ask = (choice: string) => async (params: AskUserParams) => { steps.push(params); return params.questions.map(q => ({ ...q, answer: choice })) }
+
+  const declined = sandboxGuide(ask('Cancel'), async () => api, () => true, progress)
+  expect(declined.handles('sandbox_delete')).toBe(true)
+  expect(declined.specs.map(s => s.name)).toEqual(['ask_user', 'sandbox_propose', 'sandbox_delete'])
+  expect((await declined.dispatch(del)).content[0]?.text).toBe('Cancelled. smoke was not deleted.')
+  expect((await declined.dispatch(del)).is_error).toBe(true)
+  const review = steps[0]!.questions[0]!
+  expect(review.options.map(o => o.label)).toEqual(['Cancel', 'Delete'])
+  expect(review.question).toContain('cannot be undone')
+
+  const confirmed = sandboxGuide(ask('Delete'), async () => api, () => true, progress)
+  expect((await confirmed.dispatch({ ...del, arguments: { name: 'bad name!' } })).is_error).toBe(true)
+  expect((await confirmed.dispatch({ ...del, arguments: { name: 'missing' } })).content[0]?.text).toContain('Nothing was deleted')
+  const done = await confirmed.dispatch(del)
+  expect(done.is_error).toBe(false)
+  expect(done.content[0]?.text).toBe('Deleted smoke.')
+  expect(events).toEqual(['step sandbox_delete', 'note Deleted smoke'])
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([[`/api/v1/machines/${box.id}`, { confirm: 'smoke' }, 'DELETE']])
+})
+
+test('an interrupted turn never deletes', async () => {
+  const api = boxApi(() => ({}), [box])
+  let live = true
+  const guide = sandboxGuide(async params => { live = false; return params.questions.map(q => ({ ...q, answer: 'Delete' })) }, async () => api, () => live)
+  await guide.dispatch({ tool_name: 'sandbox_delete', tool_call_id: 'deletion', arguments: { name: 'smoke' } })
+  expect(api.mock.calls.filter(c => c[1] !== undefined)).toEqual([])
+})
+
 test('the final creation step defaults to Confirm and mentions no command', async () => {
   const api = boxApi()
   const steps: AskUserParams[] = []
