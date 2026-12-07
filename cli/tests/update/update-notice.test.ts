@@ -65,12 +65,25 @@ describe('applied-update handover marker', () => {
     expect(takeAppliedUpdate()).toBeNull()
   })
 
+  const own = `${process.pid}:2026.8.31`
+
   test('yields the version once, then clears it', () => {
-    process.env.EVOT_APPLIED_UPDATE = '2026.8.31'
+    process.env.EVOT_APPLIED_UPDATE = own
 
     expect(takeAppliedUpdate()).toBe('2026.8.31')
     expect(takeAppliedUpdate()).toBeNull()
     expect(process.env.EVOT_APPLIED_UPDATE).toBeUndefined()
+  })
+
+  test('a marker inherited from a parent evot is ignored and cleared', () => {
+    // Bun cannot unset the libc environ, so native tool children (the Rust bash
+    // tool) inherit the parent's marker. A nested `evot sandbox ssh` printing
+    // the notice on stdout broke git's ext:: transport.
+    for (const inherited of [`${process.pid + 1}:2026.8.31`, '2026.8.31', ':2026.8.31']) {
+      process.env.EVOT_APPLIED_UPDATE = inherited
+      expect(takeAppliedUpdate()).toBeNull()
+      expect(process.env.EVOT_APPLIED_UPDATE).toBeUndefined()
+    }
   })
 
   test('a process that already took over never hands over again', async () => {
@@ -78,21 +91,21 @@ describe('applied-update handover marker', () => {
     // apply block. Without this guard, a swap that somehow did not change the
     // reported version would bounce the session between images forever.
     const { execIntoInstalledUpdate } = await import('../../src/update/index.js')
-    process.env.EVOT_APPLIED_UPDATE = '2026.8.31'
+    process.env.EVOT_APPLIED_UPDATE = own
 
     // Returning at all proves no handover happened: execve never returns.
     expect(execIntoInstalledUpdate('2026.8.31')).toBeUndefined()
     // The marker survives for the notice that runs immediately after.
-    expect(process.env.EVOT_APPLIED_UPDATE).toBe('2026.8.31')
+    expect(process.env.EVOT_APPLIED_UPDATE).toBe(own)
   })
 
   test('an in-place restart still hands over after an applied-update marker', async () => {
     const { execIntoInstalledRestart } = await import('../../src/update/index.js')
-    process.env.EVOT_APPLIED_UPDATE = '2026.8.31'
+    process.env.EVOT_APPLIED_UPDATE = own
 
     // Source/test processes are not a compiled evot, so execve is never reached.
     // Returning proves the restart path does not share the update-once guard.
     expect(execIntoInstalledRestart()).toBeUndefined()
-    expect(process.env.EVOT_APPLIED_UPDATE).toBe('2026.8.31')
+    expect(process.env.EVOT_APPLIED_UPDATE).toBe(own)
   })
 })

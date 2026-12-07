@@ -46,6 +46,25 @@ import { compareVersions } from './version.js'
 const APPLIED_UPDATE_ENV = 'EVOT_APPLIED_UPDATE'
 
 /**
+ * The handover marker is `<pid>:<version>`, and only the process carrying that
+ * pid owns it. execve keeps the pid, so the re-exec'd image recognises its own
+ * marker while every child it spawns sees a foreign one.
+ *
+ * The pid is what actually scopes the marker: Bun's `delete process.env.X`
+ * does not reach the libc environ, so native tool processes (the Rust bash
+ * tool) keep inheriting the variable no matter what JS deletes. Without the
+ * pid, every nested `evot` re-announced the update on stdout, which corrupts
+ * stdio protocols such as git's `ext::evot sandbox ssh …` transport.
+ */
+function ownAppliedUpdate(): string | null {
+  const raw = process.env[APPLIED_UPDATE_ENV]
+  if (!raw) return null
+  const sep = raw.indexOf(':')
+  if (sep <= 0 || raw.slice(0, sep) !== String(process.pid)) return null
+  return raw.slice(sep + 1) || null
+}
+
+/**
  * How the update reached the network, for attaching to an outcome.
  *
  * The proxy is chosen automatically, so a failure that does not name the route
@@ -203,10 +222,12 @@ export function execIntoInstalledUpdate(appliedVersion: string): void {
   // At most one handover per process chain. The marker is still set when this
   // runs in the re-exec'd process, so a swap that somehow does not change the
   // reported version cannot bounce the session between images forever.
-  if (process.env[APPLIED_UPDATE_ENV]) return
+  // A marker inherited from a parent evot belongs to another pid and must not
+  // block this process's own handover.
+  if (ownAppliedUpdate()) return
   execIntoInstalledBinary(
     process.argv.slice(2),
-    { ...process.env, [APPLIED_UPDATE_ENV]: appliedVersion },
+    { ...process.env, [APPLIED_UPDATE_ENV]: `${process.pid}:${appliedVersion}` },
   )
 }
 
@@ -227,9 +248,10 @@ export function execIntoInstalledRestart(sessionId?: string | null, handoff: Rec
 
 /** Version handed over by a startup re-exec, consumed once. */
 export function takeAppliedUpdate(): string | null {
-  const applied = process.env[APPLIED_UPDATE_ENV]
-  if (!applied) return null
-  // Consume it so child processes and a later re-exec never re-announce.
+  const applied = ownAppliedUpdate()
+  // Drop it from the JS view either way, so JS-spawned children and a later
+  // re-exec built from process.env do not carry it. Native children still
+  // inherit it (see ownAppliedUpdate); the pid check is what ignores it there.
   delete process.env[APPLIED_UPDATE_ENV]
   return applied
 }
