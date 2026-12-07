@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -40,8 +40,9 @@ export interface SshCacheOptions {
   cacheDir?: string
   socketDir?: string
   accountId?: string
+  expectedName?: string
   now?: () => number
-  runSsh?: (args: string[], options?: { bufferPreExecStderr?: boolean }) => Promise<number | SshRunResult>
+  runSsh?: (args: string[], options?: { bufferPreExecStderr?: boolean; env?: Record<string, string> }) => Promise<number | SshRunResult>
   keygen?: (keyPath: string) => Promise<void>
 }
 
@@ -63,6 +64,46 @@ async function exists(path: string) {
   try { await stat(path); return true } catch { return false }
 }
 
+async function writeFileAtomic(path: string, content: string, mode = 0o600): Promise<void> {
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+  await writeFile(tmp, content, { mode })
+  await chmod(tmp, mode).catch(() => {})
+  try {
+    await rename(tmp, path)
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw err
+  }
+}
+
+async function ensureKeypair(keyPath: string, keygen: (path: string) => Promise<void>): Promise<void> {
+  if (await exists(keyPath) && await exists(keyPath + '.pub')) return
+  const lockDir = `${keyPath}.lock`
+  const deadline = Date.now() + 5_000
+  let locked = false
+  while (!locked) {
+    try {
+      await mkdir(lockDir, { mode: 0o700 })
+      locked = true
+    } catch {
+      if (await exists(keyPath) && await exists(keyPath + '.pub')) return
+      const st = await stat(lockDir).catch(() => null)
+      if (st && Date.now() - st.mtimeMs > 10_000) {
+        await rm(lockDir, { recursive: true, force: true }).catch(() => {})
+        continue
+      }
+      if (Date.now() >= deadline) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+  }
+  try {
+    if (await exists(keyPath) && await exists(keyPath + '.pub')) return
+    await keygen(keyPath)
+  } finally {
+    if (locked) await rm(lockDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
 function validEndpoint(ep: Partial<SshEndpoint> | null | undefined, id: string, gateway: string): ep is SshEndpoint {
   if (!ep) return false
   const { host, port, user, hostKey } = ep
@@ -80,21 +121,26 @@ function socketPathFor(socketDir: string, ep: SshEndpoint): string | null {
 
 const PRE_EXEC_STDERR_RE = /^(?:bendbox:|ssh:|mux_client|ControlSocket|kex_exchange|Connection (?:closed|reset)|Host key verification|[^\s@]+@[^\s:]+:\s*Permission denied)/im
 
-function isStaleSessionResult(code: number, stderr: string): boolean {
-  if (code === 255) return true
-  return code === 1 && /bendbox:\s*(?:SSH grant|Machine not found|Sandbox not found)/i.test(stderr)
+function isNameMismatchStderr(stderr: string): boolean {
+  return /bendbox:\s*Machine name no longer matches/i.test(stderr)
 }
 
-function defaultRunSsh(args: string[], options?: { bufferPreExecStderr?: boolean }): Promise<SshRunResult> {
+function isStaleSessionResult(code: number, stderr: string): boolean {
+  if (code === 255) return true
+  return code === 1 && /bendbox:\s*(?:SSH grant|Machine not found|Sandbox not found|Machine name no longer matches)/i.test(stderr)
+}
+
+function defaultRunSsh(args: string[], options?: { bufferPreExecStderr?: boolean; env?: Record<string, string> }): Promise<SshRunResult> {
+  const env = options?.env ? { ...process.env, ...options.env } : undefined
   if (!options?.bufferPreExecStderr) {
     return new Promise<SshRunResult>((resolve, reject) => {
-      const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
+      const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit', ...(env ? { env } : {}) })
       child.on('error', reject)
       child.on('exit', (code, signal) => resolve({ code: code ?? (signal ? 128 + 15 : 1) }))
     })
   }
   return new Promise<SshRunResult>((resolve, reject) => {
-    const child = spawn('/usr/bin/ssh', args, { stdio: ['inherit', 'inherit', 'pipe'] })
+    const child = spawn('/usr/bin/ssh', args, { stdio: ['inherit', 'inherit', 'pipe'], ...(env ? { env } : {}) })
     let passthrough = false
     let held = ''
     child.stderr.on('data', (chunk: Buffer) => {
@@ -133,15 +179,16 @@ async function closeControlSocket(controlPath: string | null, ep: SshEndpoint) {
   await rm(controlPath, { force: true }).catch(() => {})
 }
 
-function buildSshArgs(ep: SshEndpoint, key: string, hosts: string, controlPath: string | null, command: string): string[] {
+function buildSshArgs(ep: SshEndpoint, key: string, hosts: string, controlPath: string | null, command: string, expectedName?: string): string[] {
   const mux = controlPath
     ? ['-o', 'ControlMaster=auto', '-o', `ControlPath=${controlPath}`, '-o', `ControlPersist=${CONTROL_PERSIST_SEC}`]
     : ['-o', 'ControlMaster=no']
+  const sendEnv = expectedName ? ['-o', 'SendEnv=BENDBOX_EXPECTED_NAME'] : []
   return [
     '-F', '/dev/null', '-T', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
     '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `UserKnownHostsFile=${hosts}`,
     '-o', 'ConnectTimeout=60', '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3',
-    ...mux, '-i', key, '-p', String(ep.port), `${ep.user}@${ep.host}`, command,
+    ...sendEnv, ...mux, '-i', key, '-p', String(ep.port), `${ep.user}@${ep.host}`, command,
   ]
 }
 
@@ -167,7 +214,7 @@ export async function writeCachedMachineNames(accountId: string, machines: Array
       if (counts.get(m.name) === 1) byName[m.name] = m.id
     }
     const payload: CachedNames = { accountId, updatedAt: now, byName }
-    await writeFile(join(cacheDir, 'names.json'), JSON.stringify(payload) + '\n', { mode: 0o600 })
+    await writeFileAtomic(join(cacheDir, 'names.json'), JSON.stringify(payload) + '\n', 0o600)
   } catch { /* best-effort cache */ }
 }
 
@@ -177,7 +224,7 @@ export async function invalidateCachedMachineName(name: string, cacheDir = defau
     const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<CachedNames>
     if (parsed.byName && name in parsed.byName) {
       delete parsed.byName[name]
-      await writeFile(path, JSON.stringify(parsed) + '\n', { mode: 0o600 })
+      await writeFileAtomic(path, JSON.stringify(parsed) + '\n', 0o600)
     }
   } catch { /* ignore */ }
 }
@@ -222,8 +269,9 @@ export async function sandboxSsh(
     }
   }
 
+  const sshEnv = options.expectedName ? { BENDBOX_EXPECTED_NAME: options.expectedName } : undefined
   const execSsh = async (args: string[], bufferPreExecStderr: boolean): Promise<SshRunResult> => {
-    const res = await runSsh(args, { bufferPreExecStderr })
+    const res = await runSsh(args, { bufferPreExecStderr, ...(sshEnv ? { env: sshEnv } : {}) })
     return typeof res === 'number' ? { code: res, stderr: '' } : { code: res.code, stderr: res.stderr ?? '' }
   }
 
@@ -232,8 +280,9 @@ export async function sandboxSsh(
   if (cached) {
     const controlPath = socketPathFor(socketDir, cached)
     if (controlPath) await ensurePrivateDir(socketDir)
-    const { code, stderr } = await execSsh(buildSshArgs(cached, key, hosts, controlPath, command), true)
+    const { code, stderr } = await execSsh(buildSshArgs(cached, key, hosts, controlPath, command, options.expectedName), true)
     if (!isStaleSessionResult(code, stderr ?? '')) return code
+    if (isNameMismatchStderr(stderr ?? '')) return 255
     // Pre-exec SSH/gateway rejection (exit 255 or revoked/deleted grant on live mux):
     // drop stale mux socket & cached grant, then fall through to a fresh grant once.
     await closeControlSocket(controlPath, cached)
@@ -241,9 +290,7 @@ export async function sandboxSsh(
   }
 
   // 2. Cold path: reuse per-machine keypair (avoids burning 50 grants/hr), refresh grant & connect.
-  if (!(await exists(key)) || !(await exists(key + '.pub'))) {
-    await keygen(key)
-  }
+  await ensureKeypair(key, keygen)
   const box = await resolveApi()
   await box(`/api/v1/machines/${id}/ssh-keys`, {
     name: 'evot-sandbox',
@@ -254,7 +301,7 @@ export async function sandboxSsh(
     throw Error('Invalid SSH endpoint from Box.')
   }
   const hostLine = `${endpoint.port === 22 ? endpoint.host : `[${endpoint.host}]:${endpoint.port}`} ${endpoint.hostKey}\n`
-  await writeFile(hosts, hostLine, { mode: 0o600 })
+  await writeFileAtomic(hosts, hostLine, 0o600)
   const grant: CachedGrant = {
     host: endpoint.host,
     port: endpoint.port,
@@ -263,8 +310,8 @@ export async function sandboxSsh(
     ...(options.accountId ? { accountId: options.accountId } : {}),
     expiresAt: now() + GRANT_TTL_MS,
   }
-  await writeFile(metaPath, JSON.stringify(grant) + '\n', { mode: 0o600 })
+  await writeFileAtomic(metaPath, JSON.stringify(grant) + '\n', 0o600)
   const controlPath = socketPathFor(socketDir, grant)
   if (controlPath) await ensurePrivateDir(socketDir)
-  return (await execSsh(buildSshArgs(grant, key, hosts, controlPath, command), false)).code
+  return (await execSsh(buildSshArgs(grant, key, hosts, controlPath, command, options.expectedName), false)).code
 }

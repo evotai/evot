@@ -70,22 +70,22 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
           let firstCode: number | null = null
           let firstErr: unknown = null
           try {
-            firstCode = await sandboxSsh(getApi, cachedId, command, undefined, { accountId })
+            firstCode = await sandboxSsh(getApi, cachedId, command, undefined, { accountId, expectedName: name })
             if (firstCode !== 255) return firstCode
           } catch (err) {
             firstErr = err
           }
-          // Machine may have been deleted/recreated under the same name; resolve fresh once.
+          // Machine may have been renamed or deleted/recreated under the same name; resolve fresh once.
           await invalidateCachedMachineName(name)
-          await invalidateMachineSshCache(cachedId)
           const api = await getApi()
           const machines = await listMachines(api)
           await writeCachedMachineNames(accountId, machines)
           const matches = machines.filter(m => m.name === name)
           if (matches.length !== 1) throw Error(`No unique personal sandbox named ${name}.`)
           if (matches[0]!.id !== cachedId) {
-            return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId })
+            return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId, expectedName: name })
           }
+          await invalidateMachineSshCache(cachedId)
           if (firstErr !== null) throw firstErr
           return firstCode ?? 255
         }
@@ -94,7 +94,7 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
         await writeCachedMachineNames(accountId, machines)
         const matches = machines.filter(m => m.name === name)
         if (matches.length !== 1) throw Error(`No unique personal sandbox named ${name}.`)
-        return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId })
+        return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId, expectedName: name })
       }
       const api = await connect()
       const target = await findMachine(api, name)

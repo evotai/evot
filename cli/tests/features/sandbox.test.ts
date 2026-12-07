@@ -309,9 +309,12 @@ test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and nev
       0,
       { code: 1, stderr: 'bendbox: SSH grant revoked, mismatched, or expired.\n' },
       0,
+      { code: 255, stderr: 'bendbox: Machine name no longer matches.\n' },
     ]
-    const runSsh = mock(async (args: string[]) => {
+    const sshEnvs: Array<Record<string, string> | undefined> = []
+    const runSsh = mock(async (args: string[], options?: { env?: Record<string, string> }) => {
       sshCalls.push(args)
+      sshEnvs.push(options?.env)
       return nextResults.shift() ?? 0
     })
 
@@ -345,6 +348,13 @@ test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and nev
     expect(keygen).toHaveBeenCalledTimes(1)
     expect(api).toHaveBeenCalledTimes(6)
     expect(runSsh).toHaveBeenCalledTimes(7)
+
+    // 6. Renamed machine: SendEnv forwards expectedName and name mismatch returns 255 with 0 extra API calls.
+    expect(await sandboxSsh(api, box.id, 'echo 6', 'ssh.box.evot.ai', { ...opts, expectedName: 'old-name' })).toBe(255)
+    expect(sshCalls[7]).toContain('SendEnv=BENDBOX_EXPECTED_NAME')
+    expect(sshEnvs[7]).toEqual({ BENDBOX_EXPECTED_NAME: 'old-name' })
+    expect(api).toHaveBeenCalledTimes(6)
+    expect(runSsh).toHaveBeenCalledTimes(8)
 
     // 5. Name cache respects account isolation and unique names.
     await writeCachedMachineNames('gg_12345', [{ name: 'meta', id: box.id }, { name: 'dup', id: '1111111111111111' }, { name: 'dup', id: '2222222222222222' }], dir)
