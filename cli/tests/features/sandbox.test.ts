@@ -341,3 +341,28 @@ test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and nev
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('sandbox_propose allows creating multiple distinct sandboxes in one turn, but stops after a cancel or duplicate', async () => {
+  const created: unknown[] = []
+  let seq = 0
+  const api = mock(async (path: string, body?: Record<string, unknown>) => {
+    if (path === '/api/v1/images') return { images }
+    if (path === '/api/v1/machines' && body === undefined) return { machines: created }
+    if (path === '/api/v1/machines' && body) {
+      const m = { id: `000000000000000${++seq}`, name: String(body.name), state: 'running' }
+      created.push(m)
+      return m
+    }
+    return {}
+  })
+  const guide = sandboxGuide(answer('Confirm'), async () => api)
+  const first = await guide.dispatch({ ...call, arguments: { name: 'meta' } })
+  const second = await guide.dispatch({ ...call, arguments: { name: 'query' } })
+  const dup = await guide.dispatch({ ...call, arguments: { name: 'query' } })
+  expect(first.is_error).toBe(false)
+  expect(first.content[0]?.text).toStartWith('Created meta · running')
+  expect(second.is_error).toBe(false)
+  expect(second.content[0]?.text).toStartWith('Created query · running')
+  expect(dup.is_error).toBe(true)
+  expect(dup.content[0]?.text).toContain('already created')
+})

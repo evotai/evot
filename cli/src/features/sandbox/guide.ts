@@ -36,6 +36,7 @@ const NETWORK = 'open'
 const IDLE_SECONDS = 300
 
 const CANCELLED = 'Cancelled. Nothing created.'
+const MAX_CREATES_PER_TURN = 5
 
 /** What the host shows while a confirmed creation runs. `step` names the wait
  *  on the spinner; `note` is a milestone the user keeps in scrollback. */
@@ -82,45 +83,50 @@ async function deleteSandbox(call: HostToolCall, attempted: Set<string>, ask: As
 
 /** Guided creation and deletion, the sandbox steps that need the user: a
  *  machine takes a slot and stays, and deleting it loses its disk. Everything
- *  else runs through Bash and the CLI. One creation attempt per turn, so a
- *  decline or an ambiguous failure is final. */
+ *  else runs through Bash and the CLI. Creation may run sequentially for
+ *  multiple distinct sandboxes in one turn, but any decline, failure or
+ *  interruption stops further creation attempts in that turn. */
 export function sandboxGuide(ask: Ask, connect = personalBox, active = () => true, progress = silent): HostToolExtension {
-  let submitted = false
+  let createStopped = false
+  const createdNames = new Set<string>()
   const deleted = new Set<string>()
   return {
     specs: [ASK_USER_SPEC, proposal, deletion], handles: name => name === proposal.name || name === deletion.name,
     async dispatch(call) {
       if (call.tool_name === deletion.name) return deleteSandbox(call, deleted, ask, connect, active, progress)
-      if (submitted) return errorResponse(call, 'A sandbox creation was already attempted this turn. Do not retry.')
-      submitted = true
       const hint = call.arguments.name
+      if (createStopped) return errorResponse(call, 'A sandbox creation already failed or was cancelled this turn. Do not retry.')
+      if (createdNames.size >= MAX_CREATES_PER_TURN) return errorResponse(call, 'Sandbox creation limit reached for this turn. Do not retry.')
+      if (typeof hint === 'string' && createdNames.has(hint)) return errorResponse(call, `Sandbox ${hint} was already created this turn. Do not retry.`)
       let created = false
       let name = typeof hint === 'string' ? hint : ''
       try {
         const api = await connect()
         const chosen = await chooseName(api, hint, ask, active)
-        if (!chosen) return textResponse(call, CANCELLED)
+        if (!chosen) { createStopped = true; return textResponse(call, CANCELLED) }
         name = chosen
         const spec = await chooseSpec(api, ask, active)
-        if (!spec) return textResponse(call, CANCELLED)
+        if (!spec) { createStopped = true; return textResponse(call, CANCELLED) }
         const review = [`Create this sandbox?`, `Name: ${name}`, `Image: ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}`,
           'Auto-suspend: after 5 min idle (change later with `evot sandbox auto-suspend`)', 'Network: open (outbound internet)',
           'It uses one slot and stays until you delete it.'].join('\n')
-        if (!active()) return errorResponse(call, 'Sandbox request is no longer active.')
+        if (!active()) { createStopped = true; return errorResponse(call, 'Sandbox request is no longer active.') }
         // Confirm comes first so it is the default; the user reached this step deliberately.
         const answer = await ask({ questions: [{ header: 'Sandbox', question: review, options: [
           { label: 'Confirm', description: 'Create the sandbox.' }, { label: 'Cancel', description: 'Make no changes.' },
         ] }] })
-        if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, CANCELLED)
+        if (!active() || answer?.[0]?.answer !== 'Confirm') { createStopped = true; return textResponse(call, CANCELLED) }
         progress.step('sandbox_create')
         const started = Date.now()
         const box = machine(await api('/api/v1/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: IDLE_SECONDS, network: NETWORK }))
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = true
+        createdNames.add(name)
         const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`
         progress.note(summary)
         return textResponse(call, `${summary}\n${SANDBOX_SSH_HINT.replaceAll('NAME', name)}`)
       } catch (error) {
+        createStopped = true
         return errorResponse(call, `${created ? `Created ${name}; the machine is retained. ` : ''}${error instanceof Error ? error.message : 'Sandbox request failed.'} Check the list before retrying; do not replay the operation.`)
       }
     },

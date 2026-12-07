@@ -95,6 +95,11 @@ async function fetchJson(
         headers: { authorization: `Bearer ${bearer}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
+      if (retryTransient && attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await res.body?.cancel().catch(() => {})
+        await new Promise(resolve => setTimeout(resolve, 250))
+        continue
+      }
       break
     } catch (err) {
       if (retryTransient && attempt === 0 && isTransientNetworkError(err)) {
