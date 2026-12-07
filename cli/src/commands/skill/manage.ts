@@ -6,7 +6,6 @@ import { discardCheckout, fetchHeadCommit, fetchRepo, type Checkout, type FetchF
 import { installUnit, readSourceRecord, removeDirs } from './install.js'
 import { skillsRoot } from './paths.js'
 import { missingRequirements } from './requires.js'
-import { isRemoteRecord, remoteSkills, syncRemoteSkills, type RemoteFetchFn } from './remote.js'
 import type { SkillOutcome, UnitNote, UnitResult } from './render.js'
 import { isValidSkillName, scanSkillDir, subdirs } from './scan.js'
 import { isOfficialRepo, OFFICIAL_PREFIX, resolveSource, type Source, type SourceRecord } from './source.js'
@@ -17,8 +16,6 @@ export interface ManageOptions {
   fetch?: FetchFn
   /** Remote head lookup for the cheap "anything new?" check. */
   head?: HeadFn
-  /** Fetcher for URL-hosted remote skills (e.g. https://box.evot.ai/skill.md). */
-  remoteFetch?: RemoteFetchFn
   progress?: ProgressFn
   env?: NodeJS.ProcessEnv
   variablesFile?: string
@@ -291,44 +288,7 @@ export function startOfficialSkillMaintenance(
   intervalMs = OFFICIAL_SYNC_INTERVAL_MS,
 ): Promise<OfficialMaintenance> {
   if (!maintenanceInFlight) {
-    maintenanceInFlight = (async (): Promise<OfficialMaintenance> => {
-      const [official, remote] = await Promise.allSettled([
-        maintainOfficialSkills(options, intervalMs),
-        syncRemoteSkills({ root: options.root, env: options.env, remoteFetch: options.remoteFetch }),
-      ])
-      const remoteUnits = remote.status === 'fulfilled' ? remote.value : []
-      const remoteInstalled = remoteUnits.filter((u) => u.outcome === 'new').map((u) => u.name)
-      const remoteUpdated = remoteUnits.filter((u) => u.outcome === 'updated').map((u) => u.name)
-      const remoteChanged = remoteInstalled.length > 0 || remoteUpdated.length > 0
-
-      if (official.status === 'rejected') {
-        if (remoteChanged) {
-          return {
-            kind: 'synced',
-            commit: '',
-            result: { installed: remoteInstalled, updated: remoteUpdated, unchanged: [], skipped: [], removed: [] },
-          }
-        }
-        throw official.reason
-      }
-      const outcome = official.value
-      if (!remoteChanged) return outcome
-      if (outcome.kind === 'synced') {
-        return {
-          ...outcome,
-          result: {
-            ...outcome.result,
-            installed: [...outcome.result.installed, ...remoteInstalled],
-            updated: [...outcome.result.updated, ...remoteUpdated],
-          },
-        }
-      }
-      return {
-        kind: 'synced',
-        commit: outcome.kind === 'current' ? outcome.commit : '',
-        result: { installed: remoteInstalled, updated: remoteUpdated, unchanged: [], skipped: [], removed: [] },
-      }
-    })().finally(() => {
+    maintenanceInFlight = maintainOfficialSkills(options, intervalMs).finally(() => {
       maintenanceInFlight = null
     })
   }
@@ -357,7 +317,7 @@ function groupBySource(
   const groups = new Map<string, { source: Source; members: Installed[] }>()
   for (const unit of units) {
     const tracked = unit.record
-    if (!tracked || isRemoteRecord(tracked)) continue
+    if (!tracked) continue
     const source: Source = {
       repo: tracked.repo,
       ref: tracked.ref,
@@ -462,17 +422,7 @@ export async function skillUpdate(arg?: string, options: ManageOptions = {}): Pr
 
   let units = installedUnits(ctx.root)
   if (name) {
-    const isRemote = remoteSkills(ctx.env).some((d) => d.name === name)
     units = units.filter((unit) => unit.name === name)
-    if (isRemote && (!units.length || isRemoteRecord(units[0]!.record))) {
-      const remoteResults = await syncRemoteSkills({
-        root: ctx.root,
-        env: ctx.env,
-        remoteFetch: options.remoteFetch,
-        filterName: name,
-      })
-      return { view: { title: 'Updated', units: remoteResults, total: installedSkillCount(ctx.root) } }
-    }
     if (!units.length) return { notice: `skill not installed: ${name}` }
     if (!units[0]!.record) {
       return { notice: `${name} has no install source (local); nothing to update` }
@@ -487,9 +437,6 @@ export async function skillUpdate(arg?: string, options: ManageOptions = {}): Pr
   if (!groups.length) return { notice: 'no updatable skills installed' }
 
   const results: UnitResult[] = []
-  if (!name && (options.remoteFetch || !options.fetch)) {
-    results.push(...await syncRemoteSkills({ root: ctx.root, env: ctx.env, remoteFetch: options.remoteFetch }))
-  }
   for (const { source, members } of groups) {
     let checkout: Checkout
     try {

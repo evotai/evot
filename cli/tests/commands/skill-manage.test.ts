@@ -7,7 +7,6 @@ import { parseRequires } from '../../src/commands/skill/frontmatter.js'
 import { commitFromRoot } from '../../src/commands/skill/fetch.js'
 import { readSourceRecord } from '../../src/commands/skill/install.js'
 import { maintainOfficialSkills, readSyncStamp, skillInstall, skillRemove, skillUpdate, syncOfficialSkills, SYNC_STAMP_FILE } from '../../src/commands/skill/manage.js'
-import { defaultRemoteFetch, syncRemoteSkills, type RemoteFetchFn } from '../../src/commands/skill/remote.js'
 import { isValidSkillName, scanSkillDir } from '../../src/commands/skill/scan.js'
 import { resolveSource } from '../../src/commands/skill/source.js'
 import { enumerateUnits, supersededDirs } from '../../src/commands/skill/units.js'
@@ -839,103 +838,5 @@ describe('maintainOfficialSkills', () => {
     // The stamp file is not a skill.
     await maintainOfficialSkills({ root, variablesFile: vars(root), env: {}, fetch: fetch.fetch, head: async () => A }, HOUR)
     expect(scanSkillDir(root).map(entry => entry.name)).toEqual(['databend-cloud', 'lark-im', 'lark-shared'])
-  })
-})
-
-describe('syncRemoteSkills (box.evot.ai/skill.md)', () => {
-  const validBody = (text: string) => `---\nname: sandbox\ndescription: Sandbox skill\n---\n${text}\n`
-
-  test('installs on first fetch, honors 304, updates on new ETag, and rejects invalid frontmatter', async () => {
-    const root = workspace()
-    try {
-      const seenEtags: Array<string | undefined> = []
-      let state: { status: 200; body: string; etag: string } | { status: 304 } = {
-        status: 200,
-        body: validBody('v1'),
-        etag: '"aaaa1111"',
-      }
-      const remoteFetch: RemoteFetchFn = async (_url, etag) => {
-        seenEtags.push(etag)
-        return state
-      }
-
-      // 1. Fresh install
-      const r1 = await syncRemoteSkills({ root, env: {}, remoteFetch })
-      expect(r1).toHaveLength(1)
-      expect(r1[0]!.outcome).toBe('new')
-      expect(readFileSync(join(root, 'sandbox', 'SKILL.md'), 'utf8')).toContain('v1')
-      expect(readSourceRecord(join(root, 'sandbox'))?.commit).toBe('aaaa1111')
-      expect(seenEtags[0]).toBeUndefined()
-
-      // 2. 304 Not Modified sends previous ETag and leaves content alone
-      state = { status: 304 }
-      const r2 = await syncRemoteSkills({ root, env: {}, remoteFetch })
-      expect(r2[0]!.outcome).toBe('unchanged')
-      expect(seenEtags[1]).toBe('aaaa1111')
-
-      // 3. New ETag updates SKILL.md via skillUpdate('sandbox')
-      state = { status: 200, body: validBody('v2'), etag: '"bbbb2222"' }
-      const upd = await skillUpdate('sandbox', { root, env: {}, remoteFetch })
-      expect(unit(upd, 'sandbox').outcome).toBe('updated')
-      expect(readFileSync(join(root, 'sandbox', 'SKILL.md'), 'utf8')).toContain('v2')
-
-      // 4. HTML error page / missing frontmatter is rejected without clobbering existing SKILL.md
-      state = { status: 200, body: '<html>502 Bad Gateway</html>', etag: '"cccc3333"' }
-      const r4 = await syncRemoteSkills({ root, env: {}, remoteFetch })
-      expect(r4[0]!.outcome).toBe('failed')
-      expect(readFileSync(join(root, 'sandbox', 'SKILL.md'), 'utf8')).toContain('v2')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  test('never overwrites a user-owned local sandbox skill', async () => {
-    const root = workspace()
-    try {
-      writeSkill(join(root, 'sandbox'), 'sandbox')
-      let called = false
-      const remoteFetch: RemoteFetchFn = async () => {
-        called = true
-        return { status: 200, body: validBody('remote'), etag: '"dddd4444"' }
-      }
-      const res = await syncRemoteSkills({ root, env: {}, remoteFetch })
-      expect(res[0]!.outcome).toBe('skipped')
-      expect(called).toBe(false)
-      expect(readFileSync(join(root, 'sandbox', 'SKILL.md'), 'utf8')).not.toContain('remote')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  test('defaultRemoteFetch handles 200, 304 Not Modified, and rejects 302 redirects', async () => {
-    const server = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      fetch(req) {
-        const url = new URL(req.url)
-        if (url.pathname === '/redirect') {
-          return new Response(null, { status: 302, headers: { Location: '/skill.md' } })
-        }
-        if (req.headers.get('if-none-match') === '"etag1234"') {
-          return new Response(null, { status: 304, headers: { ETag: '"etag1234"' } })
-        }
-        return new Response(validBody('live'), {
-          status: 200,
-          headers: { 'Content-Type': 'text/markdown; charset=utf-8', ETag: 'W/"etag1234"' },
-        })
-      },
-    })
-    try {
-      const base = `http://127.0.0.1:${server.port}`
-      const first = await defaultRemoteFetch(`${base}/skill.md`)
-      expect(first).toEqual({ status: 200, body: validBody('live'), etag: 'W/"etag1234"' })
-
-      const second = await defaultRemoteFetch(`${base}/skill.md`, 'etag1234')
-      expect(second).toEqual({ status: 304 })
-
-      await expect(defaultRemoteFetch(`${base}/redirect`)).rejects.toThrow('HTTP 302')
-    } finally {
-      server.stop(true)
-    }
   })
 })
