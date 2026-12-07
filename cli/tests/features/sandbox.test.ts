@@ -13,7 +13,7 @@ import type { SelectorState } from '../../src/ui/selector.js'
 const box = { id: '0123456789abcdef', name: 'smoke', state: 'running' }
 const call = { tool_name: 'sandbox_propose', tool_call_id: 'proposal', arguments: { name: 'smoke' } }
 const images = [{ name: 'large', cpu: 8, memory: 16384, available: true, disks: [40, 100] }]
-const answer = (answer: string) => async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Name' ? q.options[0]!.label : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-suspend' ? q.options[0]!.label : answer }))
+const answer = (answer: string) => async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Name' ? q.options[0]!.label : q.header === 'Spec' ? 'large · 100 GiB' : answer }))
 /** `/api/v1/machines` GET lists none until created, POST creates `box`. */
 const boxApi = (create: () => unknown = () => box, listed: unknown[] = []) => {
   const machines = [...listed]
@@ -214,28 +214,27 @@ test('list keys bind to selection: search is inert, s suspends, d twice deletes,
   expect(state).toBeNull()
 })
 
-test('creation asks one step at a time: name, spec, auto-suspend, then confirm; network is always open', async () => {
+test('creation asks one step at a time: name, spec, then confirm; auto-suspend is 5 min and network is always open', async () => {
   const api = boxApi(() => ({ ...box, name: 'mine' }))
   const steps: AskUserParams[] = []
   const typed = ['bad name!', 'other', 'mine']
   const ask = async (params: AskUserParams) => {
     steps.push(params)
-    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : q.header === 'Auto-suspend' ? 'After 30 min idle' : 'Confirm' }))
+    return params.questions.map(q => ({ ...q, answer: q.header === 'Name' ? typed.shift()! : q.header === 'Spec' ? 'large · 100 GiB' : 'Confirm' }))
   }
   const listed = mock(async (path: string, body?: object, method?: string) => path === '/api/v1/machines' && body === undefined ? { machines: [{ ...box, name: 'other' }] } : api(path, body, method))
   const result = await sandboxGuide(ask, async () => listed).dispatch({ ...call, arguments: {} })
   expect(result.content[0]?.text).toStartWith('Created mine · running')
   expect(steps.every(s => s.questions.length === 1)).toBe(true)
-  expect(steps.map(s => s.questions[0]!.header)).toEqual(['Name', 'Name', 'Name', 'Spec', 'Auto-suspend', 'Sandbox'])
+  expect(steps.map(s => s.questions[0]!.header)).toEqual(['Name', 'Name', 'Name', 'Spec', 'Sandbox'])
   // Only the largest published disk of each image is offered.
   expect(steps[3]!.questions[0]!.options.map(o => o.label)).toEqual(['large · 100 GiB'])
   expect(steps[3]!.questions[0]!.options[0]!.description).toBe('8 vCPU · 16 GiB RAM · 100 GiB disk')
-  expect(steps[4]!.questions[0]!.options.map(o => o.label)).toEqual(['After 5 min idle', 'After 10 min idle', 'After 30 min idle'])
-  expect(steps[5]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 100 GiB disk\nAuto-suspend: after 30 min idle\nNetwork: open')
+  expect(steps[4]!.questions[0]!.question).toContain('Name: mine\nImage: large · 8 vCPU · 16 GiB RAM · 100 GiB disk\nAuto-suspend: after 5 min idle')
   expect(steps[0]!.questions[0]!.options[0]!.label).toBe('dev')
   expect(steps[1]!.questions[0]!.question).toContain('not a valid name')
   expect(steps[2]!.questions[0]!.question).toContain('other is already used')
-  expect(listed.mock.calls.filter(c => c[1] !== undefined)).toEqual([['/api/v1/machines', { name: 'mine', template: 'large', disk: 100, idleSeconds: 1800, network: 'open' }]])
+  expect(listed.mock.calls.filter(c => c[1] !== undefined)).toEqual([['/api/v1/machines', { name: 'mine', template: 'large', disk: 100, idleSeconds: 300, network: 'open' }]])
 })
 
 test('dismissing the name step creates nothing', async () => {
@@ -249,14 +248,6 @@ test('suggested names avoid machines that already exist', () => {
   expect(suggestName(undefined, new Set())).toBe('dev')
   expect(suggestName('smoke', new Set(['smoke', 'smoke-2']))).toBe('smoke-3')
   expect(suggestName('no spaces', new Set(['dev']))).toBe('dev-2')
-})
-
-test('an unrecognised auto-suspend answer cancels instead of guessing a default', async () => {
-  const api = boxApi()
-  const ask = async ({ questions }: AskUserParams) => questions.map(q => ({ ...q, answer: q.header === 'Auto-suspend' ? 'sometimes' : q.header === 'Spec' ? 'large · 100 GiB' : q.options[0]?.label ?? '' }))
-  const result = await sandboxGuide(ask, async () => api).dispatch(call)
-  expect(result.content[0]?.text).toContain('Cancelled')
-  expect(api.mock.calls.filter(c => c[1])).toEqual([])
 })
 
 test('typing /sandbox previews the list under the composer; an arrow hands it the keys', async () => {

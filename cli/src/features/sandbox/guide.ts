@@ -5,7 +5,6 @@ import {
 import { personalBox } from './client.js'
 import { findMachine, machine, machineSummary, mutateMachine, resources, validName } from './machines.js'
 import { chooseName } from './name.js'
-import { autoSuspendLabel, chooseSettings } from './settings.js'
 import { chooseSpec } from './specs.js'
 import { invalidateCachedMachineName, invalidateMachineSshCache } from './ssh.js'
 import { SANDBOX_SSH_HINT } from './usage.js'
@@ -14,7 +13,7 @@ type Ask = (params: AskUserParams) => Promise<AskUserAnswer[] | null>
 
 const proposal = {
   name: 'sandbox_propose', label: 'Create sandbox',
-  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk), auto-suspend and final confirmation; do not ask these first. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
+  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk) and final confirmation, so do not ask these first. New machines auto-suspend after 5 idle minutes. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
   parameters_schema: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', description: 'Optional suggested name for the new machine.' },
   } },
@@ -31,6 +30,10 @@ const deletion = {
 /** Sandboxes always get outbound internet: installs, clones and downloads are
  *  what they are for, and a blocked machine fails most first commands. */
 const NETWORK = 'open'
+
+/** Box's default idle time before auto-suspend; `evot sandbox auto-suspend`
+ *  changes it later, so creation does not ask. */
+const IDLE_SECONDS = 300
 
 const CANCELLED = 'Cancelled. Nothing created.'
 
@@ -99,10 +102,9 @@ export function sandboxGuide(ask: Ask, connect = personalBox, active = () => tru
         if (!chosen) return textResponse(call, CANCELLED)
         name = chosen
         const spec = await chooseSpec(api, ask, active)
-        const settings = spec ? await chooseSettings(ask, active) : null
-        if (!spec || !settings) return textResponse(call, CANCELLED)
+        if (!spec) return textResponse(call, CANCELLED)
         const review = [`Create this sandbox?`, `Name: ${name}`, `Image: ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}`,
-          `Auto-suspend: ${autoSuspendLabel(settings.idleSeconds)}`, 'Network: open (outbound internet)',
+          'Auto-suspend: after 5 min idle (change later with `evot sandbox auto-suspend`)', 'Network: open (outbound internet)',
           'It uses one slot and stays until you delete it.'].join('\n')
         if (!active()) return errorResponse(call, 'Sandbox request is no longer active.')
         // Confirm comes first so it is the default; the user reached this step deliberately.
@@ -112,7 +114,7 @@ export function sandboxGuide(ask: Ask, connect = personalBox, active = () => tru
         if (!active() || answer?.[0]?.answer !== 'Confirm') return textResponse(call, CANCELLED)
         progress.step('sandbox_create')
         const started = Date.now()
-        const box = machine(await api('/api/v1/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: settings.idleSeconds, network: NETWORK }))
+        const box = machine(await api('/api/v1/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: IDLE_SECONDS, network: NETWORK }))
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = true
         const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`
