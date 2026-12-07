@@ -67,8 +67,14 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
         if (cachedId) {
           let lazyApi: BoxRequest | null = null
           const getApi = async () => (lazyApi ??= await connect())
-          const code = await sandboxSsh(getApi, cachedId, command, undefined, { accountId })
-          if (code !== 255) return code
+          let firstCode: number | null = null
+          let firstErr: unknown = null
+          try {
+            firstCode = await sandboxSsh(getApi, cachedId, command, undefined, { accountId })
+            if (firstCode !== 255) return firstCode
+          } catch (err) {
+            firstErr = err
+          }
           // Machine may have been deleted/recreated under the same name; resolve fresh once.
           await invalidateCachedMachineName(name)
           await invalidateMachineSshCache(cachedId)
@@ -80,7 +86,8 @@ export async function sandboxCommand(argv: string[], show: (text: string) => voi
           if (matches[0]!.id !== cachedId) {
             return await sandboxSsh(api, matches[0]!.id, command, undefined, { accountId })
           }
-          return code
+          if (firstErr !== null) throw firstErr
+          return firstCode ?? 255
         }
         const api = await connect()
         const machines = await listMachines(api)

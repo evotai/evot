@@ -122,6 +122,7 @@ export function sandboxGuide(ask: Ask, connect = personalBox, active = () => tru
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = true
         createdNames.add(name)
+        if (connect === personalBox) await invalidateCachedMachineName(name)
         const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`
         progress.note(summary)
         return textResponse(call, `${summary}\n${SANDBOX_SSH_HINT.replaceAll('NAME', name)}`)

@@ -31,12 +31,17 @@ interface CachedNames {
   byName: Record<string, string>
 }
 
+export interface SshRunResult {
+  code: number
+  stderr?: string
+}
+
 export interface SshCacheOptions {
   cacheDir?: string
   socketDir?: string
   accountId?: string
   now?: () => number
-  runSsh?: (args: string[]) => Promise<number>
+  runSsh?: (args: string[], options?: { bufferPreExecStderr?: boolean }) => Promise<number | SshRunResult>
   keygen?: (keyPath: string) => Promise<void>
 }
 
@@ -73,11 +78,46 @@ function socketPathFor(socketDir: string, ep: SshEndpoint): string | null {
   return Buffer.byteLength(path, 'utf8') < 96 ? path : null
 }
 
-function defaultRunSsh(args: string[]): Promise<number> {
-  return new Promise<number>((resolve, reject) => {
-    const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
+const PRE_EXEC_STDERR_RE = /^(?:bendbox:|ssh:|mux_client|ControlSocket|kex_exchange|Connection (?:closed|reset)|Host key verification|[^\s@]+@[^\s:]+:\s*Permission denied)/im
+
+function isStaleSessionResult(code: number, stderr: string): boolean {
+  if (code === 255) return true
+  return code === 1 && /bendbox:\s*(?:SSH grant|Machine not found|Sandbox not found)/i.test(stderr)
+}
+
+function defaultRunSsh(args: string[], options?: { bufferPreExecStderr?: boolean }): Promise<SshRunResult> {
+  if (!options?.bufferPreExecStderr) {
+    return new Promise<SshRunResult>((resolve, reject) => {
+      const child = spawn('/usr/bin/ssh', args, { stdio: 'inherit' })
+      child.on('error', reject)
+      child.on('exit', (code, signal) => resolve({ code: code ?? (signal ? 128 + 15 : 1) }))
+    })
+  }
+  return new Promise<SshRunResult>((resolve, reject) => {
+    const child = spawn('/usr/bin/ssh', args, { stdio: ['inherit', 'inherit', 'pipe'] })
+    let passthrough = false
+    let held = ''
+    child.stderr.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8')
+      if (passthrough) {
+        process.stderr.write(chunk)
+        return
+      }
+      held += text
+      if (held.length > 1024 || (!PRE_EXEC_STDERR_RE.test(held) && held.includes('\n'))) {
+        passthrough = true
+        process.stderr.write(held)
+        held = ''
+      }
+    })
     child.on('error', reject)
-    child.on('exit', (code, signal) => resolve(code ?? (signal ? 128 + 15 : 1)))
+    child.on('exit', (rawCode, signal) => {
+      const code = rawCode ?? (signal ? 128 + 15 : 1)
+      if (!passthrough && held && !isStaleSessionResult(code, held)) {
+        process.stderr.write(held)
+      }
+      resolve({ code, stderr: held })
+    })
   })
 }
 
@@ -182,14 +222,19 @@ export async function sandboxSsh(
     }
   }
 
+  const execSsh = async (args: string[], bufferPreExecStderr: boolean): Promise<SshRunResult> => {
+    const res = await runSsh(args, { bufferPreExecStderr })
+    return typeof res === 'number' ? { code: res, stderr: '' } : { code: res.code, stderr: res.stderr ?? '' }
+  }
+
   // 1. Warm path: reuse cached key + endpoint + ControlMaster (0 HTTP calls).
   const cached = await readCachedGrant()
   if (cached) {
     const controlPath = socketPathFor(socketDir, cached)
     if (controlPath) await ensurePrivateDir(socketDir)
-    const code = await runSsh(buildSshArgs(cached, key, hosts, controlPath, command))
-    if (code !== 255) return code
-    // Exit 255 means SSH transport/auth failed before running the remote command:
+    const { code, stderr } = await execSsh(buildSshArgs(cached, key, hosts, controlPath, command), true)
+    if (!isStaleSessionResult(code, stderr ?? '')) return code
+    // Pre-exec SSH/gateway rejection (exit 255 or revoked/deleted grant on live mux):
     // drop stale mux socket & cached grant, then fall through to a fresh grant once.
     await closeControlSocket(controlPath, cached)
     await rm(metaPath, { force: true }).catch(() => {})
@@ -221,5 +266,5 @@ export async function sandboxSsh(
   await writeFile(metaPath, JSON.stringify(grant) + '\n', { mode: 0o600 })
   const controlPath = socketPathFor(socketDir, grant)
   if (controlPath) await ensurePrivateDir(socketDir)
-  return runSsh(buildSshArgs(grant, key, hosts, controlPath, command))
+  return (await execSsh(buildSshArgs(grant, key, hosts, controlPath, command), false)).code
 }

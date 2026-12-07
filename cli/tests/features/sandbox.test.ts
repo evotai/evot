@@ -301,10 +301,18 @@ test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and nev
       writeFileSync(keyPath + '.pub', 'ssh-ed25519 AAAA test\n')
     })
     const sshCalls: string[][] = []
-    let nextCodes = [0, 0, 1, 255, 0]
+    let nextResults: Array<number | { code: number; stderr?: string }> = [
+      0,
+      0,
+      { code: 1, stderr: 'ls: no such file\n' },
+      255,
+      0,
+      { code: 1, stderr: 'bendbox: SSH grant revoked, mismatched, or expired.\n' },
+      0,
+    ]
     const runSsh = mock(async (args: string[]) => {
       sshCalls.push(args)
-      return nextCodes.shift() ?? 0
+      return nextResults.shift() ?? 0
     })
 
     const opts = { cacheDir: dir, socketDir: sockDir, accountId: 'gg_12345', runSsh, keygen }
@@ -331,6 +339,12 @@ test('sandboxSsh caches grant and ControlMaster socket, recovers on 255, and nev
     expect(keygen).toHaveBeenCalledTimes(1)
     expect(api).toHaveBeenCalledTimes(4)
     expect(runSsh).toHaveBeenCalledTimes(5)
+
+    // 5. Gateway exit 1 on live ControlMaster with revoked grant stderr: recovers just like 255!
+    expect(await sandboxSsh(api, box.id, 'echo 5', 'ssh.box.evot.ai', opts)).toBe(0)
+    expect(keygen).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(6)
+    expect(runSsh).toHaveBeenCalledTimes(7)
 
     // 5. Name cache respects account isolation and unique names.
     await writeCachedMachineNames('gg_12345', [{ name: 'meta', id: box.id }, { name: 'dup', id: '1111111111111111' }, { name: 'dup', id: '2222222222222222' }], dir)
