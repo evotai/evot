@@ -9,7 +9,7 @@ import { SANDBOX_USAGE } from './usage.js'
 type Ssh = typeof sandboxSsh
 
 /** Minutes of idleness before auto-suspend, as Box accepts them. */
-const AUTO_SUSPEND: Record<string, number> = { '5': 300, '10': 600, '30': 1800, off: 0 }
+const AUTO_SUSPEND: Record<string, number> = { '5': 300, '10': 600, '30': 1800 }
 
 /** A change to one named machine: what it sends, then what it reports. */
 type Change = (api: BoxRequest, target: SandboxMachine) => Promise<string>
@@ -25,7 +25,7 @@ function change(action: string, args: string[]): Change | null {
     const seconds = AUTO_SUSPEND[value!]!
     return async (api, target) => {
       await setAutoSuspend(api, target, seconds)
-      return `${target.name} auto-suspend: ${seconds ? `after ${seconds / 60} min idle` : 'off'}.`
+      return `${target.name} auto-suspend: after ${seconds / 60} min idle.`
     }
   }
   if (action === 'internal' && args.length === 1 && validInternal(value)) {

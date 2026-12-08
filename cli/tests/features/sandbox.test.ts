@@ -154,16 +154,16 @@ test('lifecycle and auto-suspend act on the named machine; bad arguments send no
   const api = mock(async (_path: string, _body?: object, _method?: string) => ({ machines: [box] }))
   const show = mock((_text: string) => {})
   const run = (args: string[]) => sandboxCommand(args, show, async () => false, async () => api)
-  for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-suspend', 'smoke'], ['auto-suspend', 'smoke', '15'], ['auto-suspend', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
+  for (const args of [['stop'], ['resume', 'smoke', 'now'], ['auto-suspend', 'smoke'], ['auto-suspend', 'smoke', '15'], ['auto-suspend', 'smoke', 'off'], ['auto-suspend', 'smoke', 'toString'], ['publish', 'smoke'], ['publish', 'smoke', '0'], ['publish', 'smoke', '3000', 'open'], ['unpublish', 'smoke', '70000']]) {
     expect(await run(args)).toBe(2)
   }
   expect(api).not.toHaveBeenCalled()
-  for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-suspend', 'smoke', 'off'], ['auto-suspend', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
-  expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-suspend: off.', 'smoke auto-suspend: after 30 min idle.', 'Unpublished smoke port 3000.'])
+  for (const args of [['stop', 'smoke'], ['resume', 'smoke'], ['auto-suspend', 'smoke', '5'], ['auto-suspend', 'smoke', '30'], ['unpublish', 'smoke', '3000']]) expect(await run(args)).toBe(0)
+  expect(show.mock.calls.map(c => c[0]).slice(-5)).toEqual(['Stopped smoke.', 'Resumed smoke.', 'smoke auto-suspend: after 5 min idle.', 'smoke auto-suspend: after 30 min idle.', 'Unpublished smoke port 3000.'])
   expect(api.mock.calls.filter(c => c[2] !== undefined)).toEqual([
     [`/api/v1/machines/${box.id}/stop`, {}, 'POST'],
     [`/api/v1/machines/${box.id}/resume`, {}, 'POST'],
-    [`/api/v1/machines/${box.id}`, { idleSeconds: 0 }, 'PATCH'],
+    [`/api/v1/machines/${box.id}`, { idleSeconds: 300 }, 'PATCH'],
     [`/api/v1/machines/${box.id}`, { idleSeconds: 1800 }, 'PATCH'],
     [`/api/v1/machines/${box.id}/ports/3000`, undefined, 'DELETE'],
   ])
