@@ -32,7 +32,7 @@ function configureMarked(): void {
 // Covers the majority of short assistant responses that are plain sentences.
 // Ordered-list pattern requires `N. ` (digit + dot + space) to avoid
 // misinterpreting bare "2." as a list item.
-const MD_SYNTAX_RE = /[#*`|[>\-_~]|\$|\\(?:\(|\[)|\n\n|^\d+\. |\n\d+\. /
+const MD_SYNTAX_RE = /[#*`|[>\-_~]|\$|\\(?:\(|\[)|https?:\/\/|www\.|\n\n|^\d+\. |\n\d+\. /
 
 function hasMarkdownSyntax(s: string): boolean {
   return MD_SYNTAX_RE.test(s)

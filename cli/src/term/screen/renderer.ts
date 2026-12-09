@@ -702,11 +702,12 @@ export class TermRenderer {
     let lastChanged = -1
     let firstVisibleChanged = -1
     let lastVisibleChanged = -1
+    const dirtyRows = new Set<number>()
     const maxLines = Math.max(newLines.length, this.previousLines.length)
     for (let i = 0; i < maxLines; i++) {
-      const oldLine = i < this.previousLines.length ? this.previousLines[i] : ''
-      const newLine = i < newLines.length ? newLines[i] : ''
-      const changed = oldLine !== newLine
+      const oldLine = i < this.previousLines.length ? this.previousLines[i]! : ''
+      const newLine = i < newLines.length ? newLines[i]! : ''
+      const changed = cellsChanged(oldLine, newLine)
       if (!changed && !invalidatedRows.has(i)) continue
       if (firstChanged === -1) firstChanged = i
       lastChanged = i
@@ -714,6 +715,7 @@ export class TermRenderer {
         staleScrollbackRows++
         continue
       }
+      if (i < newLines.length) dirtyRows.add(i)
       if (firstVisibleChanged === -1) firstVisibleChanged = i
       lastVisibleChanged = i
     }
@@ -850,21 +852,38 @@ export class TermRenderer {
 
     buffer += appendStart ? '\r\n' : '\r'
 
-    // Render changed lines
+    // Paint only rows that actually changed (or were explicitly invalidated).
+    // Rewriting unchanged rows in between with EL 2 clears any native mouse
+    // selection sitting on them whenever both an upper row and the bottom
+    // spinner update in the same frame.
     const renderEnd = Math.min(lastChanged, newLines.length - 1)
-    for (let i = firstChanged; i <= renderEnd; i++) {
-      if (i > firstChanged) buffer += '\r\n'
-      buffer += CLEAR_LINE
-      buffer += newLines[i]
+    let activeViewportBottom = Math.max(prevViewportTop + height - 1, firstChanged)
+    let cursorRow = firstChanged
+    buffer += CLEAR_LINE + newLines[firstChanged]
+    for (let i = firstChanged + 1; i <= renderEnd; i++) {
+      if (i <= activeViewportBottom) {
+        if (i < this.previousLines.length && !dirtyRows.has(i)) continue
+        const step = i - cursorRow
+        buffer += `\x1b[${step}B\r${CLEAR_LINE}${newLines[i]}`
+        cursorRow = i
+      } else {
+        if (cursorRow < activeViewportBottom) {
+          buffer += `\x1b[${activeViewportBottom - cursorRow}B`
+          cursorRow = activeViewportBottom
+        }
+        buffer += `\r\n${CLEAR_LINE}${newLines[i]}`
+        activeViewportBottom = i
+        cursorRow = i
+      }
     }
 
     // Track where cursor ended up
-    let finalCursorRow = renderEnd
+    let finalCursorRow = cursorRow
 
     // If content shrunk, clear extra lines
     if (this.previousLines.length > newLines.length) {
-      if (renderEnd < newLines.length - 1) {
-        const moveDown = newLines.length - 1 - renderEnd
+      if (finalCursorRow < newLines.length - 1) {
+        const moveDown = newLines.length - 1 - finalCursorRow
         buffer += `\x1b[${moveDown}B`
         finalCursorRow = newLines.length - 1
       }
@@ -885,7 +904,7 @@ export class TermRenderer {
     // Update state before encoding the final cursor move into the same frame.
     this.hardwareCursorRow = finalCursorRow
     this.maxLinesRendered = Math.max(this.maxLinesRendered, newLines.length)
-    this.previousViewportTop = Math.max(prevViewportTop, finalCursorRow - height + 1)
+    this.previousViewportTop = activeViewportBottom - height + 1
     this.adoptFrame(newLines)
     this.previousWidth = width
     this.previousHeight = height
@@ -1024,6 +1043,27 @@ export class TermRenderer {
 }
 
 // --- Helpers ---
+
+const OSC133_MARKERS = ['\x1b]133;A\x07', '\x1b]133;B\x07', '\x1b]133;C\x07'] as const
+
+/**
+ * True when `newLine` requires repainting `oldLine` on the terminal grid.
+ *
+ * While an assistant reply streams, the trailing line carries `133;B` + `133;C`
+ * so committing a finished reply never diffs a row. Once a later line arrives,
+ * the earlier line drops those zero-width markers without changing any visible
+ * cell or style; rewriting it with EL 2 cannot un-send an OSC 133 mark and
+ * would only wipe out a native mouse selection on the settled row.
+ */
+function cellsChanged(oldLine: string, newLine: string): boolean {
+  if (oldLine === newLine) return false
+  if (!oldLine.includes('\x1b]133;') && !newLine.includes('\x1b]133;')) return true
+  if (oldLine.replace(OSC133_MARKER, '') !== newLine.replace(OSC133_MARKER, '')) return true
+  for (const marker of OSC133_MARKERS) {
+    if (newLine.includes(marker) && !oldLine.includes(marker)) return true
+  }
+  return false
+}
 
 function isTermuxSession(): boolean {
   return Boolean(process.env.TERMUX_VERSION)

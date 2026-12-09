@@ -942,4 +942,16 @@ describe('OSC 133 semantic zone markers', () => {
     expect(raw.split(OSC133_ZONE_START).length - 1).toBe(2)
     expect(raw.split(OSC133_ZONE_END).length - 1).toBe(2)
   })
+
+  test('single-line bare URLs linkify immediately without flipping colour when later paragraphs stream in', () => {
+    const first = blocksToLines(buildOutputBlocks(
+      buildAssistantLines('I opened the PR: https://github.com/databendlabs/databend/pull/21394', { streaming: true }),
+    ))
+    const growing = blocksToLines(buildOutputBlocks(
+      buildAssistantLines('I opened the PR: https://github.com/databendlabs/databend/pull/21394\n\nSummary line', { streaming: true }),
+    ))
+    // Apart from the trailing OSC 133 end marker moving to the new last line,
+    // the first row's visible cells and link styling are already final.
+    expect(first[1]!.replace(/\x1b\]133;[BC]\x07/g, '')).toBe(growing[1]!)
+  })
 })

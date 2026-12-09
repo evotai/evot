@@ -351,6 +351,84 @@ describe('TermRenderer', () => {
       renderer.destroy()
     })
 
+    test('disjoint changed rows skip unchanged rows in between so mouse selections survive', async () => {
+      const screen = new ScreenHarness(80, 10)
+      const traces: RendererTraceEntry[] = []
+      const renderer = new TermRenderer({ stdout: screen.stdout, trace: t => traces.push(t) })
+      renderer.init()
+      let lines = ['top 0', 'keep-selected-1', 'keep-selected-2', 'spinner 0', `> ${CURSOR_MARKER}`]
+      renderer.setRenderCallback(() => lines)
+      await renderFrame(renderer)
+      await screen.settle()
+
+      // Upper row and bottom spinner change together; middle rows must not be rewritten.
+      traces.length = 0
+      lines = ['top 1', 'keep-selected-1', 'keep-selected-2', 'spinner 1', `> ${CURSOR_MARKER}`]
+      await renderFrame(renderer)
+      await screen.settle()
+      const stationaryAnsi = traces.flatMap(t => t.ansiWrites).join('')
+      expect(stationaryAnsi).toContain('top 1')
+      expect(stationaryAnsi).toContain('spinner 1')
+      expect(stationaryAnsi).not.toContain('keep-selected-1')
+      expect(stationaryAnsi).not.toContain('keep-selected-2')
+      expect(screen.viewport().slice(0, 5)).toEqual(['top 1', 'keep-selected-1', 'keep-selected-2', 'spinner 1', '>'])
+
+      // Same invariant when the frame overflows and hardware-scrolls at the bottom.
+      lines = Array.from({ length: 12 }, (_, i) => `row ${i}`)
+      lines[5] = 'selected-url'
+      await renderFrame(renderer)
+      await screen.settle()
+      traces.length = 0
+      lines = [...lines]
+      lines[3] = 'row 3 updated'
+      lines.push('appended bottom')
+      await renderFrame(renderer)
+      await screen.settle()
+      const scrollAnsi = traces.flatMap(t => t.ansiWrites).join('')
+      expect(scrollAnsi).toContain('row 3 updated')
+      expect(scrollAnsi).toContain('appended bottom')
+      expect(scrollAnsi).not.toContain('selected-url')
+      expect(screen.viewport()).toEqual(lines.slice(-10))
+
+      // Same invariant when content shrinks past an unchanged trailing row.
+      traces.length = 0
+      lines = [...lines.slice(0, 10)]
+      lines[4] = 'row 4 updated'
+      await renderFrame(renderer)
+      await screen.settle()
+      const shrinkAnsi = traces.flatMap(t => t.ansiWrites).join('')
+      expect(shrinkAnsi).toContain('row 4 updated')
+      expect(shrinkAnsi).not.toContain('selected-url')
+      expect(screen.viewport().slice(0, 7)).toEqual(lines.slice(3, 10))
+      expect(screen.viewport().slice(7)).toEqual(['', '', ''])
+
+      renderer.destroy()
+      screen.terminal.dispose()
+    })
+
+    test('moving a trailing OSC 133 zone-end marker to a newly streamed line does not repaint the settled line', async () => {
+      const { renderer, stdout } = createRenderer()
+      renderer.init()
+      const zoneStart = '\x1b]133;A\x07'
+      const zoneEnd = '\x1b]133;B\x07\x1b]133;C\x07'
+      let lines = [`${zoneStart}⏺ I opened the PR: https://github.com/databendlabs/databend/pull/21394${zoneEnd}`, 'spinner 0']
+      renderer.setRenderCallback(() => lines)
+      await renderFrame(renderer)
+
+      stdout.clear()
+      lines = [
+        `${zoneStart}⏺ I opened the PR: https://github.com/databendlabs/databend/pull/21394`,
+        '',
+        `  Summary${zoneEnd}`,
+        'spinner 1',
+      ]
+      await renderFrame(renderer)
+      expect(stdout.output).not.toContain('I opened the PR:')
+      expect(stdout.output).toContain('Summary')
+      expect(stdout.output).toContain('spinner 1')
+      renderer.destroy()
+    })
+
     test('shrinking content clears extra lines', async () => {
       const { renderer, stdout } = createRenderer()
       renderer.init()
