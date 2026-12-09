@@ -62,16 +62,19 @@ describe('repl resume helpers', () => {
     expect(resolved.kind).toBe('ambiguous')
   })
 
-  test('formatSessionItems groups current cwd before other cwd', () => {
-    const items = formatSessionItems(sessions, '/work')
+  test('formatSessionItems lists all workspaces in reverse chronological order without cwd headers', () => {
+    const olderHere = { ...sessions[0]!, updated_at: '2026-10-08T00:00:00Z' }
+    const newerElsewhere = { ...sessions[1]!, updated_at: '2026-12-09T12:00:00Z' }
+    const items = formatSessionItems([olderHere, newerElsewhere], '/work')
     expect(items.map(item => item.label)).toEqual([
-      'Current cwd · /work',
-      'cwd session',
-      'Other cwd',
       'other session',
+      'cwd session',
     ])
-    expect(items[0]).toMatchObject({ header: true, focusable: false, group: 'current-cwd' })
-    expect(items[1]).toMatchObject({ id: sessions[0]!.session_id, group: 'current-cwd' })
+    expect(items.every(item => !item.header && !item.searchOnly)).toBe(true)
+    expect(items[0]).toMatchObject({ id: newerElsewhere.session_id })
+    expect(items[0]!.badge).toBe('/other')
+    expect(items[0]!.searchText).toContain('/other')
+    expect(items[1]).toMatchObject({ id: olderHere.session_id })
     // Sources differ across rows (`local` vs none), so the badge is shown.
     expect(items[1]!.badge).toBe('local')
     expect(items[1]!.label).toBe('cwd session')
@@ -79,29 +82,19 @@ describe('repl resume helpers', () => {
     expect(items[1]!.detail).toBeUndefined()
     expect(items[1]!.preview).toBeUndefined()
     expect(items[1]!.searchText).toContain('/work')
-    expect(items[1]!.searchText).toContain(sessions[0]!.session_id)
-    expect(items[3]).toMatchObject({ id: sessions[1]!.session_id, group: 'other-cwd' })
-    expect(items[3]!.searchText).toContain('/other')
+    expect(items[1]!.searchText).toContain(olderHere.session_id)
   })
 
-  test('formatSessionItems marks other cwd as search-only when current cwd has sessions', () => {
-    const items = formatSessionItems(sessions, '/work')
-    expect(items[0]!.searchOnly).toBeFalsy()
-    expect(items[1]!.searchOnly).toBeFalsy()
-    expect(items[2]).toMatchObject({ label: 'Other cwd', searchOnly: true })
-    expect(items[3]).toMatchObject({ id: sessions[1]!.session_id, searchOnly: true })
-  })
-
-  test('resume defaults to current cwd but searches other cwd', () => {
+  test('resume exposes sessions from every cwd immediately and filters across all of them', () => {
     const items = formatSessionItems(sessions, '/work')
     let state = createSelectorState(RESUME_SELECTOR_TITLE, items, items)
 
     expect(state.items.map(item => item.label)).toEqual([
-      'Current cwd · /work',
       'cwd session',
+      'other session',
     ])
     for (const char of 'other session') state = selectorType(state, char)
-    expect(state.items.map(item => item.label)).toEqual(['Other cwd', 'other session'])
+    expect(state.items.map(item => item.label)).toEqual(['other session'])
   })
 
   test('formatSessionItems extends colliding UUIDv7 prefixes', () => {
@@ -119,15 +112,15 @@ describe('repl resume helpers', () => {
     expect(new Set(labels).size).toBe(labels.length)
   })
 
-  test('formatSessionItems keeps other cwd searchable when current cwd has no sessions', () => {
+  test('formatSessionItems still lists all sessions when current cwd has none', () => {
     const items = formatSessionItems(sessions, '/missing')
-    expect(items[0]).toMatchObject({ label: 'Other cwd', header: true, searchOnly: true })
-    expect(items.filter(item => !item.header)).toHaveLength(2)
+    expect(items.every(item => !item.header && !item.searchOnly)).toBe(true)
+    expect(items).toHaveLength(2)
 
     let state = createSelectorState(RESUME_SELECTOR_TITLE, items, items)
-    expect(state.items).toHaveLength(0)
+    expect(state.items).toHaveLength(2)
     for (const char of 'cwd session') state = selectorType(state, char)
-    expect(state.items.map(item => item.label)).toEqual(['Other cwd', 'cwd session'])
+    expect(state.items.map(item => item.label)).toEqual(['cwd session'])
   })
 
   test('loaded text supplies the searchable body, metadata carries the rest', () => {
@@ -138,12 +131,12 @@ describe('repl resume helpers', () => {
     })) as SessionWithText[]
     const byId = new Map(withText.map(row => [row.session_id, row]))
     const items = formatSessionItems(withText, '/work', id => byId.get(id))
-    expect(items[1]!.searchText).toContain('current full text body')
-    expect(items[3]!.searchText).toContain('other full text body')
+    expect(items[0]!.searchText).toContain('current full text body')
+    expect(items[1]!.searchText).toContain('other full text body')
   })
 
   test('only the shared list rows carry a preview for the side pane', () => {
-    expect(formatSessionItems(sessions, '/work')[1]!.preview).toBeUndefined()
+    expect(formatSessionItems(sessions, '/work')[0]!.preview).toBeUndefined()
     const shared = formatSessionItems(sessions, '/work', undefined, null, undefined, { cloudFirst: true })
     expect(shared[1]!.preview?.[0]).toBe('cwd session')
     expect(shared[0]!.preview).toBeUndefined()
@@ -259,8 +252,9 @@ describe('repl resume helpers', () => {
   test('formatSessionItems hides the source column when every row shares one source', () => {
     const same = sessions.map(session => ({ ...session, source: 'tui' }))
     const items = formatSessionItems(same, '/work')
-    expect(items[1]!.badge).toBeUndefined()
-    expect(items[1]!.label).toBe('cwd session')
+    expect(items[0]!.badge).toBeUndefined()
+    expect(items[0]!.label).toBe('cwd session')
+    expect(items[1]!.badge).toBe('/other')
   })
 
   test('sessionPreviewLines shows a time span for sessions that ran across time', () => {
@@ -306,7 +300,7 @@ describe('repl resume helpers', () => {
   })
 
   test('applySessionText only refreshes the searchable text of a one-line row', () => {
-    const [, row] = formatSessionItems(sessions, '/work')
+    const [row] = formatSessionItems(sessions, '/work')
     const patched = applySessionText(row!, text(sessions[0]!, { search_text: 'full body' }), '/work')
     expect(patched.searchText).toContain('full body')
     expect(patched.preview).toBeUndefined()
@@ -345,17 +339,17 @@ describe('repl resume helpers', () => {
   test('selectorReplaceItem updates both visible and unfiltered pools', () => {
     const items = formatSessionItems(sessions, '/work')
     const state = createSelectorState('Resume session', items)
-    const nextItem = { ...items[1]!, preview: ['filled'] }
+    const nextItem = { ...items[0]!, preview: ['filled'] }
     const next = selectorReplaceItem(state, sessions[0]!.session_id, nextItem)
-    expect(next.items[1]!.preview).toEqual(['filled'])
-    expect(next.allItems[1]!.preview).toEqual(['filled'])
+    expect(next.items[0]!.preview).toEqual(['filled'])
+    expect(next.allItems[0]!.preview).toEqual(['filled'])
   })
 
   test('the session this REPL is in says so instead of its age', () => {
     const items = formatSessionItems(sessions, '/work', () => undefined, sessions[0]!.session_id)
     const open = items.find(item => item.id === sessions[0]!.session_id)!
     const other = items.find(item => item.id === sessions[1]!.session_id)!
-    expect(open.status).toEqual({ text: '● open', tone: 'active' })
+    expect(open.status).toEqual({ text: '[current]', tone: 'active' })
     expect(other.status).toEqual({ text: 'just now', tone: 'muted' })
     const pane = formatSessionItems(sessions, '/work', () => undefined, sessions[0]!.session_id, undefined, { cloudFirst: true })
     expect(pane.find(item => item.id === sessions[0]!.session_id)?.preview?.[1]).toContain('this session')

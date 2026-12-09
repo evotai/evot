@@ -1,11 +1,51 @@
+import { execFileSync } from 'node:child_process'
 import type { FrameController } from './frame.js'
 import type { KeysController } from './keys.js'
 import type { ReplState } from './state.js'
 import type { TerminalInputBuffer } from '../input/buffer.js'
 import type { TermRenderer } from '../screen/renderer.js'
+import { insideTmux } from '../../ui/key-hints.js'
 import { enableRawMode, enableEnhancedKeyboard, type KeyEvent, type TerminalControlEvent } from '../../ui/keys.js'
 import { schemeFromRgbColor } from '../../ui/terminal-colors.js'
 import { setDetectedThemeScheme } from '../../ui/theme/index.js'
+
+const ENABLE_MOSH_MOUSE = '\x1b[?1000h\x1b[?1006h'
+const DISABLE_MOSH_MOUSE = '\x1b[?1006l\x1b[?1000l'
+
+/**
+ * Mosh does not maintain a native scrollback buffer. Enabling SGR mouse
+ * reporting inside Mosh (outside tmux) lets iOS/desktop Mosh clients deliver
+ * touch-swipe / wheel events straight to evot's in-app transcript scrollback,
+ * while leaving native desktop terminals untouched so native mouse selection
+ * and scrollback keep working as usual.
+ */
+export function isInsideMosh(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (insideTmux(env)) return false
+  if (env.EVOT_MOSH === '0') return false
+  if (env.EVOT_MOSH === '1' || Boolean(env.MOSH_CONNECTION || env.MOSH_KEY)) return true
+  if (process.platform === 'win32') return false
+  let pid = process.ppid
+  for (let depth = 0; depth < 6 && pid > 1; depth++) {
+    try {
+      const out = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 200,
+      }).trim()
+      if (!out) break
+      const match = /^(\d+)\s+(.+)$/.exec(out)
+      if (!match) break
+      const comm = match[2]!.trim()
+      if (comm === 'mosh-server' || comm.endsWith('/mosh-server')) return true
+      const next = Number(match[1])
+      if (!Number.isFinite(next) || next === pid) break
+      pid = next
+    } catch {
+      break
+    }
+  }
+  return false
+}
 
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface TerminalDeps {
@@ -71,12 +111,15 @@ export function createTerminalController(st: ReplState, deps: TerminalDeps): Ter
     }
   }
 
+  let moshMouseEnabled = false
+
   function acquire(): void {
     st.disableRaw = enableRawMode(process.stdin)
     st.onInputData = inputHandler
     process.stdin.on('data', inputHandler)
     st.enhancedKeyboard = enableEnhancedKeyboard(process.stdout)
-    process.stdout.write('\x1b]11;?\x07\x1b[?996n\x1b[?2031h\x1b[?2004h')
+    moshMouseEnabled = isInsideMosh()
+    process.stdout.write(`\x1b]11;?\x07\x1b[?996n\x1b[?2031h\x1b[?2004h${moshMouseEnabled ? ENABLE_MOSH_MOUSE : ''}`)
   }
   function release(): void {
     if (st.escapeFlushTimer) { clearTimeout(st.escapeFlushTimer); st.escapeFlushTimer = undefined }
@@ -85,7 +128,8 @@ export function createTerminalController(st: ReplState, deps: TerminalDeps): Ter
       deps.terminalInput.discard()
     }
     st.onInputData = null
-    process.stdout.write('\x1b[?2004l\x1b[?2031l')
+    process.stdout.write(`${moshMouseEnabled ? DISABLE_MOSH_MOUSE : ''}\x1b[?2004l\x1b[?2031l`)
+    moshMouseEnabled = false
     st.enhancedKeyboard?.dispose()
     st.enhancedKeyboard = null
     st.disableRaw?.()

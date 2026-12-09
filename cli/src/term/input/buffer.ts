@@ -125,6 +125,11 @@ function nextInputUnit(input: string, force: boolean): InputUnit | null {
 
   const introducer = input[1]!
   if (introducer === '[') {
+    // Legacy X10 mouse sequence (`\x1b[M` followed by 3 raw payload bytes).
+    if (input.length >= 3 && input[2] === 'M') {
+      if (input.length < 6) return force ? { length: input.length, parse: false } : null
+      return { length: 6, parse: true }
+    }
     const finalIndex = findSequenceFinal(input)
     if (finalIndex < 0) return force ? { length: input.length, parse: false } : null
     return { length: finalIndex + 1, parse: true }

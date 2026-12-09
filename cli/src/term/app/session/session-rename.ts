@@ -11,6 +11,7 @@ export interface SessionRenameHost {
   publish(state: SelectorState): void
   cache: ResumeSessionCache
   cwd: string
+  openSessionId?: string | null
 }
 
 /** Effects boundary. Token identity prevents a late completion from reopening a
@@ -24,7 +25,7 @@ export async function saveSessionRename(host: SessionRenameHost, token: SessionR
     const text = await host.cache.loadSessionText(session.session_id)
     const current = host.current()
     if (current?.rename !== token) return
-    const items = formatSessionItems(rows, host.cwd, id => id === session.session_id ? text ?? undefined : host.cache.sessionText(id))
+    const items = formatSessionItems(rows, host.cwd, id => id === session.session_id ? text ?? undefined : host.cache.sessionText(id), host.openSessionId)
     const next = selectorExpandItems({ ...current, rename: undefined }, items)
     const focused = selectorFocusOn(next, item => item.id === session.session_id)
     host.publish({ ...focused, subtitle: 'Session renamed' })

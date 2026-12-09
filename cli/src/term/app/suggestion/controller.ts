@@ -29,6 +29,7 @@ interface Intent {
 export class PromptSuggestion {
   private placeholder: Intent | undefined
   private completion: Intent | undefined
+  private placeholderUpdatedAt = 0
   private lastAutomaticAttempt = ''
   private deferred: { key: string; trigger: SuggestionTrigger } | null = null
   private readonly cache = new SuggestionCache()
@@ -57,6 +58,7 @@ export class PromptSuggestion {
 
   cancel(): void {
     this.deferred = null
+    this.placeholderUpdatedAt = 0
     const { placeholder, completion } = this
     this.placeholder = this.completion = undefined
     placeholder?.request?.abort()
@@ -194,11 +196,16 @@ export class PromptSuggestion {
         if (intent.batch) {
           if (intent.batch.append(candidates)) {
             this.advanceWaiting(intent)
+            if (intent.slot === 'placeholder') this.stampPlaceholder()
             this.host.changed()
           }
         } else {
           const batch = makeBatch(candidates)
-          if (batch.count()) { intent.batch = batch; this.host.changed() }
+          if (batch.count()) {
+            intent.batch = batch
+            if (intent.slot === 'placeholder') this.stampPlaceholder()
+            this.host.changed()
+          }
         }
       })
       void result.then(outcome => {
@@ -215,6 +222,7 @@ export class PromptSuggestion {
         }
         if (intent.batch.count()) {
           this.advanceWaiting(intent)
+          if (intent.slot === 'placeholder') this.stampPlaceholder()
           if (outcome.status === 'ready') this.cache.put(cacheKey, intent.batch.values())
         } else {
           intent.batch = undefined
@@ -279,6 +287,57 @@ export class PromptSuggestion {
   candidates(): readonly string[] { return this.visible()?.batch?.values() ?? [] }
   position(): SuggestionPosition { return this.visible()?.batch?.position() ?? { current: 1, total: 1 } }
 
+  /** Snapshot the current empty-composer suggestion for sibling windows. */
+  placeholderSnapshot(): { updatedAt: number; candidates: string[]; index: number } | null {
+    const intent = this.placeholder
+    if (!intent || intent.key !== this.host.key() || !intent.batch?.count() || this.placeholderUpdatedAt <= 0) {
+      return null
+    }
+    return {
+      updatedAt: this.placeholderUpdatedAt,
+      candidates: [...intent.batch.values()],
+      index: Math.max(0, intent.batch.position().current - 1),
+    }
+  }
+
+  /**
+   * Adopt a newer empty-composer suggestion produced by a sibling window on
+   * the same session, without firing a duplicate suggestion model call.
+   */
+  adoptPlaceholder(snapshot: { updatedAt: number; candidates: readonly string[]; index: number }): boolean {
+    if (!Number.isFinite(snapshot.updatedAt) || snapshot.updatedAt <= this.placeholderUpdatedAt) return false
+    if (!snapshot.candidates.length) return false
+    const batch = new SuggestionCandidates(
+      snapshot.candidates,
+      '',
+      text => this.host.allowsCommand?.(text) ?? false,
+      undefined,
+      text => this.host.validate?.(text) ?? true,
+      text => this.host.identity?.(text),
+    )
+    if (!batch.count()) return false
+    batch.select(snapshot.index)
+    this.deferred = null
+    this.placeholder?.request?.abort()
+    this.placeholder = {
+      slot: 'placeholder',
+      key: this.host.key(),
+      context: this.host.context(),
+      draft: '',
+      cursor: 0,
+      explicit: false,
+      batch,
+    }
+    this.placeholderUpdatedAt = snapshot.updatedAt
+    this.host.changed()
+    return true
+  }
+
+  private stampPlaceholder(): void {
+    const now = Date.now()
+    this.placeholderUpdatedAt = now > this.placeholderUpdatedAt ? now : this.placeholderUpdatedAt + 1
+  }
+
   /** Cycle a cached batch; retries are only possible with no usable batch. */
   next(): boolean {
     const intent = this.visible()
@@ -288,6 +347,7 @@ export class PromptSuggestion {
     if (request && batch?.count() === 1) intent.waitingForNext = true
     else {
       const cycled = batch?.next()
+      if (cycled && intent.slot === 'placeholder') this.stampPlaceholder()
       if (!cycled && !request) {
         intent.context = this.host.context()
         this.launch(intent)

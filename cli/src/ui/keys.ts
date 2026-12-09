@@ -35,6 +35,8 @@ export type KeyEvent =
   | { type: 'end' }
   | { type: 'page-up' }
   | { type: 'page-down' }
+  | { type: 'scroll-up'; lines: number }
+  | { type: 'scroll-down'; lines: number }
   | { type: 'ctrl'; key: string }
   | { type: 'paste'; text: string }
   /** Terminal reported a paste shortcut as a key, so the clipboard read is ours. */
@@ -143,6 +145,31 @@ export function parseInput(data: Buffer): KeyEvent[] {
       if (i + 1 < str.length && str[i + 1] === '[') {
         // CSI sequence
         const rest = str.slice(i + 2)
+
+        // SGR mouse events (`\x1b[<btn;col;rowM` or `m`), emitted in Mosh when
+        // wheel/touch scrolling is enabled. Wheel up = 64, wheel down = 65;
+        // other mouse events are consumed silently.
+        const sgrMouse = /^<(\d+);\d+;\d+([Mm])/.exec(rest)
+        if (sgrMouse) {
+          const button = Number(sgrMouse[1])
+          if (sgrMouse[2] === 'M') {
+            const base = button & 0b11000011
+            if (base === 64) events.push({ type: 'scroll-up', lines: 3 })
+            else if (base === 65) events.push({ type: 'scroll-down', lines: 3 })
+          }
+          i += 2 + sgrMouse[0].length
+          continue
+        }
+
+        // Legacy X10 mouse (`\x1b[M` + 3 bytes: button, col, row).
+        if (rest.startsWith('M') && rest.length >= 4) {
+          const button = rest.charCodeAt(1) - 32
+          const base = button & 0b11000011
+          if (base === 64) events.push({ type: 'scroll-up', lines: 3 })
+          else if (base === 65) events.push({ type: 'scroll-down', lines: 3 })
+          i += 2 + 4
+          continue
+        }
 
         const csiU = parseCsiU(rest)
         if (csiU) {

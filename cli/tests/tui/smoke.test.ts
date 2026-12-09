@@ -785,7 +785,6 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       // The first paint can be the async metadata placeholder (count 0).
       // Wait for the real list rather than asserting on that intermediate frame.
       const reopened = await session.waitForScreen(/Sessions\s+1(?:\r|\n)/)
-      expect(reopened).toContain('Current cwd')
       // The local provider fails promptly, so the fallback title can already
       // be set. Assert the actual prompt rather than racing title generation.
       expect(reopened).toContain('cache refresh smoke')
@@ -794,31 +793,27 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     }
   }, 60_000)
 
-  test('resume defaults to current cwd and searches other cwd on demand', async () => {
+  test('resume lists all workspaces chronologically and filters across all of them', async () => {
     const session = await startEvot(true, true)
     try {
       session.checkpoint()
       session.write('/re')
       const current = await session.waitForScreen(SEEDED_SESSION_ID.slice(0, 8))
-      expect(current).toMatch(/Sessions\s+1(?:\r|\n)/)
+      expect(current).toMatch(/Sessions\s+2(?:\r|\n)/)
       expect(current).toContain('smoke resume fixture')
-      expect(current).not.toContain('Other cwd')
-      expect(current).not.toContain('other cwd fixture')
+      expect(current).toContain('other cwd fixture')
 
-      // With only one current-project session, the first arrow focuses that
-      // row without stopping in the filter input.
+      // The first arrow focuses the list without repainting the full screen.
       session.checkpoint()
       session.write('\x1b[B')
       await Bun.sleep(100)
       expect(session.outputSince()).not.toContain('\x1b[2J')
 
-      // Typing after activation returns focus to Filter and expands search to
-      // cross-project history without making it part of the default recents.
+      // Typing after activation filters across all workspaces in the one-line list.
       session.checkpoint()
       session.write('other cwd fixture')
       // Search results keep the one-line row: the id, then the matched title.
       const searched = await session.waitForScreen(/Search\s+other cwd fixture(?:\s|$)/)
-      expect(searched).toContain('Other cwd')
       expect(searched).toMatch(new RegExp(`·\\s+${OTHER_CWD_SESSION_ID}\\s+other cwd fixture`))
       expect(searched).not.toContain('smoke resume fixture')
     } finally {
@@ -832,17 +827,13 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       session.checkpoint()
       session.write('/res')
 
-      // The globally newest 20 fixtures all belong to another cwd, so none of
-      // these current-project rows can come from the bounded startup cache.
-      // Seeing all three proves the live preview automatically loaded the same
-      // complete metadata catalog used by submitted `/resume`.
-      await session.waitForScreen('11000000')
-      await session.waitForScreen('12000000')
-      const expanded = await session.waitForScreen('13000000')
-      expect(expanded).toMatch(/Sessions\s+3(?:\r|\n)/)
-      expect(expanded).toContain('older current session 1')
-      expect(expanded).not.toContain('Other cwd')
-      expect(expanded).not.toContain('newer other session')
+      // The startup preview caps at 20 rows, while the fixture seeds 23 total
+      // sessions (20 newer other-project rows + 3 older current-project rows).
+      // Expanding to 23 proves the live preview automatically loaded the same
+      // complete metadata catalog used by submitted `/resume`, newest first.
+      const expanded = await session.waitForScreen(/Sessions\s+23(?:\r|\n)/)
+      expect(expanded).toContain('newer other session 20')
+      expect(expanded.indexOf('newer other session 20')).toBeLessThan(expanded.indexOf('newer other session 19'))
     } finally {
       await session.kill()
     }

@@ -24,7 +24,7 @@ export interface ResumeItemInputs {
   textVersion: number
   /** Row cap for the bounded first paint, or undefined for the whole catalog. */
   limit?: number
-  /** The session this REPL is in, marked `● open` in the list. */
+  /** The session this REPL is in, marked `[current]` in the list. */
   openSessionId?: string | null
 }
 

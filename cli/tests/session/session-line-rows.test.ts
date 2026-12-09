@@ -31,7 +31,7 @@ describe('one-line session rows', () => {
     expect(items.map(item => item.label)).toEqual(['first prompt 1', 'My name', 'first prompt 3'])
     expect(items.map(item => item.id)).toEqual([ID(1), ID(2), ID(3)])
     expect(items.every(item => !item.preview && !item.detail)).toBe(true)
-    expect(items[2]!.status?.text).toBe('● open')
+    expect(items[2]!.status?.text).toBe('[current]')
     expect(items[0]!.status?.text).toBe('just now')
     expect(items[0]!.hints?.some(hint => hint.keys === 'tab')).toBe(false)
 
@@ -99,7 +99,27 @@ describe('one-line session rows', () => {
     const lines = buildSelectorRegionLines(state, 56, 40).map(line => stripAnsi(line))
     const at = lines.findIndex(line => line.includes(ID(1)))
     expect(at).toBeGreaterThan(-1)
-    expect(lines[at + 1]).toContain('A long summary')
+    expect(lines[at]).toContain('just now')
+    expect(lines[at + 1]).toContain('A long summary that cannot share the line')
+  })
+
+  test('a mobile-width list puts title and status first so badges never crush the title', () => {
+    const rows = [
+      session(1, { title: '帮我设置下本地代理和环境变量', cwd: '/work', source: 'repl' }),
+      session(2, { title: 'feishu winter 反馈了一个evot渲染问题', cwd: '/other/evot', source: 'channel' }),
+    ]
+    const items = formatSessionItems(rows, '/work', undefined, ID(1), s => s.session_id === ID(1) ? 'private ↑' : '')
+    const state = createResumeWindow(items, undefined, true)
+    const lines = buildSelectorRegionLines(state, 42, 30).map(line => stripAnsi(line))
+    const titleRow = lines.findIndex(line => line.includes('帮我设置下本地代理和环境变量'))
+    expect(titleRow).toBeGreaterThan(-1)
+    expect(lines[titleRow]!.trimEnd().endsWith('[current]')).toBe(true)
+    expect(lines[titleRow + 1]).toContain(ID(1).slice(0, 8))
+    expect(lines[titleRow + 1]).toContain('private ↑')
+    expect(lines[titleRow + 1]).not.toContain(ID(1))
+    const otherRow = lines.findIndex(line => line.includes('feishu winter'))
+    expect(otherRow).toBeGreaterThan(-1)
+    expect(lines[otherRow + 1]).toContain('/other/evot')
   })
 
   test('the shared list keeps its details pane', () => {

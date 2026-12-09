@@ -7,6 +7,7 @@ import { buildCommandSelectorRegion } from './command-selector.js'
 import { buildAskRegionLines } from './ask.js'
 import { buildBackgroundOutputRegionLines, buildSelectorRegionLines } from './selector.js'
 import { buildHelpPage } from './help.js'
+import { buildTranscriptScrollOverlay } from './transcript-scroll.js'
 import { buildPromptBlocks, type PromptVMInput } from './prompt.js'
 import { buildPromptFooterBlocks } from './prompt-footer.js'
 import { blocksToLines, type ViewBlock } from './types.js'
@@ -23,6 +24,7 @@ export interface ShellSnapshot {
   overlay: OverlayState
   commandFocused: boolean
   preview: CommandPreview | null
+  expanded?: boolean
 }
 
 export interface ShellFrame extends RenderFrame {
@@ -94,6 +96,15 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     ...base,
     lines: contentLines.concat(preEditorLines, promptLines),
     transientRows: 0,
-    ...(overlay.kind === 'help' ? { overlay: { lines: buildHelpPage(prompt.columns, prompt.rows, overlay.page).lines } } : {}),
+    ...(overlay.kind === 'help'
+      ? { overlay: { lines: buildHelpPage(prompt.columns, prompt.rows, overlay.page).lines } }
+      : overlay.kind === 'transcript-scroll'
+        ? {
+            overlay: {
+              lines: buildTranscriptScrollOverlay(contentLines, overlay.top, prompt.columns, prompt.rows, Boolean(input.expanded)).lines,
+              fullScreen: true,
+            },
+          }
+        : {}),
   }
 }

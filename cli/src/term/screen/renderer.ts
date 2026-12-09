@@ -934,10 +934,17 @@ export class TermRenderer {
     const workingHeight = Math.max(result.length, origin + height)
     while (result.length < workingHeight) result.push('')
 
+    const viewportStart = Math.max(0, workingHeight - height)
+    if (overlay.fullScreen) {
+      for (let index = 0; index < height; index++) {
+        result[viewportStart + index] = overlay.lines[index] ?? ''
+      }
+      return result
+    }
+
     const size = overlaySize(width, height)
     const wrapped = overlay.lines.flatMap(line => wrapTextWithAnsi(line, size.width))
     const visibleOverlay = wrapped.slice(0, size.height)
-    const viewportStart = Math.max(0, workingHeight - height)
     const row = Math.max(0, Math.floor((height - visibleOverlay.length) / 2))
 
     // Centre the block, not each row. Per-line centring gives every row its own

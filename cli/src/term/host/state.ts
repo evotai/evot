@@ -1,6 +1,7 @@
 import type { TerminalBus } from '../../features/remote/discovery.js'
 import type { SharedEnvironment } from '../../features/remote/environment.js'
 import type { RemoteSessionSearch } from '../../features/remote/protocol.js'
+import type { PeerPrompt, PeerSessionSnapshot } from '../../features/remote/peer-session.js'
 import { ConversationTail } from '../app/remote/conversation.js'
 import { TurnChanges } from '../../features/remote/turn-changes.js'
 import { createInitialState } from '../app/run/state.js'
@@ -93,6 +94,12 @@ export interface ReplState {
   escapeFlushTimer: ReturnType<typeof setTimeout> | undefined
   onInputData: ((data: Buffer | string) => void) | null
   sessionId: string | null
+  /** Active user prompt while Turn 1 has not yet flushed to disk (mirrored to sibling windows). */
+  activePrompt: PeerPrompt | null
+  /** Live streaming snapshot mirrored from a busy sibling window on the same session. */
+  peerLive: PeerSessionSnapshot | null
+  /** Key `terminal:generation:promptId` once Turn 1's user prompt has landed in scrollback. */
+  peerCommittedPromptKey: string | null
   /** Fork ancestry of the current session, root → current; for exit hints. */
   lastLineage: SessionMeta[]
   nextBackgroundLineId: number
@@ -248,6 +255,9 @@ export function createReplState(model: string, cwd: string): ReplState {
     escapeFlushTimer: undefined,
     onInputData: null,
     sessionId: null,
+    activePrompt: null,
+    peerLive: null,
+    peerCommittedPromptKey: null,
     lastLineage: [],
     nextBackgroundLineId: 1,
     logMode: null,

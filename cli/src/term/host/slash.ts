@@ -21,6 +21,8 @@ import type { createQueueEdit } from '../app/queue/queue-edit.js'
 import { createInitialState } from '../app/run/state.js'
 import { createStreamMachineState, flushStreaming, reduceRunEvent } from '../app/run/stream.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
+import type { SessionTranscriptSync } from '../app/session/session-sync.js'
+import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { SuggestionContext } from '../app/suggestion/context.js'
 import type { PromptSuggestion } from '../app/suggestion/index.js'
 import { type ReplCommandContext, formatLogPaths, handleClipCommand, handleCopyCommand, handleEnvCommand, handleLoginCommand, handleLogoutCommand, handlePrivacyCommand, handleShareCommand, handleSkillCommand, handleUpdateCommand, handleVersionCommand, logAnalysisPrompt } from '../command-handlers.js'
@@ -68,6 +70,8 @@ export interface SlashDeps {
   readonly refreshConfigInfo: () => void
   readonly renderDiagnostics: RenderDiagnostics
   readonly renderer: TermRenderer
+  readonly sessionSync?: Pick<SessionTranscriptSync, 'unbind' | 'syncNow'>
+  readonly peerSync?: Pick<PeerSessionSync, 'unbind'>
   readonly rendererTrace: RendererTrace
   readonly replCommands: ReplCommandContext
   readonly restartCtl: Pick<RestartController, 'command'>
@@ -124,6 +128,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.suggestions.cancel()
     st.logMode = null
     deps.scrollback.commitSystem('sys-log-exit', '  log mode: off · normal conversation', 'system', true)
+    deps.sessionSync?.syncNow()
     deps.suggest.requestProductSuggestion('mode_changed')
   }
 
@@ -141,6 +146,8 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.queueLifecycle.pause()
     deps.sessionHook.endSession('new_session')
     st.queueStartupTarget = { startup: st.queueStartupTarget.startup + 1 }
+    deps.sessionSync?.unbind()
+    deps.peerSync?.unbind()
     st.sessionId = null
     st.conversationTail.replace([])
     st.lastLineage = []

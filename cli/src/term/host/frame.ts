@@ -7,7 +7,7 @@ import { formatLoopWaitLine } from '../../features/loop/wait-line.js'
 import type { Agent } from '../../native/index.js'
 import { assistantMessageToOutputLines } from '../../render/assistant.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
-import type { OutputLine } from '../../render/output.js'
+import { buildUserMessage, type OutputLine } from '../../render/output.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { RunInteraction, RunInteractionInput } from '../app/run/run-interaction.js'
 import type { PromptSuggestion, SuggestionTicker } from '../app/suggestion/index.js'
@@ -92,7 +92,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       backgroundProcessCount: deps.backgroundTerminals.runningCount(),
       backgroundStopHint,
       backgroundStopPending: interaction.interruptPending,
-      busy: st.isLoading,
+      busy: st.isLoading || Boolean(st.peerLive),
       interaction,
       suggestion: deps.suggestions.completing() ? '' : deps.suggestions.text(),
       suggestionPosition: deps.suggestions.position(),
@@ -139,6 +139,16 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
   const EMPTY_ASSISTANT_CONTENT: UIAssistantBlock[] = []
 
   function buildPartialAssistantBlocks(prevKind: string | undefined): ViewBlock[] {
+    if (!st.isLoading && st.peerLive) {
+      const peer = st.peerLive
+      const promptKey = peer.activePrompt ? `${peer.terminal}:${peer.generation}:${peer.activePrompt.id}` : null
+      const showPrompt = Boolean(peer.activePrompt && promptKey !== st.peerCommittedPromptKey)
+      const lines: OutputLine[] = [
+        ...(showPrompt && peer.activePrompt ? buildUserMessage(peer.activePrompt.text, peer.activePrompt.timestamp) : []),
+        ...assistantMessageToOutputLines(peer.partialContent, st.expanded, { streaming: peer.streaming }),
+      ]
+      return lines.length > 0 ? buildOutputBlocks(lines, { prevKind, columns: deps.renderer.termCols }) : []
+    }
     const content = st.streamMachine?.pendingSwitch?.content
       ?? st.streamMachine?.appState.currentAssistantContent ?? EMPTY_ASSISTANT_CONTENT
     // Only provider deltas are provisional. The entire partial message stays in
@@ -228,7 +238,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const liveHeight = updateLiveHeight(
       st.liveContentMaxHeight,
       liveContentHeight,
-      st.isLoading && livePartialHeight > 0,
+      (st.isLoading || Boolean(st.peerLive)) && livePartialHeight > 0,
     )
     st.liveContentMaxHeight = liveHeight.maxHeight
     const paddingLines: string[] = liveHeight.padding > 0
@@ -276,9 +286,12 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const preEditorBlocks: ViewBlock[] = []
     const queueManagerOpen = st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.queue
     const pendingNow = visiblePendingEntries(st.pendingQueue, currentQueueTarget(st))
+    const queueLabels = pendingNow.length > 0
+      ? pendingNow.map(pendingEntryLabel)
+      : (!st.isLoading && st.peerLive?.queuedLabels?.length ? st.peerLive.queuedLabels : [])
     const queueLines = queueManagerOpen
       ? []
-      : formatQueuedMessageLines(pendingNow.map(pendingEntryLabel), { paused: pendingNow.filter(entry => entry.paused).length })
+      : formatQueuedMessageLines(queueLabels, { paused: pendingNow.filter(entry => entry.paused).length })
     if (queueLines.length > 0) {
       preEditorBlocks.push({
         lines: queueLines.map(text => ({ spans: [{ text, dim: true }] })),
@@ -321,6 +334,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       overlay: st.overlay,
       commandFocused: st.focusedCommandWindowGeneration !== null,
       preview: st.commandWindowPreview,
+      expanded: st.expanded,
     })
     st.selectorPreviewViewport = frame.previewViewport
     return frame

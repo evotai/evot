@@ -71,6 +71,10 @@ import { OFFICIAL_SYNC_INTERVAL_MS, startOfficialSkillMaintenance } from '../com
 import { GitInfoProvider } from './git-info.js'
 import { ResumeSessionCache } from './app/session/resume-cache.js'
 import { ResumeItemCache } from './app/session/resume-items.js'
+import { SessionTranscriptSync, projectSyncedBatch, type TranscriptSyncBatch } from './app/session/session-sync.js'
+import { PeerSessionSync } from './app/session/peer-sync.js'
+import { privateSocketDirectory } from '../features/remote/discovery.js'
+import { remoteHome } from '../features/remote/transport.js'
 import { CloudSync, ModelAnnouncer } from './app/session/cloud-sync.js'
 import { campaignContent } from './app/campaigns.js'
 import { ResourceScope } from './screen/resource-scope.js'
@@ -198,6 +202,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get refreshConfigInfo() { return refreshConfigInfo },
     get scrollback() { return scrollback },
     get sessionHook() { return sessionHook },
+    get sessionSync() { return sessionSync },
+    get peerSync() { return peerSync },
     get syncCloudNow() { return cloudCtl.syncCloudNow },
     get unfreezeTerminalTitle() { return idle.unfreezeTerminalTitle },
       get adSlotWakeup() { return adSlotWakeup },
@@ -612,6 +618,77 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       renderer.invalidateScrollback()
     },
   })
+  const applyExternalTranscriptBatch = (batch: TranscriptSyncBatch) => {
+    if (st.destroyed || st.sessionId !== batch.sessionId) return
+    const projected = projectSyncedBatch(batch)
+    if (st.peerLive?.activePrompt && projected.messages.some(m => m.role === 'user')) {
+      st.peerCommittedPromptKey = `${st.peerLive.terminal}:${st.peerLive.generation}:${st.peerLive.activePrompt.id}`
+    }
+    if (projected.items.length > 0) {
+      suggestionContext.appendTranscript(projected.items)
+      suggestions.cancelAutomatic()
+    }
+    for (const msg of projected.messages) {
+      if (msg.role === 'user') st.conversationTail.append('user', msg.text)
+      else if (msg.role === 'assistant' && !msg.compaction) {
+        if (msg.content?.length) st.conversationTail.appendAssistant(msg.content)
+        else st.conversationTail.append('assistant', msg.text)
+      }
+    }
+    if (projected.footerText) st.conversationTail.append('footer', projected.footerText)
+    if (projected.contextTokens !== undefined || projected.contextWindow !== undefined) {
+      st.appState = {
+        ...st.appState,
+        sessionTokens: {
+          ...st.appState.sessionTokens,
+          ...(projected.contextTokens !== undefined ? { contextTokens: projected.contextTokens } : {}),
+          ...(projected.contextWindow !== undefined ? { contextWindow: projected.contextWindow } : {}),
+        },
+      }
+    }
+    if (projected.compactLines.length > 0 || projected.expandedLines.length > 0) {
+      committer.commitDual(projected.compactLines, projected.expandedLines)
+    } else if (projected.contextTokens !== undefined || projected.contextWindow !== undefined) {
+      renderer.requestRender()
+    }
+    sessionCtl.invalidateResumeSessionCache()
+  }
+  const sessionSync = new SessionTranscriptSync({
+    isBusy: () => st.isLoading || manualCompaction.active || st.logMode !== null,
+    onBatch: applyExternalTranscriptBatch,
+  })
+  resources.add(() => sessionSync.dispose())
+  const peerSync = new PeerSessionSync({
+    socketDir: () => {
+      try { return privateSocketDirectory(remoteHome()) } catch { return null }
+    },
+    selfTerminalId: () => st.terminalBus?.id ?? null,
+    isLocalBusy: () => st.isLoading || manualCompaction.active || st.logMode !== null,
+    onUpdate: (live, peerFinished) => {
+      if (st.destroyed) return
+      const prev = st.peerLive
+      const turnBoundary = Boolean(
+        live && prev && (
+          (!live.activePrompt && prev.activePrompt)
+          || live.partialContent.length < prev.partialContent.length
+        ),
+      )
+      if (peerFinished || turnBoundary) {
+        // Flush finished turns from transcript.jsonl before replacing/clearing
+        // the live mirror so there is zero gap or duplicate flash.
+        sessionSync.syncNow()
+      }
+      if (peerFinished) st.peerCommittedPromptKey = null
+      if (live?.busy && !prev?.busy) suggestions.cancelAutomatic()
+      st.peerLive = live
+      renderer.requestRender()
+    },
+    onSuggestion: suggestion => {
+      if (st.destroyed || st.isLoading || manualCompaction.active || st.logMode !== null) return
+      suggestions.adoptPlaceholder(suggestion)
+    },
+  })
+  resources.add(() => peerSync.dispose())
   st.liveContentWidth = renderer.termCols
 
   // Paste ref state

@@ -84,4 +84,10 @@ export class SuggestionCandidates {
     this.index = (this.index + 1) % total
     return true
   }
+
+  select(index: number): void {
+    const total = this.count()
+    if (!total || !Number.isFinite(index) || index < 0) return
+    this.index = Math.floor(index) % total
+  }
 }

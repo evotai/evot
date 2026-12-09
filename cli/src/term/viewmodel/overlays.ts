@@ -13,5 +13,7 @@ export function buildOverlayBlocks(overlay: OverlayState, columns: number): View
     case 'ask-user': return buildAskBlocks(overlay.state, columns)
     // Rendered in the editor region only (see `buildSelectorRegionLines`).
     case 'background-output': return []
+    // Full-screen viewport overlay composited by `TermRenderer`.
+    case 'transcript-scroll': return []
   }
 }

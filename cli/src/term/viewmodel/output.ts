@@ -1,10 +1,13 @@
 import { buildDiffLines } from './diff.js'
 import type { OutputLine, ToolCardMembership, ToolCardState } from '../../render/output.js'
+import { renderMarkdown } from '../../render/markdown.js'
 import stringWidth from 'string-width'
 import { line, block, plain, dim, bold, colored, ansi, type ViewBlock, type StyledLine, type StyledSpan } from './types.js'
 import { spansWidth, wrapTextByWidth, truncateToWidth } from './width.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
 import { clipDisplayText, formatWallClock } from '../../ui/format.js'
+import { isCompactWidth } from '../../ui/compact-width.js'
+import { SECTION_MUTED } from '../../ui/section.js'
 import { BOX_DRAWING_RE } from '../../markdown/primitives.js'
 import { getTheme } from '../../ui/theme/index.js'
 import stripAnsi from 'strip-ansi'
@@ -115,10 +118,119 @@ function appendZoneMarker(b: ViewBlock): void {
   if (last) last.spans.push(plain(OSC133_ZONE_END))
 }
 
+const GFM_TABLE_SEP_RE = /^\|?[\s:]*-{3,}/m
+
+function statusMarkColor(mark: string): 'red' | 'yellow' | 'green' | 'cyan' {
+  return mark === '✗'
+    ? 'red'
+    : mark === '↻'
+      ? 'yellow'
+      : mark === '✓'
+        ? 'green'
+        : 'cyan'
+}
+
+/** Trim desktop-only noise (`exit 0`, `(ctrl+o)`) for phone-width tool rows. */
+function compactToolMeta(mark: string, tail: string): string {
+  const cleaned = tail
+    .replace(/\s*\(ctrl\+o(?:\s+to\s+(?:expand|collapse))?\)/gi, '')
+    .trim()
+  if (!cleaned) return ''
+  const parts = cleaned
+    .split(' · ')
+    .map(p => p.replace(/^·\s*/, '').trim())
+    .filter(Boolean)
+    .filter(p => !(mark === '✓' && p === 'exit 0'))
+    .map(p => p.replace(/^(\d+)\s+lines?$/, '$1L'))
+  return parts.join(' · ')
+}
+
+/**
+ * Compact 1-line (or 2-line on detailed errors) tool row for narrow/mobile
+ * screens (< 60 cols), replacing desktop's 5-row padded dark-blue slabs.
+ */
+function buildCompactToolPair(
+  headline: Extract<NonNullable<OutputLine['cardRow']>, { role: 'headline' }>,
+  status: Extract<NonNullable<OutputLine['cardRow']>, { role: 'status' }>,
+  columns: number,
+  prevKind: string | undefined,
+): ViewBlock {
+  const { name } = headline
+  const arg = headline.arg.trimEnd()
+  const { mark, tail } = status
+  const color = statusMarkColor(mark)
+  const meta = compactToolMeta(mark, tail)
+  const marginTop = prevKind === 'tool' ? 0 : 1
+  const markSpan = colored(mark, color, { bold: true })
+  const nameSpan = bold(` ${name}`)
+  const headWidth = stringWidth(`${mark} ${name}`)
+
+  // Failed tools with descriptive reasons keep line 1 for command and line 2
+  // for the full wrapped error reason so nothing important gets truncated away.
+  if (mark === '✗' && meta && headWidth + (arg ? 2 + Math.min(12, stringWidth(arg)) : 0) + 3 + stringWidth(meta) > columns) {
+    const argBudget = Math.max(0, columns - headWidth - 2)
+    const headSpans: StyledSpan[] = [markSpan, nameSpan]
+    if (arg && argBudget > 0) headSpans.push(dim(`  ${truncateToWidth(arg, argBudget)}`))
+    const errAvail = Math.max(1, columns - 2)
+    const errLines = wrapTextByWidth(meta, errAvail).map(c => line(dim(`  ${meta.slice(c.start, c.end)}`)))
+    return block([line(...headSpans), ...errLines], marginTop)
+  }
+
+  const metaSuffix = meta ? ` · ${meta}` : ''
+  const metaWidth = stringWidth(metaSuffix)
+  const spans: StyledSpan[] = [markSpan, nameSpan]
+
+  if (arg) {
+    const argBudgetWithMeta = columns - headWidth - 2 - metaWidth
+    if (argBudgetWithMeta >= 8) {
+      spans.push(dim(`  ${truncateToWidth(arg, argBudgetWithMeta)}`))
+      if (metaSuffix) spans.push(dim(metaSuffix))
+    } else if (metaSuffix && columns - headWidth - metaWidth >= 0) {
+      const argBudget = columns - headWidth - 2 - metaWidth
+      if (argBudget >= 4) spans.push(dim(`  ${truncateToWidth(arg, argBudget)}`))
+      spans.push(dim(metaSuffix))
+    } else {
+      const avail = Math.max(0, columns - headWidth - 2)
+      if (avail > 0) spans.push(dim(`  ${truncateToWidth(arg, avail)}`))
+    }
+  } else if (metaSuffix) {
+    const metaBudget = Math.max(0, columns - headWidth)
+    if (metaBudget > 0) spans.push(dim(truncateToWidth(metaSuffix, metaBudget)))
+  }
+
+  return block([line(...spans)], marginTop)
+}
+
+/**
+ * Compact 1-line run footer on narrow/mobile screens (`✳ 3s · 1 turn · 19:13`)
+ * so it never wraps awkwardly onto column 0.
+ */
+function buildCompactRunFooter(rawText: string, columns: number, prevKind: string | undefined): ViewBlock | null {
+  const plainText = stripAnsi(rawText).trim()
+  if (!plainText.startsWith('✳ Ran for ')) return null
+  const needsGap = prevKind !== undefined && prevKind !== 'system'
+  const avail = Math.max(1, columns - 2)
+
+  // Candidate 1: drop verbose words + seconds (`✳ 3s · 1 turn · thought <1s · 19:13`)
+  let compact = plainText
+    .replace(/^✳ Ran for /, '✳ ')
+    .replace(/ · done (\d{2}:\d{2}):\d{2}$/, ' · $1')
+    .replace(/ · done /, ' · ')
+  if (stringWidth(compact) > avail) {
+    // Candidate 2: drop thinking sub-duration before truncating
+    compact = compact.replace(/ · thought [^·]+/, '')
+  }
+  if (stringWidth(compact) > avail) {
+    compact = truncateToWidth(compact, avail)
+  }
+  return block([line(plain('  '), { text: compact, hex: SECTION_MUTED })], needsGap ? 1 : 0)
+}
+
 export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | string = {}): ViewBlock[] {
   const blocks: ViewBlock[] = []
   const initialContext: OutputContext = typeof context === 'string' ? { prevKind: context } : context
   let prevKind: string | undefined = initialContext.prevKind
+  const compact = isCompactWidth(initialContext.columns)
 
   for (let index = 0; index < lines.length; index++) {
     const ol = lines[index]!
@@ -126,6 +238,8 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
     // first/last rendered line without disturbing the rest.
     const blockStart = blocks.length
     let nextPrevKind: string | undefined = ol.kind
+    let zoneEndLine = ol
+    let skipToolCardPaint = false
     // Lines inside a panel wrap to its inner width so the side padding
     // survives; everything else wraps to the full terminal.
     const wrapColumns = ol.toolCard
@@ -177,12 +291,56 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
           nextPrevKind = ol.isContinuationSpacer ? 'assistant' : prevKind
           break   // intentionally skip normal prevKind update
         }
+        const cols = initialContext.columns
+        const avail = cols ? Math.max(1, cols - 2) : 0
+
+        // When a terminal narrows after an assistant reply containing a GFM
+        // table was already built wide, re-render that markdown chunk at the
+        // narrow width so the table switches to the mobile card-list layout.
+        if (compact && cols && ol.rawMarkdown && GFM_TABLE_SEP_RE.test(ol.rawMarkdown)) {
+          let runEnd = index + 1
+          while (
+            runEnd < lines.length
+            && lines[runEnd]!.kind === 'assistant'
+            && lines[runEnd]!.rawMarkdown === ol.rawMarkdown
+          ) runEnd++
+          const run = lines.slice(index, runEnd)
+          const hasOverwideTable = run.some(
+            l => l.text && BOX_DRAWING_RE.test(stripAnsi(l.text)) && stringWidth(l.text) > avail,
+          )
+          if (hasOverwideTable) {
+            const rerendered = renderMarkdown(ol.rawMarkdown, { columns: cols })
+              .replace(/^\n+/, '')
+              .replace(/\n+$/, '')
+              .split('\n')
+            let runPrevKind = prevKind
+            for (const part of rerendered) {
+              if (!part) {
+                blocks.push(block([line(plain(''))]))
+                continue
+              }
+              const isStart = runPrevKind !== 'assistant'
+              const partDot = isStart ? colored('⏺ ', 'cyan') : plain('  ')
+              const isPartBox = BOX_DRAWING_RE.test(stripAnsi(part))
+              if (avail > 0 && !isPartBox && stringWidth(part) > avail) {
+                const wrapped = wrapTextWithAnsi(part, avail)
+                blocks.push(block(wrapped.map((w, k) => k === 0 ? line(partDot, plain(w)) : line(plain('  '), plain(w))), isStart ? 1 : 0))
+              } else {
+                blocks.push(block([line(partDot, plain(part))], isStart ? 1 : 0))
+              }
+              runPrevKind = 'assistant'
+            }
+            zoneEndLine = lines[runEnd - 1]!
+            nextPrevKind = 'assistant'
+            index = runEnd - 1
+            break
+          }
+        }
+
         const isBlockStart = prevKind !== 'assistant'
         const dot = isBlockStart ? colored('⏺ ', 'cyan') : plain('  ')
         // Wrap at render-time width (prefix is 2 cols) so committed assistant
         // text reflows on resize instead of being truncated by the renderer.
-        const cols = initialContext.columns
-        const avail = cols ? Math.max(1, cols - 2) : 0
         // Never reflow box-drawing rows (rendered tables, tree/diagram art):
         // wrapping a border line mid-cell shatters the grid. Those lines are
         // left intact and the renderer clips them if the terminal is narrower
@@ -219,7 +377,31 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
         break
       }
 
-      case 'tool':
+      case 'tool': {
+        // Compact mobile mode: collapse a simple 2-line tool card
+        // (`headline` + `status`, no diff/body, non-notice) into one sleek row.
+        if (
+          compact
+          && initialContext.columns
+          && ol.toolCard?.first
+          && !ol.toolCard.last
+          && ol.toolCard.tone !== 'notice'
+          && ol.cardRow?.role === 'headline'
+        ) {
+          const next = lines[index + 1]
+          if (
+            next?.kind === 'tool'
+            && next.toolCard?.last
+            && next.cardRow?.role === 'status'
+            && next.cardRow.mark !== '⚠'
+          ) {
+            blocks.push(buildCompactToolPair(ol.cardRow, next.cardRow, initialContext.columns, prevKind))
+            zoneEndLine = next
+            skipToolCardPaint = true
+            index++
+            break
+          }
+        }
         if (ol.diffText !== undefined) {
           blocks.push(block(buildDiffLines(ol.diffText, wrapColumns, ol.diffGutter)))
           break
@@ -230,8 +412,9 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
           blocks.push(block(wrapToolLines(ol.text, wrapColumns).map(part => line(ansi(part)))))
           break
         }
-        blocks.push(buildToolBlock(ol, wrapColumns))
+        blocks.push(buildToolBlock(ol, wrapColumns, compact))
         break
+      }
 
       case 'tool_result': {
         const rows = ol.toolCard?.tone === 'notice' && wrapColumns
@@ -279,11 +462,19 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
         break
       }
 
-      case 'system':
+      case 'system': {
+        if (compact && initialContext.columns && ol.preStyled) {
+          const footer = buildCompactRunFooter(ol.text, initialContext.columns, prevKind)
+          if (footer) {
+            blocks.push(footer)
+            break
+          }
+        }
         blocks.push(buildSystemBlock(ol.text, {
           columns: initialContext.columns, prevKind, preStyled: ol.preStyled,
         }))
         break
+      }
 
       default:
         break
@@ -293,15 +484,15 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
     // A tool card lays every row it produced on its lifecycle fill and adds
     // the padded rows at its edges. Done per line from the line's own stamp,
     // so the incremental history cache stays byte-identical.
-    if (ol.toolCard && blocks.length > blockStart) {
-      paintToolCard(blocks, blockStart, ol.toolCard, initialContext.columns, diffRowBg(ol.diffRow))
+    if (ol.toolCard && !skipToolCardPaint && blocks.length > blockStart) {
+      paintToolCard(blocks, blockStart, ol.toolCard, initialContext.columns, diffRowBg(ol.diffRow), compact)
     }
 
     // Attach OSC 133 zone markers from this line's own flags. Purely local, so
     // it is invariant to how the history is sliced across cache appends.
     if (blocks.length > blockStart) {
       if (ol.zoneStart) prependZoneMarker(blocks[blockStart]!)
-      if (ol.zoneEnd) appendZoneMarker(blocks[blocks.length - 1]!)
+      if (zoneEndLine.zoneEnd) appendZoneMarker(blocks[blocks.length - 1]!)
     }
   }
 
@@ -336,7 +527,32 @@ function buildThinkingBlock(run: OutputLine[], isBlockStart: boolean, columns?: 
   const marginTop = isBlockStart ? 1 : 0
 
   const fold = run[0]?.thinkingFold
-  if (fold === undefined || rows.length <= THINKING_FOLD_ROWS) {
+  if (fold === undefined) {
+    return block(rows.map((body, k) => row(body, k === 0)), marginTop)
+  }
+
+  // Narrow/mobile screens: condense multi-row collapsed thinking into one
+  // sleek line (`✻ 21 rows · Let me check.`) instead of spending 3 rows + air
+  // on every intermediate thought. Live and finished paths use the exact same
+  // rule so height never jumps when reasoning settles.
+  if (isCompactWidth(columns) && rows.length > 1) {
+    let lastSnippet = ''
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const plainRow = stripAnsi(rows[i]!.text).trim()
+      if (plainRow) { lastSnippet = plainRow; break }
+    }
+    const countLabel = `${rows.length} rows`
+    const countWidth = stringWidth(countLabel)
+    const snippetBudget = avail > 0 ? avail - countWidth - 3 : 0
+    const spans: StyledSpan[] = [marker, dim(countLabel)]
+    if (lastSnippet && snippetBudget >= 6) {
+      const clipped = clipDisplayText(lastSnippet, snippetBudget)
+      spans.push(dim(' · '), ansi(theme.thinkText.paint(clipped)))
+    }
+    return block([line(...spans)], marginTop)
+  }
+
+  if (rows.length <= THINKING_FOLD_ROWS) {
     return block(rows.map((body, k) => row(body, k === 0)), marginTop)
   }
   const visible = rows.slice(rows.length - (THINKING_FOLD_ROWS - 1))
@@ -347,6 +563,14 @@ function buildThinkingBlock(run: OutputLine[], isBlockStart: boolean, columns?: 
   ], marginTop)
 }
 
+function compactRailColor(card: ToolCardMembership): string {
+  const theme = getTheme()
+  if (card.tone === 'notice') return theme.accentHex
+  if (card.state === 'error') return theme.errorHex
+  if (card.state === 'pending') return theme.brandHex
+  return theme.subtleHex
+}
+
 /**
  * Lay the blocks a tool-card line produced onto the card's lifecycle fill,
  * pi's ToolExecutionComponent: a Spacer above, then a Box whose background is
@@ -354,6 +578,11 @@ function buildThinkingBlock(run: OutputLine[], isBlockStart: boolean, columns?: 
  * gains the blank padded row that opens the slab; the last line gains the one
  * that closes it. `rowBg` swaps the fill for this line's rows only (diff
  * add/remove rows); the padding rows always use the card fill.
+ *
+ * On narrow/mobile screens (< 60 cols), multi-row cards (diffs, expanded
+ * output, detailed failures) drop the heavy dark-blue slab and blank padding
+ * rows in favour of a clean left rail, keeping diff row tints and privacy
+ * notice fills intact.
  */
 function paintToolCard(
   blocks: ViewBlock[],
@@ -361,8 +590,23 @@ function paintToolCard(
   card: ToolCardMembership,
   columns: number | undefined,
   rowBg?: string,
+  compact = false,
 ): void {
   const bg = toolCardBg(card.state)
+  if (compact) {
+    const rail = compactRailColor(card)
+    const noticeBg = card.tone === 'notice' ? bg : undefined
+    for (let index = from; index < blocks.length; index++) {
+      const b = blocks[index]!
+      b.lines = b.lines.map(l => {
+        const fillBg = rowBg ?? l.bg ?? noticeBg
+        if (fillBg) return panelRow(l.spans, columns, fillBg, rail)
+        return { spans: [{ text: PANEL_RAIL, hex: rail }, plain(' '), ...l.spans] }
+      })
+      b.marginTop = index === from && card.first ? 1 : 0
+    }
+    return
+  }
   // A notice (privacy) wears the accent rail on every row, padding included:
   // the same device that says "you said this" on the user message says "evot
   // is telling you this" here, and the rail column is what the eye scans.
@@ -376,7 +620,7 @@ function paintToolCard(
   if (card.last) blocks[blocks.length - 1]!.lines.push(panelRow([], columns, bg, rail))
 }
 
-function buildToolBlock(ol: OutputLine, columns?: number): ViewBlock {
+function buildToolBlock(ol: OutputLine, columns?: number, compact = false): ViewBlock {
   const text = ol.text
   const row = ol.cardRow
   // Tool call line: `<glyph> <name>  <arg>` (no status mark — status lives on
@@ -390,10 +634,36 @@ function buildToolBlock(ol: OutputLine, columns?: number): ViewBlock {
     if (!arg) {
       return block([line(colored(glyph, 'cyan', { bold: true }), bold(` ${name}`))], 1)
     }
-    // Prefix is `<glyph> <name>  ` — continuation lines indent to align under arg.
+    // Prefix is `<glyph> <name>  ` — continuation lines indent to align under arg
+    // on desktop, or use a tight 2-space indent on narrow screens so long
+    // commands keep usable width.
     const prefixWidth = stringWidth(`${glyph} ${name}  `)
     const avail = columns ? Math.max(1, columns - prefixWidth) : 0
     if (avail > 0 && stringWidth(arg) > avail) {
+      if (compact && columns) {
+        const firstChunk = wrapTextByWidth(arg, avail)[0]
+        const firstText = firstChunk ? arg.slice(firstChunk.start, firstChunk.end) : ''
+        const rest = firstChunk ? arg.slice(firstChunk.end).trimStart() : arg
+        const contAvail = Math.max(1, columns - 2)
+        const contChunks = rest ? wrapTextByWidth(rest, contAvail) : []
+        const totalRows = 1 + contChunks.length
+        const allowedRows = maxRows ? Math.min(maxRows, totalRows) : totalRows
+        const out: StyledLine[] = []
+        const firstTruncated = allowedRows === 1 && totalRows > 1
+        out.push(line(
+          colored(glyph, 'cyan', { bold: true }),
+          bold(` ${name}`),
+          dim(`  ${firstTruncated ? `${truncateToWidth(firstText, Math.max(0, avail - 1))}…` : firstText}`),
+        ))
+        for (let k = 0; k < allowedRows - 1; k++) {
+          const c = contChunks[k]!
+          const fragment = rest.slice(c.start, c.end)
+          const isLastClipped = k === allowedRows - 2 && allowedRows < totalRows
+          const shown = isLastClipped ? `${truncateToWidth(fragment, Math.max(0, contAvail - 1))}…` : fragment
+          out.push(line(dim(`  ${shown}`)))
+        }
+        return block(out, 1)
+      }
       const chunks = wrapTextByWidth(arg, avail)
       const pad = ' '.repeat(prefixWidth)
       const visible = maxRows ? chunks.slice(0, maxRows) : chunks
@@ -415,15 +685,28 @@ function buildToolBlock(ol: OutputLine, columns?: number): ViewBlock {
   // `⚠` notice row stays wholly dim, like any detail row.
   if (row?.role === 'status' && row.mark !== '⚠') {
     const { mark, tail } = row
-    const color = mark === '✗'
-      ? 'red'
-      : mark === '↻'
-        ? 'yellow'
-        : mark === '✓'
-          ? 'green'
-          : 'cyan'
+    const color = statusMarkColor(mark)
+    const displayTail = compact ? (() => {
+      const m = compactToolMeta(mark, tail)
+      return m ? ` · ${m}` : ''
+    })() : tail
     const spans = [colored(`  ${mark}`, color, { bold: true })]
-    if (tail) spans.push(dim(tail))
+    if (displayTail) {
+      if (compact && columns) {
+        const tailAvail = Math.max(1, columns - stringWidth(`  ${mark}`))
+        if (stringWidth(displayTail) > tailAvail) {
+          const chunks = wrapTextByWidth(displayTail.trimStart(), Math.max(1, columns - 4))
+          const out: StyledLine[] = []
+          chunks.forEach((c, idx) => {
+            const frag = displayTail.trimStart().slice(c.start, c.end)
+            if (idx === 0) out.push(line(colored(`  ${mark}`, color, { bold: true }), dim(` ${frag}`)))
+            else out.push(line(dim(`    ${frag}`)))
+          })
+          return block(out)
+        }
+      }
+      spans.push(dim(displayTail))
+    }
     return block([line(...spans)])
   }
 

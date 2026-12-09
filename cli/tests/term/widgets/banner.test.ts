@@ -143,6 +143,22 @@ describe('renderBanner', () => {
     expect(banner).not.toContain('lark 3')
   })
 
+  test('wraps shortcut hints at separator boundaries on narrow terminals', () => {
+    const { cwd, skillsDir } = createFixture(1)
+    const banner = stripAnsi(renderBanner({
+      version: 'test',
+      model: 'model',
+      cwd,
+      configInfo: { provider: 'provider', hasApiKey: true },
+      columns: 42,
+      rows: 30,
+      skillsDirs: [skillsDir],
+    }))
+    const lines = banner.split('\n')
+    expect(lines).toContain('  Esc interrupt  ·  / commands')
+    expect(lines).toContain('  Ctrl+O expand  ·  Ctrl+D exit')
+  })
+
   test('the skills row stays within the terminal width when groups are many', () => {
     const { cwd, skillsDir } = createFixture(6)
     for (const group of ['alpha', 'beta', 'gamma']) {

@@ -12,6 +12,7 @@ import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { RunInteraction } from '../app/run/run-interaction.js'
 import { isCommandWindowTypingEvent } from '../app/selector/command-window-trigger.js'
 import { exitLineageHint } from '../app/session/fork-nav.js'
+import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { PromptSuggestion } from '../app/suggestion/index.js'
 import type { AskController } from './ask.js'
 import type { CommandWindowController } from './command-window.js'
@@ -27,6 +28,7 @@ import type { ReplState } from './state.js'
 import type { SubmitController } from './submit.js'
 import { closeCompletion, getEditorText, insertText, showCompletions } from '../input/editor.js'
 import { buildHelpPage } from '../viewmodel/help.js'
+import { transcriptScrollGeometry } from '../viewmodel/transcript-scroll.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import type { KeyEvent } from '../../ui/keys.js'
 import { SELECTOR_OWNER, isCommandSelector } from '../../ui/selector-identity.js'
@@ -52,6 +54,7 @@ export interface KeysDeps {
   readonly renderer: TermRenderer
   readonly runCtl: RunController
   readonly runInteraction: RunInteraction
+  readonly peerSync?: Pick<PeerSessionSync, 'interruptPeer'>
   readonly scrollback: ScrollbackController
   readonly selectorKeys: SelectorKeysController
   readonly sessionCtl: SessionController
@@ -129,7 +132,10 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         || event.type === 'shift-char'
         || event.type === 'backspace'
         || event.type === 'delete')
-    if (!commandSelectorNavigation && !commandWindowEditing) {
+    const scrollNavigation = st.overlay.kind === 'transcript-scroll'
+      || event.type === 'scroll-up'
+      || event.type === 'scroll-down'
+    if (!commandSelectorNavigation && !commandWindowEditing && !scrollNavigation) {
       deps.renderer.invalidateRowsFrom(st.liveRegionStartRow)
     }
 
@@ -161,7 +167,12 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
     // generic selector handling, which would otherwise treat them as filter
     // input or a plain selection.
     if (backgroundPanel(st.overlay)) {
-      if (deps.backgroundTerminals.handlePanelKey(event)) return
+      const panelEvent = event.type === 'scroll-up'
+        ? ({ type: 'up' } as const)
+        : event.type === 'scroll-down'
+          ? ({ type: 'down' } as const)
+          : event
+      if (deps.backgroundTerminals.handlePanelKey(panelEvent)) return
     }
 
     const actions = decideReplControl({
@@ -235,6 +246,10 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
           deps.manualCompaction.abort()
           return true
         }
+        if (!st.isLoading && st.peerLive && deps.peerSync) {
+          void deps.peerSync.interruptPeer()
+          return true
+        }
         deps.runCtl.interruptStream('sys-int', '  Interrupted.')
         return true
       case 'exit':
@@ -281,6 +296,44 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         deps.renderer.requestRender()
         return true
       }
+      case 'scroll-transcript': {
+        const total = st.liveRegionStartRow
+        const { bodyHeight, maxTop } = transcriptScrollGeometry(total, deps.renderer.termRows)
+        if (st.overlay.kind !== 'transcript-scroll') {
+          const liveVisible = Math.max(1, deps.renderer.termRows - 6)
+          if (maxTop <= 0 && total <= liveVisible) return true
+          const pageStep = Math.max(1, Math.floor(bodyHeight * 0.8))
+          const step = action.move === 'page-up'
+            ? -pageStep
+            : action.move === 'half-up'
+              ? -Math.max(1, Math.floor(bodyHeight / 2))
+              : typeof action.move === 'number'
+                ? action.move
+                : 0
+          if (step >= 0) return true
+          st.overlay = { kind: 'transcript-scroll', top: Math.max(0, maxTop + step) }
+          deps.renderer.requestRender()
+          return true
+        }
+        const current = Math.max(0, Math.min(st.overlay.top, maxTop))
+        const pageStep = Math.max(1, Math.floor(bodyHeight * 0.8))
+        const halfStep = Math.max(1, Math.floor(bodyHeight / 2))
+        let next = current
+        if (action.move === 'top') next = 0
+        else if (action.move === 'bottom') next = maxTop
+        else if (action.move === 'page-up') next = current - pageStep
+        else if (action.move === 'page-down') next = current + pageStep
+        else if (action.move === 'half-up') next = current - halfStep
+        else if (action.move === 'half-down') next = current + halfStep
+        else next = current + action.move
+        if (next >= maxTop) {
+          st.overlay = { kind: 'none' }
+        } else {
+          st.overlay = { kind: 'transcript-scroll', top: Math.max(0, next) }
+        }
+        deps.renderer.requestRender()
+        return true
+      }
       case 'close-overlay': {
         // Closing a promoted command window also consumes its slash command,
         // matching the previous one-Esc lifecycle. The hot focus/navigation
@@ -316,7 +369,9 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         deps.renderer.requestRender()
         return true
       case 'selector-key':
-        deps.selectorKeys.handleSelectorKey(event)
+        deps.selectorKeys.handleSelectorKey(
+          event.type === 'scroll-up' ? { type: 'up' } : event.type === 'scroll-down' ? { type: 'down' } : event,
+        )
         return true
       case 'ask-key':
         deps.asks.handleAskKey(event)

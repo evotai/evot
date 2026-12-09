@@ -133,6 +133,7 @@ export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDe
           publish: state => { st.overlay = { kind: 'selector', state }; deps.renderer.requestRender() },
           cache: deps.resumeCache,
           cwd: deps.agent.cwd,
+          openSessionId: st.sessionId,
         }, token, action.title)
         deps.renderer.requestRender()
         return

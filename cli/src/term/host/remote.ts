@@ -21,7 +21,7 @@ import type { Agent } from '../../native/index.js'
 import type { PromptSuggestion } from '../app/suggestion/controller.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
-import { currentQueueTarget, pendingEntryState, type PendingQueue } from '../app/queue/pending-queue.js'
+import { currentQueueTarget, pendingEntryLabel, pendingEntryState, type PendingQueue } from '../app/queue/pending-queue.js'
 import type { QueueLifecycle } from '../app/queue/queue-lifecycle.js'
 import { PHONE_SHARE_USAGE, phoneCommandHints, phoneCommands, phoneSubmission } from '../app/remote/commands.js'
 import { RECENT_SESSION_LIMIT } from '../../features/composer/command-arguments.js'
@@ -29,6 +29,7 @@ import { resolveRunInteraction } from '../app/run/run-interaction.js'
 import type { SuggestController } from './suggest.js'
 import { insertText, isEditorEmpty } from '../input/editor.js'
 import { RemoteConflict, type RemoteAction, type RemoteSnapshot } from '../../features/remote/protocol.js'
+import type { PeerSessionAction, PeerSessionHandler, PeerSessionSnapshot } from '../../features/remote/peer-session.js'
 import { errorText, formatElapsed, renderBar } from '../../ui/format.js'
 import { layoutCommandNotice } from '../../ui/notice-layout.js'
 import { createCommandOutput, type CommandOutputPort } from '../widgets/command-output.js'
@@ -66,7 +67,7 @@ export interface RemoteDeps {
   readonly composer: ComposerController
   readonly activity: ActivityController
   readonly agent: Agent
-  readonly suggestions: Pick<PromptSuggestion, 'text' | 'position' | 'candidates' | 'feedback' | 'completing' | 'replacing' | 'next' | 'complete'>
+  readonly suggestions: Pick<PromptSuggestion, 'text' | 'position' | 'candidates' | 'feedback' | 'completing' | 'replacing' | 'next' | 'complete' | 'placeholderSnapshot'>
   readonly suggest: Pick<SuggestController, 'suggestionInputReady' | 'suggestionInventory'>
   readonly gitInfo: { getBranch(): string | null }
   readonly cloudSessions: Pick<CloudSessionSync, 'remoteFor' | 'forget'>
@@ -435,6 +436,51 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       ? st.turnChanges.review(turn) ?? Promise.resolve({ folder:'', branch:'', files:[], turn:'', message:'These changes are no longer available.' })
       : worktreeReview(deps.agent.cwd),
   }
+  const peerSessionHost: PeerSessionHandler = {
+    snapshot(): PeerSessionSnapshot {
+      const activity = deps.activity.current()
+      const spinner = st.isLoading && activity?.kind === 'spinner' ? activity.state : null
+      const spinnerStats = st.isLoading && activity?.kind === 'spinner' ? activity.stats : undefined
+      const partialContent = st.isLoading && st.streamMachine
+        ? (st.streamMachine.pendingSwitch?.content ?? st.streamMachine.appState.currentAssistantContent)
+        : []
+      const queued = st.isLoading
+        ? deps.pendingQueue.visible(currentQueueTarget(st)).map(pendingEntryLabel)
+        : []
+      const suggestion = !st.isLoading ? deps.suggestions.placeholderSnapshot() : null
+      return {
+        terminal: st.terminalBus?.id ?? '',
+        sessionId: st.sessionId ?? '',
+        busy: st.isLoading,
+        generation: deps.runOwnership.owner + st.remoteEpoch,
+        activePrompt: st.isLoading ? st.activePrompt : null,
+        partialContent,
+        streaming: st.isLoading && st.spinnerState.streaming,
+        spinner,
+        ...(spinnerStats ? { spinnerStats } : {}),
+        ...(queued.length ? { queuedLabels: queued } : {}),
+        ...(suggestion ? { suggestion } : {}),
+      }
+    },
+    act(action: PeerSessionAction): void {
+      if (st.destroyed) throw new RemoteConflict('Window is closing.')
+      if (!st.isLoading || !st.sessionId || st.sessionId !== action.sessionId) {
+        throw new RemoteConflict('No matching active run in this window.')
+      }
+      if (deps.runOwnership.owner + st.remoteEpoch !== action.generation) {
+        throw new RemoteConflict('Run generation changed.')
+      }
+      if (action.kind === 'stop') {
+        deps.runCtl.interruptStream('sys-int', '  Interrupted.')
+        return
+      }
+      const submission = phoneSubmission(action.text, st.skillEntries, true, !!action.images?.length)
+      if (submission.kind !== 'prompt') {
+        throw new RemoteConflict('Commands cannot be forwarded to an active peer run.')
+      }
+      deps.submit.submitConversationText(action.text, action.kind, action.images, submission.text)
+    },
+  }
   function register(handoff: RemoteHandoff | null = null) {
     if (st.terminalBus) return
     // A restart hands over the window's identity; otherwise a phone launch names it.
@@ -471,6 +517,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
           ...(st.remoteChild ? { parkIfIdle: () => tryPark('capacity') } : { pairing: announcePairing, closeDesktop }),
         },
         deps.windowControl,
+        peerSessionHost,
       )
       if (validTerminal(id) && scope && /^[0-9a-f]{24}$/.test(scope)) { st.terminalBus.share(scope); parkWhenUnwatched() }
       if (handoff?.share === 'off') st.terminalBus.share(null)

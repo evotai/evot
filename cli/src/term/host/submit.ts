@@ -18,6 +18,9 @@ import type { ComposerSnapshot } from '../app/composer/snapshot.js'
 import { formatImageRef, parsePasteRefs } from '../input/paste_refs.js'
 import type { ScrollbackController } from './scrollback.js'
 import type { SessionController } from './session.js'
+import type { SessionTranscriptSync } from '../app/session/session-sync.js'
+import type { PeerSessionSync } from '../app/session/peer-sync.js'
+import type { RemoteImage } from '../../features/remote/protocol.js'
 import type { SlashController } from './slash.js'
 import type { ReplState } from './state.js'
 import { getEditorText } from '../input/editor.js'
@@ -47,6 +50,8 @@ export interface SubmitDeps {
   readonly screenLog: ScreenLog
   readonly scrollback: ScrollbackController
   readonly sessionCtl?: Pick<SessionController, 'handleSessionSearch'>
+  readonly sessionSync?: Pick<SessionTranscriptSync, 'syncNow'>
+  readonly peerSync?: Pick<PeerSessionSync, 'hasPeers' | 'forwardPrompt'>
   readonly slashCtl: SlashController
   readonly suggestions: PromptSuggestion
   readonly taskSession: TaskSession
@@ -82,7 +87,32 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     deps.renderer.requestRender()
   }
 
-  function startTurn(display: string, text: string, contentJson?: string, photoId?: string) {
+  function extractPeerPayload(text: string, contentJson?: string): { text: string; images?: RemoteImage[] } {
+    if (!contentJson) return { text }
+    try {
+      const blocks = JSON.parse(contentJson) as unknown
+      if (!Array.isArray(blocks)) return { text }
+      const texts: string[] = []
+      const images: RemoteImage[] = []
+      for (const block of blocks) {
+        if (!block || typeof block !== 'object') continue
+        const b = block as Record<string, unknown>
+        if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+        else if (b.type === 'image' && typeof b.mimeType === 'string' && b.source && typeof b.source === 'object') {
+          const src = b.source as Record<string, unknown>
+          if (src.type === 'base64' && typeof src.data === 'string') {
+            images.push({ mimeType: b.mimeType as RemoteImage['mimeType'], data: src.data })
+          }
+        }
+      }
+      return { text: texts.join('\n') || text, ...(images.length ? { images } : {}) }
+    } catch {
+      return { text }
+    }
+  }
+
+  function runLocalTurn(display: string, text: string, contentJson?: string, photoId?: string) {
+    deps.sessionSync?.syncNow()
     deps.scrollback.commitUserMessage(display, photoId)
     if (!contentJson && text.startsWith('/sessions ') && deps.sessionCtl) {
       void deps.sessionCtl.handleSessionSearch(text.slice('/sessions '.length), { openOverlay: false })
@@ -90,6 +120,22 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     }
     const extension = deps.taskSession.followUpExtension(st.sessionId)
     void deps.runCtl.runQuery(text, contentJson, undefined, extension)
+  }
+
+  function startTurn(display: string, text: string, contentJson?: string, photoId?: string) {
+    if (!contentJson && text.startsWith('/sessions ') && deps.sessionCtl) {
+      runLocalTurn(display, text, contentJson, photoId)
+      return
+    }
+    if (st.sessionId && deps.peerSync && (st.peerLive || deps.peerSync.hasPeers())) {
+      const payload = extractPeerPayload(text, contentJson)
+      void deps.peerSync.forwardPrompt('steer', payload.text, payload.images).then(result => {
+        if (result === 'forwarded' || st.destroyed) return
+        runLocalTurn(display, text, contentJson, photoId)
+      })
+      return
+    }
+    runLocalTurn(display, text, contentJson, photoId)
   }
 
   function submitConversationText(text: string, mode: 'send' | 'steer' | 'queue', images: readonly { mimeType: string; data: string }[] = [], modelText = text, phoneDraftId?: string) {
@@ -163,6 +209,29 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
   }
 
   function enqueueDraft() {
+    if (!st.isLoading && !deps.manualCompaction.active && st.peerLive && deps.peerSync && st.sessionId) {
+      const raw = getEditorText(st.editor).trim()
+      const historyText = deps.getHistoryText()
+      const imageResult = deps.buildImageContentBlocks()
+      const expanded = imageResult ? deps.getExpandedText(imageResult.resolvedIds) : deps.getExpandedText()
+      const text = promptInput(expanded || raw, st.skillEntries)
+      if (!text && !imageResult) return
+      if (text === null) {
+        deps.scrollback.commitSystem('sys-queue-command', "  Commands don't queue. Complete the command or press Enter.")
+        deps.renderer.requestRender()
+        return
+      }
+      if (historyText) deps.saveInputHistory(historyText)
+      deps.clearAll()
+      deps.renderer.requestRender()
+      const contentJson = imageResult ? JSON.stringify(imageResult.blocks) : undefined
+      const payload = extractPeerPayload(imageResult ? '' : text, contentJson)
+      void deps.peerSync.forwardPrompt('queue', payload.text, payload.images).then(result => {
+        if (result === 'forwarded' || st.destroyed) return
+        runLocalTurn(historyText, imageResult ? '' : text, contentJson)
+      })
+      return
+    }
     if ((!st.isLoading && !deps.manualCompaction.active) || st.pendingEnqueue || deps.queueEdit.editingEntry() || st.foregroundCommand) return
     const waits = deps.pendingImages.blocking(getEditorText(st.editor))
     if (!waits.length) { acceptDraft('follow_up'); return }

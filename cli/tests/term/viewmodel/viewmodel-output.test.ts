@@ -163,11 +163,11 @@ describe('buildOutputBlocks', () => {
 
   test('a short block stays in full with no fold hint after streaming finishes', () => {
     const blocks = [{ type: 'thinking' as const, contentIndex: 0, text: 'line one\n\nline two' }]
-    const live = renderPlainWithColumns(assistantMessageToOutputLines(blocks, false, { streaming: true }), 40)
+    const live = renderPlainWithColumns(assistantMessageToOutputLines(blocks, false, { streaming: true }), 80)
     expect(live).toContain('✻ line one')
     expect(live).toContain('line two')
     expect(live).not.toContain('ctrl+o')
-    const done = renderPlainWithColumns(assistantMessageToOutputLines(blocks), 40)
+    const done = renderPlainWithColumns(assistantMessageToOutputLines(blocks), 80)
     expect(done).toBe(live)
   })
 
@@ -221,9 +221,18 @@ describe('buildOutputBlocks', () => {
 
     test('both live and finished folds count visual rows after CJK wrapping and resize', () => {
       const wide = [{ type: 'thinking' as const, contentIndex: 0, text: '我们需要仔细检查每一个渲染路径的宽度计算以及换行行为'.repeat(4) }]
-      for (const columns of [24, 40, 80]) {
+      for (const columns of [60, 80]) {
         const live = rowsOf(renderPlainWithColumns(assistantMessageToOutputLines(wide, false, { streaming: true }), columns))
         expect(live).toHaveLength(THINKING_FOLD_ROWS)
+        for (const row of live) expect(stringWidth(row)).toBeLessThanOrEqual(columns)
+        const done = rowsOf(renderPlainWithColumns(assistantMessageToOutputLines(wide), columns))
+        expect(done).toEqual(live)
+      }
+      // Narrow/mobile terminals fold into a single summary row with the same
+      // live/finished height and strict width bound.
+      for (const columns of [24, 40]) {
+        const live = rowsOf(renderPlainWithColumns(assistantMessageToOutputLines(wide, false, { streaming: true }), columns))
+        expect(live).toHaveLength(1)
         for (const row of live) expect(stringWidth(row)).toBeLessThanOrEqual(columns)
         const done = rowsOf(renderPlainWithColumns(assistantMessageToOutputLines(wide), columns))
         expect(done).toEqual(live)
@@ -372,7 +381,7 @@ describe('buildOutputBlocks', () => {
     expect(report[0]!.text).toBe('⊘ privacy  report')
     expect(report[2]!.text).toBe('  ')
     expect(report[4]!.text).toStartWith('    Password')
-    const blocks = buildOutputBlocks(report, { columns: 48 })
+    const blocks = buildOutputBlocks(report, { columns: 60 })
     expect(blocks.flatMap(b => b.lines).length).toBeGreaterThan(report.length + 2)
     expect(stripAnsi(blocksToLines(blocks).join('\n'))).toContain('(line 14)')
   })
@@ -674,7 +683,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
   }) as Parameters<typeof buildToolCard>[0]
 
   test('every card is one full-width slab with blank padded rows top and bottom', () => {
-    const rows = renderWithColumns(buildToolCard(call('done', { result: 'a\nb\nc', durationMs: 3 })), 40).split('\n')
+    const rows = renderWithColumns(buildToolCard(call('done', { result: 'a\nb\nc', durationMs: 3 })), 80).split('\n')
     expect(rows[0]).toBe('')
     const body = rows.slice(1)
     const fill = bgOpen(getTheme().toolCardBg)
@@ -682,7 +691,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
     expect(stripAnsi(body[body.length - 1]!).trim()).toBe('')
     for (const row of body) {
       expect(row.startsWith(fill)).toBe(true)
-      expect(stringWidth(stripAnsi(row))).toBe(40)
+      expect(stringWidth(stripAnsi(row))).toBe(80)
     }
     // pi's Box: the border cell stays blank so card content sits on the same
     // column as the user text after its `❭ ` prompt. No rail glyph on tool cards.
@@ -715,7 +724,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
   })
 
   test('the fill survives a failed card and only the mark is red', () => {
-    const rows = renderWithColumns(buildToolCard(call('error', { result: 'not found' })), 40).split('\n').slice(1)
+    const rows = renderWithColumns(buildToolCard(call('error', { result: 'not found' })), 80).split('\n').slice(1)
     const fill = bgOpen(getTheme().toolCardBg)
     const bodyRow = rows.find(r => stripAnsi(r).includes('not found'))!
     expect(bodyRow.startsWith(fill)).toBe(true)
@@ -735,14 +744,14 @@ describe('tool cards: lifecycle-tinted slabs', () => {
       status: 'done',
       result: 'ok',
       details: { diff: '@@ -1,3 +1,3 @@\n ctx\n-old\n+new' },
-    } as Parameters<typeof buildToolCard>[0]), 40).split('\n')
+    } as Parameters<typeof buildToolCard>[0]), 80).split('\n')
     const added = rows.find(r => /^\s*\d+ new\s*$/.test(stripAnsi(r)))!
     const removed = rows.find(r => /^\s*\d+ old\s*$/.test(stripAnsi(r)))!
     const context = rows.find(r => stripAnsi(r).includes(' ctx'))!
     expect(added.startsWith(bgOpen(theme.diffAddedBg))).toBe(true)
     expect(removed.startsWith(bgOpen(theme.diffRemovedBg))).toBe(true)
     expect(context.startsWith(bgOpen(theme.toolCardBg))).toBe(true)
-    for (const row of [added, removed, context]) expect(stringWidth(stripAnsi(row))).toBe(40)
+    for (const row of [added, removed, context]) expect(stringWidth(stripAnsi(row))).toBe(80)
   })
 
   test('completed writes replace retained content with one authoritative diff', () => {
@@ -757,7 +766,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
           }
           const card = buildToolCard(call, expanded)
           expect(card.filter(row => row.diffText === diff)).toHaveLength(1)
-          const rows = renderWithColumns(card, 40).split('\n')
+          const rows = renderWithColumns(card, 80).split('\n')
           const added = rows.find(row => /^\s*1 new\s*$/.test(stripAnsi(row))) ?? ''
           expect(added.startsWith(bgOpen(getTheme().diffAddedBg))).toBe(true)
           if (!created) {
@@ -846,8 +855,8 @@ describe('tool cards: lifecycle-tinted slabs', () => {
   test('expanding keeps the card on the same fill, only the body grows', () => {
     const c = call('done', { result: 'a\nb\nc', durationMs: 3 })
     const fill = bgOpen(getTheme().toolCardBg)
-    const collapsed = renderWithColumns(buildToolCard(c, false), 40)
-    const expandedView = renderWithColumns(buildToolCard(c, true), 40)
+    const collapsed = renderWithColumns(buildToolCard(c, false), 80)
+    const expandedView = renderWithColumns(buildToolCard(c, true), 80)
     expect(collapsed).toContain(fill)
     expect(expandedView).toContain(fill)
     expect(expandedView.split('\n').length).toBeGreaterThan(collapsed.split('\n').length)
@@ -857,7 +866,7 @@ describe('tool cards: lifecycle-tinted slabs', () => {
     const rows = renderPlainWithColumns([
       ...buildToolCard(call('done', { result: 'ok' })),
       ...buildToolCard({ ...call('done', { result: 'ok' }), id: 't2' } as Parameters<typeof buildToolCard>[0]),
-    ], 30).split('\n')
+    ], 60).split('\n')
     // margin, pad, head, status, pad, margin, pad, head, status, pad
     const margins = rows.map((r, i) => (r === '' ? i : -1)).filter(i => i >= 0)
     expect(margins).toEqual([0, 5])
@@ -868,10 +877,10 @@ describe('tool cards: lifecycle-tinted slabs', () => {
     const rows = renderPlainWithColumns([
       { id: 'th', kind: 'thinking', text: 'plan', thinkingFold: 'tail' } as OutputLine,
       ...buildToolCard(call('done', { result: 'ok' })),
-    ], 30).split('\n')
+    ], 60).split('\n')
     expect(rows).toContain('✻ plan')
     const head = rows.findIndex(r => r.includes('⌘ bash'))
-    expect(rows[head - 1]).toBe(' '.repeat(30))
+    expect(rows[head - 1]).toBe(' '.repeat(60))
     expect(rows[head - 2]).toBe('')
   })
 

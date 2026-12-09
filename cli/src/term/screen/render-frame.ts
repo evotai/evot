@@ -1,6 +1,8 @@
 /** Data-only boundary between layout producers and terminal backends. */
 export interface RenderOverlay {
   lines: string[]
+  /** Paint across the full physical viewport without modal margins or centering. */
+  fullScreen?: boolean
 }
 
 export interface RenderFrame {

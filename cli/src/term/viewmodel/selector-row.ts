@@ -155,21 +155,43 @@ export function buildBrowseRow(item: SelectorItem, options: SelectorRowOptions, 
 export const SESSION_LINE_MIN_LABEL = 20
 /** Widest id column: a UUID. Longer ids extend only their own row. */
 export const SESSION_ID_COLUMN = 36
+/** Short id prefix shown in compact mobile rows when the full id cannot share a line with status. */
+const SESSION_COMPACT_ID_PREFIX = 8
+
+function sessionLineStatus(item: SelectorItem, secondaryHex: string): StyledSpan[] {
+  const status = item.status
+  if (!status) return []
+  return [status.tone === 'active' ? colored(status.text, 'cyan') : { text: status.text, hex: secondaryHex }]
+}
 
 function sessionLineRight(item: SelectorItem, secondaryHex: string): StyledSpan[] {
-  const status = item.status
+  const status = sessionLineStatus(item, secondaryHex)
   return [
     ...(item.badge ? [{ text: item.badge, hex: secondaryHex }] : []),
-    ...(status ? [
-      ...(item.badge ? [plain(' ')] : []),
-      status.tone === 'active' ? colored(status.text, 'cyan') : { text: status.text, hex: secondaryHex },
-    ] : []),
+    ...(status.length ? [...(item.badge ? [plain(' ')] : []), ...status] : []),
   ]
 }
 
+function compactSessionId(id: string, query: string): string {
+  if (id.length <= SESSION_COMPACT_ID_PREFIX) return id
+  const lower = id.toLowerCase()
+  const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  for (const token of tokens) {
+    const index = lower.indexOf(token)
+    if (index >= 0 && index + token.length > SESSION_COMPACT_ID_PREFIX) return id
+  }
+  return id.slice(0, SESSION_COMPACT_ID_PREFIX)
+}
+
+type SessionLineMode = 'inline' | 'under' | 'compact'
+
 interface SessionLineLayout {
-  /** The label sits under the id: the list is too narrow to share a line. */
-  under: boolean
+  /**
+   * `inline`: `· <full id>  <label>  <badge> <status>` on one line.
+   * `under`: `· <full id>  <badge> <status>` on line 1, `<label>` underneath.
+   * `compact`: title-first `· <label>  <status>` on line 1, `<short id> · <badge>` underneath.
+   */
+  mode: SessionLineMode
   /** Columns before the label on its first line. */
   lead: number
   /** The label split into the lines it occupies, the last cut with `…`. */
@@ -185,9 +207,27 @@ interface SessionLineLayout {
 function sessionLineLayout(item: SelectorItem, width: number, idWidth: number, labelLines: number): SessionLineLayout {
   const right = sessionLineRight(item, '')
   const rightWidth = right.length ? spansWidth(right) + 2 : 0
-  const lead = 2 + Math.max(idWidth, spansWidth([plain(item.id ?? '')])) + 2
-  const under = width - lead - rightWidth < SESSION_LINE_MIN_LABEL
-  const room = Math.max(1, under ? width - 2 - rightWidth : width - lead - rightWidth)
+  const idLen = spansWidth([plain(item.id ?? '')])
+  const lead = 2 + Math.max(idWidth, idLen) + 2
+  const mode: SessionLineMode = width - lead - rightWidth >= SESSION_LINE_MIN_LABEL
+    ? 'inline'
+    : 2 + idLen + rightWidth <= width
+      ? 'under'
+      : 'compact'
+  const statusWidth = mode === 'compact'
+    ? (() => {
+        const status = sessionLineStatus(item, '')
+        return status.length ? spansWidth(status) + 2 : 0
+      })()
+    : 0
+  const room = Math.max(
+    1,
+    mode === 'inline'
+      ? width - lead - rightWidth
+      : mode === 'under'
+        ? width - 2
+        : width - 2 - statusWidth,
+  )
   const ranges = wrapTextByWidth(item.label, room)
   const max = Math.max(1, labelLines)
   const lines = ranges.slice(0, max).map(range => item.label.slice(range.start, range.end).trim())
@@ -195,21 +235,24 @@ function sessionLineLayout(item: SelectorItem, width: number, idWidth: number, l
     const rest = item.label.slice(ranges[max - 1]!.start).trim()
     lines[max - 1] = truncateToWidth(rest, room)
   }
-  return { under, lead: under ? 2 : lead, lines: lines.length ? lines : [''] }
+  return { mode, lead: mode === 'inline' ? lead : 2, lines: lines.length ? lines : [''] }
 }
 
-/** Rows one session entry occupies, including the id line when the label sits under it. */
+/** Rows one session entry occupies, including its metadata line when stacked. */
 export function sessionLineHeight(item: SelectorItem, width: number, idWidth: number, labelLines = 1): number {
   const layout = sessionLineLayout(item, width, idWidth, labelLines)
-  return layout.lines.length + (layout.under ? 1 : 0)
+  return layout.lines.length + (layout.mode === 'inline' ? 0 : 1)
 }
 
 /**
  * Session row: `· <full id>  <label>  <badge> <status>`. The id column has a
  * fixed width so labels align; the label takes what is left, wraps onto at
- * most `labelLines` lines aligned under itself, and is cut with `…`. When the
- * list is too narrow for both, the label moves under the id instead of
- * cutting the id.
+ * most `labelLines` lines aligned under itself, and is cut with `…`. On medium
+ * widths, the label moves underneath the id + trailing metadata so the full id
+ * stays intact and the label gets the whole row. On very narrow (mobile)
+ * widths where even the full id cannot share a row with metadata, the title
+ * leads with right-aligned status and a compact `short-id · badge` row sits
+ * underneath so the title is never crushed.
  */
 export function buildSessionLineRow(item: SelectorItem, options: SelectorRowOptions, width: number, idWidth: number, labelLines = 1): StyledLine[] {
   const { brandHex, mutedHex, selectionBgHex, selectionMutedHex } = getTheme()
@@ -230,21 +273,35 @@ export function buildSessionLineRow(item: SelectorItem, options: SelectorRowOpti
   }
   const marker = rowMarker(highlighted, bg)
   const layout = sessionLineLayout(item, width, idWidth, labelLines)
-  const withRight = (spans: StyledSpan[], used: number): StyledSpan[] => right.length
-    ? [...spans, plain(' '.repeat(Math.max(2, width - used - spansWidth(spans) - spansWidth(right)))), ...right]
+  const attachRight = (spans: StyledSpan[], used: number, tail: StyledSpan[]): StyledSpan[] => tail.length
+    ? [...spans, plain(' '.repeat(Math.max(2, width - used - spansWidth(spans) - spansWidth(tail)))), ...tail]
     : spans
   const indent = plain(' '.repeat(layout.lead))
   const [first = '', ...rest] = layout.lines
-  if (layout.under) {
+  if (layout.mode === 'compact') {
+    const status = sessionLineStatus(item, secondaryHex)
+    const displayId = compactSessionId(id, query)
+    const compactIdSpans = displayId ? highlightSelectorMatches(displayId, query, { hex: secondaryHex }) : []
+    const metaSpans: StyledSpan[] = [
+      ...compactIdSpans,
+      ...(item.badge ? [...(compactIdSpans.length ? [{ text: ' · ', hex: secondaryHex }] : []), { text: item.badge, hex: secondaryHex }] : []),
+    ]
     return [
-      fill([marker, ...idSpans]),
-      fill([indent, ...withRight(labelSpans(first), layout.lead)]),
+      fill([marker, ...attachRight(labelSpans(first), 2, status)]),
+      ...rest.map(text => fill([indent, ...labelSpans(text)])),
+      fill([indent, ...metaSpans]),
+    ]
+  }
+  if (layout.mode === 'under') {
+    return [
+      fill([marker, ...attachRight(idSpans, 2, right)]),
+      fill([indent, ...labelSpans(first)]),
       ...rest.map(text => fill([indent, ...labelSpans(text)])),
     ]
   }
   const pad = plain(' '.repeat(Math.max(0, layout.lead - spansWidth([marker]) - spansWidth(idSpans))))
   return [
-    fill([marker, ...idSpans, pad, ...withRight(labelSpans(first), layout.lead)]),
+    fill([marker, ...idSpans, pad, ...attachRight(labelSpans(first), layout.lead, right)]),
     ...rest.map(text => fill([indent, ...labelSpans(text)])),
   ]
 }

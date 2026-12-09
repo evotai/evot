@@ -186,6 +186,14 @@ describe('fork tree in /sessions', () => {
     // Selecting a row still resolves to the real id.
     expect(rows.map(i => i.id)).toEqual([root.session_id, child.session_id, grandchild.session_id])
   })
+
+  test('a recently updated fork lifts its tree ahead of older standalone sessions', () => {
+    const oldRoot = meta('11111111-0000', 'old root', undefined, { updated_at: '2026-09-01T00:00:00Z' })
+    const mid = meta('22222222-0000', 'mid session', undefined, { updated_at: '2026-11-01T00:00:00Z' })
+    const freshFork = meta('33333333-0000', 'fresh fork', oldRoot.session_id, { updated_at: '2026-12-09T12:00:00Z' })
+    const rows = formatSessionItems([freshFork, mid, oldRoot], '/work')
+    expect(rows.map(r => r.id)).toEqual([oldRoot.session_id, freshFork.session_id, mid.session_id])
+  })
 })
 
 describe('--fork flag', () => {

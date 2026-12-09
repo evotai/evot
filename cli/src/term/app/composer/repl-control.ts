@@ -39,6 +39,7 @@ export type ReplControlAction =
   | { kind: 'clear-selector-query' }
   | { kind: 'close-overlay' }
   | { kind: 'help-page'; delta: -1 | 1 }
+  | { kind: 'scroll-transcript'; move: number | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'top' | 'bottom' }
   | { kind: 'exit-log-mode' }
   | { kind: 'selector-key' }
   | { kind: 'ask-key' }
@@ -88,9 +89,24 @@ export function decideReplControl(input: ReplControlInput): ReplControlAction[] 
   }
 
   if (overlay.kind === 'help') {
-    if (event.type === 'up' || event.type === 'page-up') return actions.concat({ kind: 'help-page', delta: -1 })
-    if (event.type === 'down' || event.type === 'page-down') return actions.concat({ kind: 'help-page', delta: 1 })
+    if (event.type === 'up' || event.type === 'page-up' || event.type === 'scroll-up') return actions.concat({ kind: 'help-page', delta: -1 })
+    if (event.type === 'down' || event.type === 'page-down' || event.type === 'scroll-down') return actions.concat({ kind: 'help-page', delta: 1 })
     return actions.concat({ kind: 'close-overlay' })
+  }
+  if (overlay.kind === 'transcript-scroll') {
+    if (event.type === 'ctrl' && event.key === 'o') return actions.concat({ kind: 'toggle-expanded' })
+    if (event.type === 'char' && event.char === 'q') return actions.concat({ kind: 'close-overlay' })
+    if (event.type === 'up' || (event.type === 'char' && event.char === 'k')) return actions.concat({ kind: 'scroll-transcript', move: -1 })
+    if (event.type === 'down' || (event.type === 'char' && event.char === 'j')) return actions.concat({ kind: 'scroll-transcript', move: 1 })
+    if (event.type === 'scroll-up') return actions.concat({ kind: 'scroll-transcript', move: -event.lines })
+    if (event.type === 'scroll-down') return actions.concat({ kind: 'scroll-transcript', move: event.lines })
+    if (event.type === 'page-up' || (event.type === 'char' && event.char === 'b')) return actions.concat({ kind: 'scroll-transcript', move: 'page-up' })
+    if (event.type === 'page-down' || (event.type === 'char' && (event.char === 'f' || event.char === ' '))) return actions.concat({ kind: 'scroll-transcript', move: 'page-down' })
+    if (event.type === 'ctrl' && event.key === 'u') return actions.concat({ kind: 'scroll-transcript', move: 'half-up' })
+    if (event.type === 'ctrl' && event.key === 'd') return actions.concat({ kind: 'scroll-transcript', move: 'half-down' })
+    if (event.type === 'home' || (event.type === 'char' && event.char === 'g')) return actions.concat({ kind: 'scroll-transcript', move: 'top' })
+    if (event.type === 'end' || ((event.type === 'shift-char' || event.type === 'char') && event.char === 'G')) return actions.concat({ kind: 'scroll-transcript', move: 'bottom' })
+    return actions
   }
   if (overlay.kind === 'selector') return actions.concat({ kind: 'selector-key' })
   if (overlay.kind === 'ask-user') return actions.concat({ kind: 'ask-key' })
@@ -99,6 +115,13 @@ export function decideReplControl(input: ReplControlInput): ReplControlAction[] 
 
   // ctrl+o toggles expanded view in both loading and idle states
   if (event.type === 'ctrl' && event.key === 'o') return actions.concat({ kind: 'toggle-expanded' })
+
+  // In-app transcript scrollback: wheel up (Mosh), PageUp, or Ctrl+P.
+  if (event.type === 'scroll-up') return actions.concat({ kind: 'scroll-transcript', move: -event.lines })
+  if (event.type === 'scroll-down') return actions
+  if (event.type === 'page-up' || (event.type === 'ctrl' && event.key === 'p')) {
+    return actions.concat({ kind: 'scroll-transcript', move: 'page-up' })
+  }
 
   // A visible completion owns confirmation/navigation even during a run.
   // Otherwise loading-enter submits the draft before the editor can accept

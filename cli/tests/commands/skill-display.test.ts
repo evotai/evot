@@ -154,6 +154,26 @@ describe('startup skill guide', () => {
     }
   })
 
+  test('stacks Custom skill metadata neatly on mobile widths without orphaned dates or column-0 wraps', () => {
+    const mobileView: SkillListView = {
+      total: 2,
+      units: [
+        { name: 'diagram-design', label: 'diagram-design', origin: '~/.evotai/skills', updatedAt: '2026-08-21', members: [] },
+        { name: 'geo-sleuth', label: 'geo-sleuth', origin: 'Oldcircle/geo-sleuth@ef9ba3a', updatedAt: '2026-11-28', members: [] },
+      ],
+    }
+    const lines = plain(mobileView, 42)
+    expect(lines).toContain('    diagram-design')
+    expect(lines).toContain('      ~/.evotai/skills · 2026-08-21')
+    expect(lines).toContain('    geo-sleuth')
+    expect(lines).toContain('      Oldcircle/geo-sleuth@ef9ba3a')
+    expect(lines).toContain('      2026-11-28')
+    for (const line of lines) {
+      expect(stringWidth(line)).toBeLessThanOrEqual(42)
+      if (line.trim()) expect(line.startsWith('  ')).toBe(true)
+    }
+  })
+
   test('no metadata falls back to the name; warnings do not stop rendering', () => {
     const view = displayView()
     delete view.units[0]!.display

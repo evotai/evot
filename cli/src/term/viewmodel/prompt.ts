@@ -19,6 +19,7 @@ import { getTheme } from '../../ui/theme/index.js'
 import type { CompletionMenu } from '../input/editor.js'
 import { CURSOR_MARKER } from '../screen/render-frame.js'
 import { atLeastHeight, atLeastWidth, heightTier, widthTier } from './breakpoints.js'
+import { isCompactWidth } from '../../ui/compact-width.js'
 import { createFrame, type RuleLabels } from './frame.js'
 import { promptMode, promptModeLabels, promptModeStyle } from './prompt-mode.js'
 import { buildPromptFooterBlocks, type PromptFooterVM } from './prompt-footer.js'
@@ -88,8 +89,8 @@ function completionRows(rows: number): number {
   return atLeastHeight(heightTier(rows), 'lg') ? COMPLETION_ROWS_TALL : COMPLETION_ROWS_COMPACT
 }
 
-function minInputRows(rows: number): number {
-  return atLeastHeight(heightTier(rows), 'md') ? MIN_INPUT_ROWS_TALL : 1
+function minInputRows(rows: number, columns: number): number {
+  return atLeastHeight(heightTier(rows), 'md') && !isCompactWidth(columns) ? MIN_INPUT_ROWS_TALL : 1
 }
 
 /** `↑ 3 lines` / `↓ 1 line` — hidden rows above or below the viewport. */
@@ -184,7 +185,7 @@ export function buildPromptBlocks(input: PromptVMInput, options: PromptLayoutOpt
   // the blanks read as composer space, so an unframed terminal gets none.
   const filler = completionLines.length > 0 || !frame.framed
     ? 0
-    : Math.max(0, minInputRows(rows) - inputRows.length)
+    : Math.max(0, minInputRows(rows, columns) - inputRows.length)
   // Split the filler around the draft so a short one sits centred. Odd
   // remainders go below, keeping the text on or above the middle rather than
   // sinking it a row lower than the eye expects.

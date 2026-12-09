@@ -20,6 +20,8 @@ import { createModelWindow } from '../app/selector/selector-windows.js'
 import { backNotice, forkNotice, resolveBackTarget } from '../app/session/fork-nav.js'
 import { prepareResume } from '../app/session/prepare-resume.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
+import type { SessionTranscriptSync } from '../app/session/session-sync.js'
+import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import { ShareSelector } from '../app/session/share-selector.js'
 import type { SuggestionContext } from '../app/suggestion/context.js'
 import type { PromptSuggestion } from '../app/suggestion/index.js'
@@ -62,6 +64,8 @@ export interface SessionDeps {
   readonly scrollback: ScrollbackController
   readonly sessionCloudLabel: (session: SessionMeta) => string
   readonly sessionHook: SessionHook
+  readonly sessionSync?: Pick<SessionTranscriptSync, 'bind' | 'unbind'>
+  readonly peerSync?: Pick<PeerSessionSync, 'bind' | 'unbind'>
   readonly suggestionContext: SuggestionContext
   readonly suggestions: PromptSuggestion
   readonly taskSession: TaskSession
@@ -156,6 +160,8 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       return 'failed'
     }
     deps.remoteCtl.sessionChanged()
+    deps.sessionSync?.unbind()
+    deps.peerSync?.unbind()
     deps.runCtl.abandonRun()
     deps.queueLifecycle.pause()
     st.draftImageEpoch++
@@ -217,6 +223,8 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       ])
       await refreshForkTrail(session.session_id)
       if (revision !== st.composerRevision || st.destroyed) return 'resumed'
+      deps.sessionSync?.bind(session.session_id)
+      deps.peerSync?.bind(session.session_id)
       if (sessionCwd && sessionCwd !== deps.agent.cwd) {
         deps.scrollback.restoreLines([{
           id: 'sys-resume-cwd',

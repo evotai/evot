@@ -7,6 +7,7 @@ import type { QueueLifecycle } from '../app/queue/queue-lifecycle.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
 import type { SuggestionContext } from '../app/suggestion/context.js'
+import type { SessionTranscriptSync } from '../app/session/session-sync.js'
 import type { FrameController } from './frame.js'
 import type { RunController } from './run.js'
 import type { ScrollbackController } from './scrollback.js'
@@ -31,6 +32,7 @@ export interface CompactionDeps {
   readonly runCtl: RunController
   readonly runOwnership: RunOwnership
   readonly scrollback: ScrollbackController
+  readonly sessionSync?: Pick<SessionTranscriptSync, 'absorbLocalWrite'>
   readonly suggestionContext: SuggestionContext
 }
 
@@ -122,6 +124,7 @@ export function createCompactionController(st: ReplState, deps: CompactionDeps):
         st.manualCompactionActivity = null
         st.isLoading = false
         deps.runCtl.stopSpinner()
+        deps.sessionSync?.absorbLocalWrite()
         deps.queueLifecycle.settled(null, chain, successful)
         deps.renderer.requestRender()
         deps.queueLifecycle.dispatchNext()

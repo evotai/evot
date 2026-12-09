@@ -6,11 +6,13 @@ import {
   EOL,
   SAFETY_MARGIN,
   BOX_DRAWING_RE,
+  safeTerminalColumns,
   terminalDisplayWidth,
   terminalContentWidth,
   wrapDisplayTextWithIndent,
   wrapParagraph,
 } from '../primitives.js'
+import { isCompactWidth } from '../../ui/compact-width.js'
 import { createHyperlink, isWarpTerminal, supportsHyperlinks, wrapHyperlink } from '../../ui/hyperlink.js'
 import { linkifyIssueRefs } from '../../ui/linkify.js'
 import { getTheme, type Theme } from '../../ui/theme/index.js'
@@ -446,11 +448,12 @@ export function formatToken(
   orderedListNumber: number | null = null,
   parent: Token | null = null,
   theme: Theme = getTheme(),
+  columns?: number,
 ): string {
   switch (token.type) {
     case 'blockquote': {
       const inner = (token.tokens ?? [])
-        .map(t => formatToken(t, 0, null, null, theme))
+        .map(t => formatToken(t, 0, null, null, theme, columns))
         .join('')
       const bar = theme.blockquoteBorder.paint('│')
       return inner
@@ -500,7 +503,7 @@ export function formatToken(
     }
     case 'math_block': {
       const formula = renderLatexMath((token as unknown as MathToken).text)
-      return wrapDisplayTextWithIndent(theme.mathBlock.paint(formula), '  ', '  ') + EOL
+      return wrapDisplayTextWithIndent(theme.mathBlock.paint(formula), '  ', '  ', terminalContentWidth(columns)) + EOL
     }
     case 'math_inline': {
       const formula = renderLatexMath((token as unknown as MathToken).text)
@@ -541,7 +544,7 @@ export function formatToken(
       )
     case 'heading': {
       const text = (token.tokens ?? [])
-        .map(t => formatToken(t, 0, null, null, theme))
+        .map(t => formatToken(t, 0, null, null, theme, columns))
         .join('')
       const depth = (token as Tokens.Heading).depth
       const style = depth === 1 ? theme.h1
@@ -562,13 +565,13 @@ export function formatToken(
       // heading. Without wrapping it overruns the terminal and gets visually
       // truncated. wrapParagraph preserves the heading styling
       // across the inserted line breaks.
-      return wrapParagraph(style.paint(prefix + text)) + EOL
+      return wrapParagraph(style.paint(prefix + text), terminalContentWidth(columns)) + EOL
     }
     case 'hr': {
       // Full-width horizontal rule (matching pi): a run of ─ capped at 80
       // columns, sized to the current content width. Reads as a clear section
       // break instead of a literal `---`.
-      const ruleWidth = Math.min(terminalContentWidth(), 80)
+      const ruleWidth = Math.min(terminalContentWidth(columns), 80)
       return theme.hr.paint('─'.repeat(Math.max(1, ruleWidth))) + EOL
     }
     case 'link': {
@@ -598,6 +601,7 @@ export function formatToken(
             (token as Tokens.List).ordered ? ((token as Tokens.List).start as number) + index : null,
             token,
             theme,
+            columns,
           ),
         )
         .join('')
@@ -627,20 +631,20 @@ export function formatToken(
       return (token.tokens ?? [])
         .map(t => {
           if (t.type === 'list') {
-            return formatToken(t, listDepth + 1, null, token, theme)
+            return formatToken(t, listDepth + 1, null, token, theme, columns)
           }
           if (t.type === 'space') {
             return EOL
           }
           if (t.type === 'text' || t.type === 'paragraph') {
             const inner = t.tokens
-              ? t.tokens.map(child => formatToken(child, listDepth + 1, orderedListNumber, t, theme)).join('')
+              ? t.tokens.map(child => formatToken(child, listDepth + 1, orderedListNumber, t, theme, columns)).join('')
               : linkifyIssueRefs(applyPangu(t.text))
             const startIndent = emittedFirstText ? restIndent : firstIndent
             emittedFirstText = true
-            return `${wrapDisplayTextWithIndent(inner, startIndent, restIndent)}${EOL}`
+            return `${wrapDisplayTextWithIndent(inner, startIndent, restIndent, terminalContentWidth(columns))}${EOL}`
           }
-          const rendered = formatToken(t, listDepth + 1, orderedListNumber, token, theme)
+          const rendered = formatToken(t, listDepth + 1, orderedListNumber, token, theme, columns)
           const trimmed = rendered.replace(/\n$/, '')
           const lines = trimmed.split(EOL)
           return lines
@@ -657,7 +661,7 @@ export function formatToken(
     }
     case 'paragraph': {
       const rendered = (token.tokens ?? [])
-        .map(t => formatToken(t, 0, null, null, theme))
+        .map(t => formatToken(t, 0, null, null, theme, columns))
         .join('')
       // Preserve verbatim whenever the paragraph contains box-drawing
       // characters (U+2500–U+257F) — these indicate tree/diagram art whose
@@ -666,10 +670,11 @@ export function formatToken(
       if (BOX_DRAWING_RE.test(stripAnsi(rendered))) {
         return rendered + EOL
       }
+      const width = terminalContentWidth(columns)
       if (rendered.includes(EOL)) {
-        return wrapParagraph(rendered) + EOL
+        return wrapParagraph(rendered, width) + EOL
       }
-      return wrapParagraph(rendered)
+      return wrapParagraph(rendered, width)
         .split(EOL)
         .map(line => line.trimStart())
         .join(EOL) + EOL
@@ -695,12 +700,13 @@ export function formatToken(
     case 'table': {
       const tableToken = token as Tokens.Table
       const numCols = tableToken.header.length
-      const termWidth = terminalContentWidth()
+      const rawColumns = safeTerminalColumns(columns)
+      const termWidth = terminalContentWidth(columns)
       const MIN_COL = 3
 
       // --- helpers ---
       function renderCell(tokens: Token[] | undefined): string {
-        return tokens?.map(t => formatToken(t, 0, null, null, theme)).join('').trimEnd() ?? ''
+        return tokens?.map(t => formatToken(t, 0, null, null, theme, columns)).join('').trimEnd() ?? ''
       }
       function plainText(tokens: Token[] | undefined): string {
         return stripAnsi(renderCell(tokens))
@@ -763,6 +769,99 @@ export function formatToken(
         const trimmed = text.trimEnd()
         const lines = wrapTextWithAnsi(trimmed, width).filter(line => line.length > 0)
         return lines.length > 0 ? lines : ['']
+      }
+
+      // --- narrow/mobile card-list layout ---
+      // On phone-width terminals (< 60 cols), heavy Unicode box grids waste
+      // ~10 columns on borders/padding and break words mid-cell (`Provision` /
+      // `ing`). Render non-trivial tables as crisp bulleted key/value entries
+      // that use the full content width while keeping genuinely tiny tables
+      // (`totalIdeal + borderOverhead <= termWidth`) as neat compact grids.
+      function renderCompactCardList(): string {
+        const headers = tableToken.header.map(h => plainText(h.tokens).trim())
+        const bullet = theme.bullet.paint('·')
+        const out: string[] = []
+        const contentWidth = Math.max(12, termWidth)
+        const bodyWidth = Math.max(10, contentWidth - 2)
+
+        const wrapCellLines = (rendered: string, width: number): string[] => {
+          const result: string[] = []
+          for (const segment of rendered.split(EOL)) {
+            const cleaned = segment.trim()
+            if (!cleaned) continue
+            result.push(...wrapCell(cleaned, width))
+          }
+          return result
+        }
+
+        if (numCols === 2) {
+          tableToken.rows.forEach((row) => {
+            const keyRaw = renderCell(row[0]?.tokens).replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim()
+            const keyPlain = stripAnsi(keyRaw)
+            const keyStyled = keyRaw ? theme.tableHeader.paint(keyRaw) : ''
+            const valRaw = renderCell(row[1]?.tokens).trim()
+            const hasBreak = valRaw.includes(EOL)
+            const valSingle = valRaw.replace(/\s+/g, ' ').trim()
+
+            if (!hasBreak && keyPlain && valSingle && 2 + terminalDisplayWidth(keyPlain) + 2 + terminalDisplayWidth(valSingle) <= contentWidth) {
+              out.push(`${bullet} ${keyStyled}  ${valSingle}`)
+              return
+            }
+
+            if (keyStyled) {
+              const wrappedKey = wrapCell(keyStyled, bodyWidth)
+              wrappedKey.forEach((line, i) => {
+                out.push(i === 0 ? `${bullet} ${line}` : `  ${line}`)
+              })
+            }
+            for (const ln of wrapCellLines(valRaw, bodyWidth)) out.push(`  ${ln}`)
+          })
+          return out.join(EOL) + EOL + EOL
+        }
+
+        tableToken.rows.forEach((row, ri) => {
+          if (ri > 0) out.push('')
+          const titleRaw = renderCell(row[0]?.tokens).replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim()
+          const titleStyled = titleRaw ? theme.tableHeader.paint(titleRaw) : theme.tableHeader.paint(`#${ri + 1}`)
+          const wrappedTitle = wrapCell(titleStyled, bodyWidth)
+          wrappedTitle.forEach((line, i) => {
+            out.push(i === 0 ? `${bullet} ${line}` : `  ${line}`)
+          })
+
+          for (let ci = 1; ci < numCols; ci++) {
+            const valRaw = renderCell(row[ci]?.tokens).trim()
+            if (!stripAnsi(valRaw).trim()) continue
+            const label = headers[ci] || `Column ${ci + 1}`
+            const labelStyled = theme.tableBorder.paint(`${label}:`)
+            const labelWidth = terminalDisplayWidth(label) + 1
+            const hasBreak = valRaw.includes(EOL)
+            const valSingle = valRaw.replace(/\s+/g, ' ').trim()
+
+            if (!hasBreak && 2 + labelWidth + 1 + terminalDisplayWidth(valSingle) <= contentWidth) {
+              out.push(`  ${labelStyled} ${valSingle}`)
+            } else if (!hasBreak && contentWidth - 2 - labelWidth - 1 >= 14) {
+              const firstW = contentWidth - 2 - labelWidth - 1
+              const firstPass = wrapCell(valSingle, firstW)
+              out.push(`  ${labelStyled} ${firstPass[0] ?? ''}`)
+              if (firstPass.length > 1) {
+                const rest = firstPass.slice(1).map(l => stripAnsi(l).trim()).join(' ')
+                for (const ln of wrapCell(rest, Math.max(8, contentWidth - 4))) {
+                  out.push(`    ${ln}`)
+                }
+              }
+            } else {
+              out.push(`  ${labelStyled}`)
+              for (const ln of wrapCellLines(valRaw, Math.max(8, contentWidth - 4))) {
+                out.push(`    ${ln}`)
+              }
+            }
+          }
+        })
+        return out.join(EOL) + EOL + EOL
+      }
+
+      if (isCompactWidth(rawColumns) && numCols >= 2 && totalIdeal + borderOverhead > termWidth) {
+        return renderCompactCardList()
       }
 
       // --- vertical key-value fallback ---
@@ -1004,7 +1103,7 @@ function hashString(s: string): string {
   return h.toString(36)
 }
 
-function cachedFormatToken(token: Token, theme: Theme, cacheable: boolean): string {
+function cachedFormatToken(token: Token, theme: Theme, cacheable: boolean, columns?: number): string {
   const key = cacheable ? tokenCacheKey(token) : null
   if (key !== null) {
     const hit = tokenRenderCache.get(key)
@@ -1015,7 +1114,7 @@ function cachedFormatToken(token: Token, theme: Theme, cacheable: boolean): stri
       return hit
     }
   }
-  const rendered = formatToken(token, 0, null, null, theme)
+  const rendered = formatToken(token, 0, null, null, theme, columns)
   if (key !== null) {
     tokenRenderCache.set(key, rendered)
     if (tokenRenderCache.size > TOKEN_CACHE_MAX) {
@@ -1028,13 +1127,14 @@ function cachedFormatToken(token: Token, theme: Theme, cacheable: boolean): stri
 
 export interface FormatTokensOptions {
   blockSpacing?: 'normal' | 'compact'
+  columns?: number
 }
 
 export function formatTokens(tokens: Token[], options: FormatTokensOptions = {}): string {
   const theme = getTheme()
   // Rendered output wraps at terminal width and paints with the active theme;
   // either changing invalidates every cached token.
-  const width = terminalContentWidth()
+  const width = safeTerminalColumns(options.columns)
   if (theme !== tokenCacheTheme || width !== tokenCacheWidth) {
     tokenRenderCache.clear()
     tokenCacheTheme = theme
@@ -1059,7 +1159,7 @@ export function formatTokens(tokens: Token[], options: FormatTokensOptions = {})
     if (options.blockSpacing === 'compact' && (token.type === 'space' || token.type === 'html')) {
       continue
     }
-    const rendered = cachedFormatToken(token, theme, index !== lastContentIndex)
+    const rendered = cachedFormatToken(token, theme, index !== lastContentIndex, options.columns)
     if (!rendered) continue
     const isBlock = BLOCK_TYPES.has(token.type)
     const isHeading = token.type === 'heading'

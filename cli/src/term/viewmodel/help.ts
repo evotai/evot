@@ -24,6 +24,7 @@ const KEYS: Entry[] = [
   ['Ctrl+Z', 'Suspend to shell; fg resumes (Unix)'],
   ['Shift+Tab', 'Cycle thinking level for the next model request'],
   ['Ctrl+O', 'Expand/collapse output'],
+  ['PageUp / Ctrl+P', 'Scroll transcript history (full-screen, Mosh-friendly)'],
   ['Ctrl+Y', 'Copy last reply (Markdown source) to clipboard'],
   ['Ctrl+U', 'Clear line before cursor'],
   ['Ctrl+K', 'Clear line after cursor'],

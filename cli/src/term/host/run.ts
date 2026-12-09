@@ -8,6 +8,8 @@ import type { Agent, QueryStream } from '../../native/index.js'
 import type { RunThinking } from '../../render/run-thinking.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
 import type { SessionHook } from '../../session/hook.js'
+import type { SessionTranscriptSync } from '../app/session/session-sync.js'
+import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { ShareNotices } from '../../session/share-notices.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
@@ -60,6 +62,8 @@ export interface RunDeps {
   readonly scrollback: ScrollbackController
   readonly sessionCtl: SessionController
   readonly sessionHook: SessionHook
+  readonly sessionSync?: Pick<SessionTranscriptSync, 'bindOrAbsorb' | 'absorbAfterInterrupt'>
+  readonly peerSync?: Pick<PeerSessionSync, 'bind'>
   readonly setTerminalTitle: (suffix?: string | undefined, force?: boolean) => void
   readonly shareNotices: ShareNotices
   readonly suggest: SuggestController
@@ -84,10 +88,15 @@ export interface RunController {
 /** One agent run from submit to footer: ownership, the query stream, the spinner and interrupts. */
 export function createRunController(st: ReplState, deps: RunDeps): RunController {
   function runInteractionInput(): RunInteractionInput {
+    const peerOwner = !st.isLoading && st.peerLive ? `peer:${st.peerLive.terminal}:${st.peerLive.generation}` : null
     return {
-      active: st.isLoading,
-      owner: deps.manualCompaction.active ? deps.manualCompaction : st.isLoading ? deps.runOwnership.owner : null,
-      phase: st.spinnerState.phase,
+      active: st.isLoading || Boolean(st.peerLive),
+      owner: deps.manualCompaction.active
+        ? deps.manualCompaction
+        : st.isLoading
+          ? deps.runOwnership.owner
+          : peerOwner,
+      phase: st.isLoading ? st.spinnerState.phase : (st.peerLive?.spinner?.phase ?? st.spinnerState.phase),
       compacting: deps.manualCompaction.active,
       localOperation: st.foregroundCommand !== null,
       foregroundTasks: deps.backgroundTerminals.foregroundCount(),
@@ -237,6 +246,9 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     if (deps.loopSession.active) hostToolExtension = composeExtensions(hostToolExtension, deps.loopSession.extension)
     st.runStartedAt = Date.now()
     st.runTurnCount = 0
+    st.activePrompt = text ? { id: generation, text, timestamp: st.runStartedAt } : null
+    st.peerLive = null
+    st.peerCommittedPromptKey = null
     deps.runThinking.reset()
     st.liveContentMaxHeight = 0
     st.isLoading = true
@@ -393,6 +405,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // queued prompts at this boundary.
         if (event.kind === 'turn_started') {
           st.runTurnCount++
+          if (st.runTurnCount > 1) st.activePrompt = null
           deps.queueLifecycle.reconcile()
         }
 
@@ -435,6 +448,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         st.streamRef = null
         st.pendingModelHandoff = null
         st.isLoading = false
+        st.activePrompt = null
         st.conversationTail.outcome = completed ? 'Completed' : 'Run failed · see the TUI'
         st.conversationTail.finishedRound = generation + st.remoteEpoch
         st.appState = { ...st.appState, lastCallModel: undefined }
@@ -446,6 +460,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (loopRun) deps.loopSession.endRun(completed ? 'ok' : 'error')
         else if (completed && deps.suggestionContext.hasAnswer) deps.suggest.requestProductSuggestion('answer')
         deps.scrollback.commitRunFooter()
+        deps.sessionSync?.bindOrAbsorb(st.sessionId)
+        if (st.sessionId) deps.peerSync?.bind(st.sessionId)
         if (deps.taskSession.unfinishedFlow(hostToolExtension)) {
           deps.scrollback.commitSystem('sys-task-incomplete', '  Task change not saved yet · reply to continue editing, or /task cancel')
         }
@@ -484,6 +500,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     deps.queueLifecycle.pause(interruptedStream)
     st.streamRef = null
     st.isLoading = false
+    st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }
     st.streamMachine = null
@@ -536,6 +553,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.streamRef = null
     st.pendingModelHandoff = null
     st.isLoading = false
+    st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }
     st.streamMachine = null
@@ -547,6 +565,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.conversationTail.append('notice', text)
     deps.committer.commitNotice([{ id, kind: 'cancelled', text }])
     deps.scrollback.commitRunFooter()
+    deps.sessionSync?.absorbAfterInterrupt(st.sessionId)
+    if (st.sessionId) deps.peerSync?.bind(st.sessionId)
     deps.backgroundTerminals.parkUntilBackground()
     deps.sessionHook.settleRun()
   }

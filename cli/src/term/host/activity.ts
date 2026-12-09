@@ -29,6 +29,14 @@ export function createActivityController(st: ReplState, deps: ActivityDeps) {
         usagePending && !calls.length ? state.tokenCount : 0, usagePending)
       return {kind:'spinner' as const,state,stats, options:{interaction:interaction(),awaitedTasks:deps.awaitedTaskSummary(calls)}}
     }
+    if (st.peerLive?.spinner) {
+      return {
+        kind: 'spinner' as const,
+        state: st.peerLive.spinner,
+        stats: st.peerLive.spinnerStats,
+        options: { interaction: interaction() },
+      }
+    }
     if (deps.loopSession.waiting) {
       const wait = deps.loopSession.waitRemaining()
       return wait ? {kind:'loop' as const,wait:{...wait,stopPending:interaction().interruptPending}} : null

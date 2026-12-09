@@ -12,6 +12,7 @@ import { wrapTextWithAnsi } from '../../ui/wrap.js'
 const MUTED = SECTION_MUTED
 const LOGO_MIN_COLUMNS = 50
 const PROMPT_RESERVED_ROWS = 5
+const BANNER_HINTS = ['Esc interrupt', '/ commands', 'Ctrl+O expand', 'Ctrl+D exit']
 const PROJECT_CONTEXT_FILES = ['EVOT.md', 'CLAUDE.md', 'AGENTS.md']
 const LOGO_SHADOW_CHARS = new Set(['╚', '═', '╝', '║', '╔', '╗', '╠', '╣', '╦', '╩', '╬'])
 const EVOT_LOGO = [
@@ -140,7 +141,12 @@ export function renderBanner(opts: BannerOptions, data?: BannerData): string {
   }
 
   if (detailLines.length > 0) detailLines.push('')
-  detailLines.push(chalk.dim('  Esc interrupt  ·  / commands  ·  Ctrl+O expand  ·  Ctrl+D exit'))
+  detailLines.push(...inlineItemLines(
+    BANNER_HINTS.map(hint => chalk.dim(hint)),
+    columns,
+    2,
+    chalk.dim('  ·  '),
+  ))
 
   if (releaseNotes && releaseNotes.length > 0) {
     detailLines.push('')

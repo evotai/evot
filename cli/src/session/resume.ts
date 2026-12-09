@@ -1,3 +1,4 @@
+import stringWidth from 'string-width'
 import { relativeTime } from '../ui/format.js'
 import type { SessionMeta, SessionWithText } from '../native/index.js'
 import { PREVIEW_SECTION_PREFIX, type SelectorItem } from '../ui/selector.js'
@@ -37,6 +38,25 @@ export function shortenSessionCwd(cwd: string): string {
   if (!home) return cwd
   if (cwd === home) return '~'
   return cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd
+}
+
+function compactSessionCwd(cwd: string): string {
+  const short = shortenSessionCwd(cwd)
+  if (stringWidth(short) <= 24) return short
+  const base = short.split('/').filter(Boolean).pop()
+  return base ? `…/${base}` : short
+}
+
+function sessionUpdatedMs(session: Pick<SessionMeta, 'updated_at'>): number {
+  const raw = session.updated_at as string | number | undefined
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : Number.NEGATIVE_INFINITY
+  if (typeof raw !== 'string' || !raw) return Number.NEGATIVE_INFINITY
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
+}
+
+function sortSessionsByRecency<T extends SessionMeta>(sessions: readonly T[]): T[] {
+  return [...sessions].sort((left, right) => sessionUpdatedMs(right) - sessionUpdatedMs(left))
 }
 
 function sessionHeader(label: string, group: string, searchOnly = false): SelectorItem {
@@ -340,18 +360,20 @@ function formatSessionLine(
   edge: string,
   cloud: string,
   showSource: boolean,
+  otherCwd: boolean,
 ): SelectorItem {
   const badge = sessionSourceBadge(s.source)
   const host = s.cloud?.origin_host && cloud.includes('⇣') ? ` (${s.cloud.origin_host})` : ''
+  const cwd = otherCwd && s.cwd ? compactSessionCwd(s.cwd) : ''
   const label = sessionLineTitle(s)
-  const marks = [`${cloud}${host}`, showSource ? badge : ''].filter(Boolean).join(' · ')
+  const marks = [`${cloud}${host}`, cwd, showSource ? badge : ''].filter(Boolean).join(' · ')
   return {
     label: `${edge}${label}`,
     id: s.session_id,
     renameTitle: s.custom_title ?? s.title ?? '',
     hints: cloud ? LINE_CLOUD_SESSION_HINTS : LINE_SESSION_HINTS,
-    // When it last moved, at the end of the row; the open session says so instead.
-    status: open ? { text: '● open', tone: 'active' as const } : { text: sessionAge(s.updated_at), tone: 'muted' as const },
+    // When it last moved, at the end of the row; the current session says so instead.
+    status: open ? { text: '[current]', tone: 'active' as const } : { text: sessionAge(s.updated_at), tone: 'muted' as const },
     ...(marks ? { badge: marks } : {}),
     ...(cloud ? { cloud: true } : {}),
     searchText: `${s.session_id} ${s.custom_title ?? ''} ${s.title ?? ''} ${badge} ${text?.search_text
@@ -376,7 +398,7 @@ function formatSessionItem(
   const title = sanitizeSessionTitle(s.custom_title ?? s.title)
   const turns = `${s.turns || 0} turns`
   // The session this REPL is in says so where the others show their age.
-  const time = open ? '● open' : relativeTime(s.updated_at)
+  const time = open ? '[current]' : relativeTime(s.updated_at)
   const host = s.cloud?.origin_host && cloud.includes('⇣') ? ` (${s.cloud.origin_host})` : ''
   const cwd = otherCwd ? `  ${shortenSessionCwd(s.cwd)}` : ''
   // The link is what a shared row is scanned for, so it sits on the row and
@@ -423,13 +445,14 @@ function sessionRowFormatter(
   const showSource = mixedSources(sessions)
   const badges = new Map(sessions.map(session => [session.session_id, cloudBadge(session)]))
   if (!options.cloudFirst) {
-    return (session, _otherCwd, edge) => formatSessionLine(
+    return (session, otherCwd, edge) => formatSessionLine(
       session,
       sessionText(session.session_id),
       session.session_id === openSessionId,
       edge,
       badges.get(session.session_id) ?? '',
       showSource,
+      otherCwd,
     )
   }
   const labels = sessionIdLabels(sessions)
@@ -460,7 +483,13 @@ export function formatSessionItems(
   options: SessionListOptions = {},
 ): SelectorItem[] {
   const row = sessionRowFormatter(sessions, sessionText, openSessionId, cloudBadge, options)
-  return groupedSessionItems(sessions, currentCwd, row, options.showOtherCwds)
+  if (options.cloudFirst) {
+    return groupedSessionItems(sessions, currentCwd, row, options.showOtherCwds)
+  }
+  // `/sessions` lists every interactive session in reverse chronological order
+  // across workspaces, keeping fork trees together by their latest activity.
+  return orderAsForkTree(sortSessionsByRecency(sessions))
+    .map(({ session, edge }) => row(session, session.cwd !== currentCwd, edge))
 }
 
 /**

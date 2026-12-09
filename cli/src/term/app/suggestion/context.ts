@@ -61,6 +61,11 @@ export class SuggestionContext {
     this.session = session
   }
 
+  /** Fold externally synced transcript items into the live suggestion context. */
+  appendTranscript(items: readonly TranscriptItem[]): void {
+    for (const event of transcriptContextEvents(items)) this.apply(event)
+  }
+
   /** Compaction changes prose, not the observed lifecycle or tool progress. */
   replaceHistory(items: readonly TranscriptItem[]): void {
     this.messages = []

@@ -26,6 +26,7 @@ import { formatTokens } from '../markdown/render/ansi.js'
 export interface MarkdownRenderOptions {
   blockSpacing?: 'normal' | 'compact'
   streaming?: boolean
+  columns?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +170,7 @@ export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}
     const tokens = lexWithPrefixCache(normalized)
     return formatTokens(tokens, {
       blockSpacing: options.blockSpacing,
+      columns: options.columns,
     })
   } catch {
     return text

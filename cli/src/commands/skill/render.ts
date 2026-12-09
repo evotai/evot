@@ -15,7 +15,7 @@ import { homedir } from 'os'
 import stringWidth from 'string-width'
 
 import { getTheme } from '../../ui/theme/index.js'
-import { sectionHeaderLines, SECTION_MUTED } from '../../ui/section.js'
+import { inlineItemLines, sectionHeaderLines, SECTION_MUTED } from '../../ui/section.js'
 import { renderCommandNotice } from '../../ui/command-notice.js'
 import { OFFICIAL_URL } from './source.js'
 import type { SkillDisplayResult } from './display.js'
@@ -128,32 +128,59 @@ function renderRow(
   return `${out}${originPad}${' '.repeat(dateSkip)}${muted(row.count)}`
 }
 
+function renderSectionRows(
+  section: Row[],
+  columns: number,
+  labelWidth: number,
+  originWidth: number,
+  updatedWidth: number,
+  showMarker = true,
+  stackWhenOverflow = true,
+): string[] {
+  const wide = section.map(row => renderRow(row, labelWidth, originWidth, updatedWidth, showMarker))
+  if (!stackWhenOverflow || wide.every(line => stringWidth(line) <= columns)) return wide
+  const theme = getTheme()
+  const metaIndent = Math.min(MEMBER_INDENT + COLUMN_GAP, Math.max(0, columns - 1))
+  const lines: string[] = []
+  for (const row of section) {
+    const prefix = showMarker ? `${theme.accent.paint(row.marker)} ` : '  '
+    lines.push(`${' '.repeat(INDENT)}${prefix}${theme.brandBold.paint(row.label)}`)
+    const meta = [row.origin, row.updatedAt, row.count].filter(Boolean).map(muted)
+    if (meta.length > 0) {
+      lines.push(...inlineItemLines(meta, columns, metaIndent, muted(' · ')))
+    }
+  }
+  return lines
+}
+
 /** Detailed categorized inventory for `/skill list`. */
 export function renderSkillInventoryLines(view: SkillListView, width: number): string[] {
   if (view.units.length === 0) return []
 
+  const columns = Math.max(1, width)
   const rows = view.units.map(toRow)
   const official = rows.filter((row) => row.official)
   const custom = rows.filter((row) => !row.official)
   const labelWidth = Math.max(...rows.map(rowLabelWidth))
 
   const unitWord = view.units.length === 1 ? 'unit' : 'units'
-  const lines = sectionHeaderLines('Skills', width, `${view.total} · ${view.units.length} ${unitWord}`)
+  const lines = sectionHeaderLines('Skills', columns, `${view.total} · ${view.units.length} ${unitWord}`)
   lines.push('')
 
+  const stackInventory = columns < 65
   const appendRows = (section: Row[]): void => {
     const { originWidth, updatedWidth } = sectionTrailingWidths(section)
-    for (const row of section) lines.push(renderRow(row, labelWidth, originWidth, updatedWidth))
+    lines.push(...renderSectionRows(section, columns, labelWidth, originWidth, updatedWidth, true, stackInventory))
   }
 
   if (official.length > 0) {
-    lines.push(...sectionHeaderLines('Official', width, `auto-updated · ${OFFICIAL_URL}`))
+    lines.push(...sectionHeaderLines('Official', columns, `auto-updated · ${OFFICIAL_URL}`))
     appendRows(official)
     if (custom.length > 0) lines.push('')
   }
 
   if (custom.length > 0) {
-    lines.push(...sectionHeaderLines('Custom', width))
+    lines.push(...sectionHeaderLines('Custom', columns))
     appendRows(custom)
   }
 
@@ -205,13 +232,14 @@ export function renderSkillStartupLines(view: SkillListView, width: number): str
   }
 
   if (custom.length) {
-    // Startup rows omit markers, retaining alignment, origin, date, and group count.
+    // Startup rows omit markers, retaining alignment, origin, date, and group count
+    // on wide terminals and stacking cleanly when narrow.
     const rows = view.units.map(toRow)
     const customRows = custom.map(toRow)
     const customLabelWidth = Math.max(...rows.map(rowLabelWidth))
     const { originWidth, updatedWidth } = sectionTrailingWidths(customRows)
     lines.push(...sectionHeaderLines('Custom', columns))
-    for (const row of customRows) lines.push(renderRow(row, customLabelWidth, originWidth, updatedWidth, false))
+    lines.push(...renderSectionRows(customRows, columns, customLabelWidth, originWidth, updatedWidth, false))
   }
   return lines.flatMap(line => wrapTextWithAnsi(line, columns))
 }

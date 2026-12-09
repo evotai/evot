@@ -97,15 +97,18 @@ test('the sessions list shows a cloud column only when some row is on the cloud'
   expect(remoteItems.find(item => item.id === 'z')?.badge).toContain('(macbook)')
 })
 
-test('the shared list shows sessions from every cwd; resume keeps other cwds for search', () => {
-  const here = meta('a', { cwd: '/w' })
-  const elsewhere = meta('b', { cwd: '/home/ubuntu/other' })
+test('both the sessions list and the shared list expose sessions from every cwd', () => {
+  const here = meta('a', { cwd: '/w', updated_at: '2024-01-01T00:00:00Z' })
+  const elsewhere = meta('b', { cwd: '/home/ubuntu/other', updated_at: '2024-01-03T00:00:00Z' })
   const hidden = (items: ReturnType<typeof formatSessionItems>) =>
     items.filter(item => item.searchOnly).map(item => item.id ?? item.label)
 
-  // /resume: other projects are reachable by search, not listed up front.
-  expect(hidden(formatSessionItems([here, elsewhere], '/w'))).toEqual(['Other cwd', 'b'])
-  // /share: everything shared is listed, with its cwd on the row.
+  // /sessions: all workspaces listed chronologically with other-cwd context on the row.
+  const resume = formatSessionItems([here, elsewhere], '/w')
+  expect(hidden(resume)).toEqual([])
+  expect(resume.map(item => item.id)).toEqual(['b', 'a'])
+  expect(resume[0]!.badge).toContain('/home/ubuntu/other')
+  // /share: everything shared is listed, grouped by cwd with its cwd on the row.
   const shared = formatSessionItems([here, elsewhere], '/w', () => undefined, null, () => 'team', { showOtherCwds: true, cloudFirst: true })
   expect(hidden(shared)).toEqual([])
   expect(shared.map(item => item.header ? item.label.split(' · ')[0] : item.id)).toEqual(['Current cwd', 'a', 'Other cwd', 'b'])

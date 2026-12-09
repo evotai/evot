@@ -24,14 +24,14 @@ export function terminalDisplayWidth(text: string): number {
   return visibleWidth(text)
 }
 
-function safeTerminalColumns(): number {
-  const columns = process.stdout.columns
-  return Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 80
+export function safeTerminalColumns(override?: number): number {
+  const columns = override ?? process.stdout.columns
+  return Number.isFinite(columns) && columns! > 0 ? Math.floor(columns!) : 80
 }
 
-export function terminalContentWidth(): number {
-  const columns = safeTerminalColumns()
-  return Math.max(20, columns - SAFETY_MARGIN)
+export function terminalContentWidth(columns?: number): number {
+  const resolved = safeTerminalColumns(columns)
+  return Math.max(20, resolved - SAFETY_MARGIN)
 }
 
 export function wrapDisplayTextWithIndent(

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { confirmRelay, relayPermits } from './relay-permit.js'
 import { gatewaySocket, privateSocketDirectory, reapDeadSocket } from './socket-directory.js'
 import { parseRemoteAction, RemoteConflict, REMOTE_IMAGE_LIMITS, type RemoteHost } from './protocol.js'
+import { parsePeerSessionAction, type PeerSessionHandler } from './peer-session.js'
 import { parseRestartRequest, type WindowControl } from '../restart/protocol.js'
 export { profileKey, privateSocketDirectory, reapDeadSocket } from './socket-directory.js'
 
@@ -44,7 +45,7 @@ export const validTerminal = (value: unknown): value is string =>
  * Only a running profile gateway requests inherited access; device credentials
  * stay at its ingress. Older gateways can only follow explicitly shared windows. */
 export function registerTerminal(home: string, host: RemoteHost, badge: () => SessionBadge, id: string = randomUUID(),
-  membership?: { session(): string; currentScope(): string | null; pairing?(code: string, device: string): void; parkIfIdle?(): boolean; closeDesktop?(): void }, control?: WindowControl) {
+  membership?: { session(): string; currentScope(): string | null; pairing?(code: string, device: string): void; parkIfIdle?(): boolean; closeDesktop?(): void }, control?: WindowControl, peerSession?: PeerSessionHandler) {
   if (!validTerminal(id)) throw new Error('Cannot register this terminal.')
   const dir = privateSocketDirectory(home)
   const socket = (terminal: string) => join(dir, terminal + '.sock')
@@ -71,6 +72,23 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         if (req.method !== 'POST') return new Response(null, { status: 405 })
         const request = parseRestartRequest(await req.json().catch(() => null))
         return request ? Response.json(control.request(request)) : new Response(null, { status: 400 })
+      }
+      if (path === '/peer-session') {
+        if (!peerSession || req.headers.has('origin') || req.headers.has('x-evot-relay')) {
+          return new Response(null, { status: 403 })
+        }
+        if (req.method === 'GET') return Response.json(peerSession.snapshot())
+        return new Response(null, { status: 405 })
+      }
+      if (path === '/peer-action') {
+        if (!peerSession || req.headers.has('origin') || req.headers.has('x-evot-relay')) {
+          return new Response(null, { status: 403 })
+        }
+        if (req.method !== 'POST') return new Response(null, { status: 405 })
+        const action = parsePeerSessionAction(await req.json().catch(() => null))
+        if (!action) return new Response(null, { status: 400 })
+        peerSession.act(action)
+        return new Response(null, { status: 204 })
       }
       const ticket = req.headers.get('x-evot-relay')
       if (path === '/close-window') {
