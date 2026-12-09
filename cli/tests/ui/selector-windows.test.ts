@@ -135,6 +135,14 @@ describe('selector window composition', () => {
     expect(narrow).not.toContain(id)
   })
 
+  test('compact session rows drop an overflowing badge before losing the id', () => {
+    const id = '028f0000-0000-7000-8000-000000000002'
+    const state = createResumeWindow([{ id, label: 'other cwd fixture', badge: '/tmp/other-project · repl', status: { text: 'just now', tone: 'muted' } }])
+    const text = buildCommandSelectorRegion(state, 80, 24, false, 6).lines.join('\n').replace(/\x1b\[[0-9;]*m/g, '')
+    expect(text).toMatch(new RegExp(`·\\s+${id}\\s+other cwd fixture\\s+just now`))
+    expect(text).not.toContain('/tmp/other-project')
+  })
+
   test('compact rename retains its real editor and cursor instead of drawing the search list', () => {
     const state = { ...createResumeWindow([{ id: 'one', label: 'Session' }]), rename: {
       sessionId: 'one', text: 'new-title', cursor: 9,

@@ -140,8 +140,9 @@ function compactCommandRegion(state: SelectorState, columns: number, budget: num
 /**
  * One-line session lists keep their `· <id>  <title>  <age>` row in the
  * compact surface too: the id is what `/resume <id>` takes. Each compact
- * entry has one row, so a pane too narrow to share a line with the id falls
- * back to the plain title row.
+ * entry has one row, so a row whose badge (other-workspace cwd, source) does
+ * not fit drops the badge first, and only a pane too narrow to share a line
+ * with the id falls back to the plain title row.
  */
 function compactSessionRow(state: SelectorState, width: number) {
   if (state.rowLayout !== 'session-line') return undefined
@@ -149,7 +150,10 @@ function compactSessionRow(state: SelectorState, width: number) {
   for (const item of state.items) if (!item.header) idWidth = Math.max(idWidth, stringWidth(item.id ?? ''))
   idWidth = Math.min(idWidth, SESSION_ID_COLUMN)
   return (item: SelectorItem, options: SelectorRowOptions): StyledLine | undefined => {
-    if (sessionLineHeight(item, width, idWidth) !== 1) return undefined
-    return buildSessionLineRow(item, options, width, idWidth)[0]
+    const row = sessionLineHeight(item, width, idWidth) === 1
+      ? item
+      : item.badge ? { ...item, badge: undefined } : undefined
+    if (!row || sessionLineHeight(row, width, idWidth) !== 1) return undefined
+    return buildSessionLineRow(row, options, width, idWidth)[0]
   }
 }

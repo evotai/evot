@@ -624,7 +624,10 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     if (st.peerLive?.activePrompt && projected.messages.some(m => m.role === 'user')) {
       st.peerCommittedPromptKey = `${st.peerLive.terminal}:${st.peerLive.generation}:${st.peerLive.activePrompt.id}`
     }
-    if (projected.items.length > 0) {
+    // Stats-only batches are metadata, not conversation. This window writes
+    // them itself (a `ui_notice` for every local system notice), and dropping
+    // the idle suggestion for each one made it vanish after `/skill list`.
+    if (projected.items.some(item => item.type !== 'stats')) {
       suggestionContext.appendTranscript(projected.items)
       suggestions.cancelAutomatic()
     }
