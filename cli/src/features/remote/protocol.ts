@@ -76,6 +76,7 @@ export interface RemoteSessionSearchHit {
   title: string
   summary: string
   workspace?: string
+  model?: string
   updatedAt?: number
   updated?: string
 }

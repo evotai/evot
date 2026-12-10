@@ -1141,8 +1141,8 @@ test('Remote and local /sessions <query> share handleSessionSearch, publish rank
     query: 'planner memory',
     phase: 'done',
     results: [
-      { session: hitB, title: 'Remote drawer polish', summary: 'Polished the Remote session drawer', workspace: 'evot', updatedAt: Date.parse('2026-10-29T12:00:00Z'), updated: '2026-10-29T12:00:00.000Z' },
-      { session: hitA, title: 'Planner memory spike', summary: 'Fixed planner OOM under join skew', workspace: 'databend', updatedAt: Date.parse('2026-10-28T10:00:00Z'), updated: '2026-10-28T10:00:00.000Z' },
+      { session: hitB, title: 'Remote drawer polish', summary: 'Polished the Remote session drawer', workspace: 'evot', model: 'fixture', updatedAt: Date.parse('2026-10-29T12:00:00Z'), updated: '2026-10-29T12:00:00.000Z' },
+      { session: hitA, title: 'Planner memory spike', summary: 'Fixed planner OOM under join skew', workspace: 'databend', model: 'fixture', updatedAt: Date.parse('2026-10-28T10:00:00Z'), updated: '2026-10-28T10:00:00.000Z' },
     ],
   })
   // Never leak full host paths in sessionSearch.
@@ -1179,4 +1179,49 @@ test('Remote and local /sessions <query> share handleSessionSearch, publish rank
   // 4. Switching sessions clears the previous conversation's search state.
   remote.sessionChanged()
   expect(remote.snapshot().sessionSearch).toBeUndefined()
+})
+
+test('terminal badge publishes the last used model display name and tracks active run calls', async () => {
+  const { st, remote } = harness()
+  const prevHome = process.env.EVOT_HOME
+  const dir = mkdtempSync(join(tmpdir(), 'evot-remote-model-badge-'))
+  process.env.EVOT_HOME = dir
+  st.configInfo = {
+    provider: 'evot-pro',
+    protocol: 'anthropic',
+    envPath: '/private/settings',
+    hasApiKey: true,
+    baseUrl: 'https://private.invalid',
+    thinkingLevel: 'high',
+    availableModels: [
+      { spec: 'evot-pro:claude-opus-5.5', provider: 'evot-pro', model: 'claude-opus-5.5', free: { display_name: 'Claude Opus 5.5' } },
+      { spec: 'byok:gpt-5.4', provider: 'byok', model: 'gpt-5.4' },
+    ],
+  }
+  st.appState.model = 'claude-opus-5.5'
+  try {
+    remote.register()
+    const bus = st.terminalBus!
+    const scope = sharingScope(dir, '/private/settings', 'local')
+    bus.share(scope)
+    const readBadge = async () => (await bus.inventory(scope)).online.find(t => t.terminal === bus.id)
+
+    expect((await readBadge())?.model).toBe('Claude Opus 5.5')
+
+    // Mid-run active call overrides the idle model until the run ends.
+    st.isLoading = true
+    st.appState.lastCallModel = { model: 'gpt-5.4', provider: 'byok' }
+    expect((await readBadge())?.model).toBe('gpt-5.4')
+
+    // Unknown historical/custom model falls back to its raw id.
+    st.isLoading = false
+    st.appState.lastCallModel = undefined
+    st.appState.model = 'custom-local-model'
+    expect((await readBadge())?.model).toBe('custom-local-model')
+  } finally {
+    remote.dispose()
+    if (prevHome === undefined) delete process.env.EVOT_HOME
+    else process.env.EVOT_HOME = prevHome
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

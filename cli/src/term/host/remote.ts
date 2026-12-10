@@ -37,6 +37,7 @@ import type { ActivityController } from './activity.js'
 import { suggestionStatusText } from '../viewmodel/suggestion.js'
 import { createSpinnerState, setSpinnerPhase, spinnerDescription } from '../widgets/spinner.js'
 import { remoteModels } from '../app/remote/models.js'
+import { resolveModelLabel } from '../../features/models/options.js'
 import { assistantRow } from '../app/remote/conversation.js'
 import { PARKED_CHECK_MS, canParkWindow, tmuxAttached, type ParkReason } from '../app/remote/parked-exit.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
@@ -481,6 +482,14 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       deps.submit.submitConversationText(action.text, action.kind, action.images, submission.text)
     },
   }
+  function sessionModel(): string {
+    const shownCall = st.isLoading ? st.appState.lastCallModel : undefined
+    const model = shownCall?.model ?? st.appState.model
+    const provider = shownCall
+      ? (shownCall.provider || (shownCall.model === st.appState.model ? st.configInfo?.provider : undefined))
+      : st.configInfo?.provider
+    return resolveModelLabel(st.configInfo?.availableModels, model, provider)
+  }
   function register(handoff: RemoteHandoff | null = null) {
     if (st.terminalBus) return
     // A restart hands over the window's identity; otherwise a phone launch names it.
@@ -494,19 +503,23 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       st.terminalBus = registerTerminal(
         remoteHome(),
         remoteHost,
-        () => ({
-          phoneCreated: st.remoteChild,
-          ...(st.remoteChild || deps.insideTmux?.() ? { tmux: true as const } : {}),
-          workspace: basename(deps.agent.cwd) || 'Terminal',
-          project: profileKey(deps.agent.cwd),
-          session: st.sessionId ?? '',
-          title: sessionTitle(),
-          ...windowStatus(),
-          updatedAt: st.conversationTail.updatedAt,
-          hasConversation: st.conversationTail.hasConversation,
-          finishedRound: st.conversationTail.finishedRound,
-          ...(st.conversationTail.outcome === 'Completed' ? { completed: true } : {}),
-        }),
+        () => {
+          const model = sessionModel()
+          return {
+            phoneCreated: st.remoteChild,
+            ...(st.remoteChild || deps.insideTmux?.() ? { tmux: true as const } : {}),
+            workspace: basename(deps.agent.cwd) || 'Terminal',
+            project: profileKey(deps.agent.cwd),
+            session: st.sessionId ?? '',
+            title: sessionTitle(),
+            ...(model ? { model } : {}),
+            ...windowStatus(),
+            updatedAt: st.conversationTail.updatedAt,
+            hasConversation: st.conversationTail.hasConversation,
+            finishedRound: st.conversationTail.finishedRound,
+            ...(st.conversationTail.outcome === 'Completed' ? { completed: true } : {}),
+          }
+        },
         validTerminal(id) ? id : undefined,
         {
           session: () => st.sessionId ?? '',
@@ -738,6 +751,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
               loadTranscript: id => deps.agent.loadTranscript(id),
               listSessions: limit => deps.agent.listSessions(limit),
               listSessionsWithText: limit => deps.agent.listSessionsWithText(limit),
+              modelLabel: (model, provider) => resolveModelLabel(st.configInfo?.availableModels, model, provider),
               // Mirror the picker's `d`: cloud copy, local copy, then every cached list this TUI shows.
               async deleteSession(id) {
                 const remote = deps.cloudSessions.remoteFor(id)

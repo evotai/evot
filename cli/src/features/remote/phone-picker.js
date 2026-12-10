@@ -56,7 +56,7 @@ export function sessionRows(data, { selectedTerminal, selectedSession, now } = {
         group: group.title,
         icon: `session-${r.terminal ? (['input','working','busy'].includes(r.phase) ? 'active' : 'open') : 'saved'}`,
         label: r.title || 'New conversation',
-        detail: [basename(r.workspace), r.terminal && label !== 'Open' ? label : ''].filter(Boolean).join(' · '),
+        detail: [basename(r.workspace), r.model, r.terminal && label !== 'Open' ? label : ''].filter(Boolean).join(' · '),
         meta: shortAge(r.updatedAt || Date.parse(r.updated), now ?? Date.now()),
         current,
         disabled: statusOnly,

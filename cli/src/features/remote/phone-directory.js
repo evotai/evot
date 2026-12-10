@@ -90,11 +90,13 @@ export function searchSection(sessionSearch, data, query, {now = Date.now()} = {
     const updatedAt = Math.max(savedAt, liveAt);
     const { day, text } = stamp(updatedAt);
     const timeLabel = day === 'today' || day === 'yesterday' ? `${groupTitles[day]} · ${text}` : text;
+    const model = live?.model || hit.model || catalogRow?.model || '';
     return {
       session: hit.session,
       title: live?.title || hit.title || 'New conversation',
       summary: hit.summary || '',
       workspace: hit.workspace || live?.workspace,
+      ...(model ? { model } : {}),
       updatedAt,
       age: text,
       timeLabel,
@@ -161,6 +163,11 @@ export function canCloseDesktop(row, online) {
   const owner = online?.find(w => w.terminal === row.terminal);
   return owner?.phase === 'idle' && !owner.phoneCreated && !owner.gateway && owner.session === row.session;
 }
+export function rowMetaText(r) {
+  const workspaceLabel = r.workspace ? String(r.workspace).replace(/\/+$/, '').split('/').pop() || r.workspace : '';
+  const note = r.unshared ? 'Not shared · run /remote in that window' : r.kind === 'private' ? 'Update evot there' : '';
+  return [workspaceLabel, r.model, r.timeLabel, note].filter(Boolean).join(' · ');
+}
 export function sessionOverview({ api, selected, selectedSession, choose, closeDesktop, create, createIn, host, ask }) {
   const el = id => document.getElementById(id);
   const observer = createSearchObserver();
@@ -198,7 +205,6 @@ export function sessionOverview({ api, selected, selectedSession, choose, closeD
       icon.innerHTML = `<svg viewBox="0 0 24 24">${paths}</svg>`;
       heading.append(icon);
     }
-    const note = r.unshared ? 'Not shared · run /remote in that window' : r.kind === 'private' ? 'Update evot there' : '';
     let summary = null;
     if (r.summary && r.summary !== title.textContent) {
       summary = document.createElement('span');
@@ -206,10 +212,10 @@ export function sessionOverview({ api, selected, selectedSession, choose, closeD
       summary.textContent = r.summary;
     }
     const workspaceLabel = r.workspace ? String(r.workspace).replace(/\/+$/, '').split('/').pop() || r.workspace : '';
-    meta.textContent = [workspaceLabel, r.timeLabel, note].filter(Boolean).join(' · ');
+    meta.textContent = rowMetaText(r);
     if (r.workspace && workspaceLabel !== r.workspace) meta.title = r.workspace;
     const status = r.unshared ? 'Not shared' : place && phase === 'idle' ? '' : label;
-    button.setAttribute('aria-label', [title.textContent, summary?.textContent, r.gateway && 'Hosts the Remote gateway', place && placeIcons[place][0], status, r.workspace, r.timeLabel].filter(Boolean).join(', '));
+    button.setAttribute('aria-label', [title.textContent, summary?.textContent, r.gateway && 'Hosts the Remote gateway', place && placeIcons[place][0], status, r.workspace, r.model, r.timeLabel].filter(Boolean).join(', '));
     button.append(heading, ...(summary ? [summary] : []), meta);
     if (!statusOnly) button.onclick = () => {
       if (!current) { choose(r.terminal || null, r.session || null); return; }

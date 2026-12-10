@@ -3,7 +3,7 @@ import { basename } from 'node:path'
 import type { RemoteSessionSearchHit } from '../../features/remote/protocol.js'
 import type { HostToolExtension } from '../../features/host-tools.js'
 import type { LoopSession } from '../../features/loop/session.js'
-import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems } from '../../features/models/options.js'
+import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems, resolveModelLabel } from '../../features/models/options.js'
 import { refreshTaskModelWindow } from '../../features/task/model-picker.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { type Agent, type QueryStream, type SessionMeta, privacySessionTags } from '../../native/index.js'
@@ -362,11 +362,13 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     const remoteHits: RemoteSessionSearchHit[] = ranked.map(meta => {
       const updatedAt = Date.parse(meta.updated_at) || 0
       const title = sessionLineTitle(meta)
+      const model = resolveModelLabel(st.configInfo?.availableModels, meta.model, meta.provider)
       return {
         session: meta.session_id,
         title,
         summary: summaries.get(meta.session_id) ?? title,
         workspace: basename(meta.cwd) || '/',
+        ...(model ? { model } : {}),
         ...(updatedAt ? { updatedAt, updated: new Date(updatedAt).toISOString() } : {}),
       }
     })

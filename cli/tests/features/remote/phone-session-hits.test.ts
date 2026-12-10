@@ -69,7 +69,7 @@ test('upgrades session search bullets into tappable cards with enriched title an
       query: 'alerts',
       phase: 'done',
       results: [
-        { session: A, title: 'Planner cost audit', summary: 'Reduced query scan cost', workspace: 'databend' },
+        { session: A, title: 'Planner cost audit', summary: 'Reduced query scan cost', workspace: 'databend', model: 'Claude Opus 5.5' },
       ],
     },
   } as unknown as RemoteSnapshot
@@ -82,11 +82,11 @@ test('upgrades session search bullets into tappable cards with enriched title an
   expect(btnA.tag).toBe('button')
   expect(btnA.dataset.openSession).toBe(A)
   expect(btnA.getAttribute('aria-current')).toBeNull()
-  // Distinct saved title + 2-line summary + date · workspace · short id; HTML stays literal textContent.
+  // Distinct saved title + 2-line summary + date · workspace · model · short id; HTML stays literal textContent.
   expect(btnA.children.map(c => [c.className, c.textContent])).toEqual([
     ['session-hit-title', 'Planner cost audit'],
     ['session-hit-summary', '<img src=x onerror=alert(1)> Reduced query scan cost'],
-    ['session-hit-meta', '2026-10-29 · databend · 019ecf98'],
+    ['session-hit-meta', '2026-10-29 · databend · Claude Opus 5.5 · 019ecf98'],
   ])
 
   // Without snapshot metadata (e.g. replayed history), falls back cleanly to summary + date + short id.

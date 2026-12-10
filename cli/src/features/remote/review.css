@@ -24,14 +24,23 @@ nav { display:flex; justify-content:space-between; align-items:center; min-heigh
 .file { overflow:clip; border:1px solid var(--border-subtle); border-radius:14px; margin:8px 0 14px; background:var(--surface-subtle); scroll-margin-top:calc(var(--head) + 8px) }
 .file-bar { display:flex; align-items:center; position:sticky; top:var(--head); z-index:1; background:var(--surface-elevated) }
 .file-bar:has([aria-expanded=true]) { border-bottom:1px solid var(--border-subtle) }
-.file-toggle { flex:1; min-width:0; text-align:left; display:flex; align-items:center; gap:10px; padding:8px 12px; min-height:44px }
-.file-toggle::before { flex:none; margin:0; transform:rotate(-45deg); transition:transform 140ms ease } .file-toggle[aria-expanded=true]::before { transform:rotate(45deg); margin-top:-3px }
-.file-step { flex:none; width:40px; height:40px; border-radius:8px; color:var(--muted); font-size:17px; transition:background-color 120ms ease }
+.file-toggle { flex:1; min-width:0; text-align:left; display:flex; align-items:flex-start; gap:10px; padding:9px 12px; min-height:44px }
+.file-toggle::before { flex:none; margin-top:6px; transform:rotate(-45deg); transition:transform 140ms ease } .file-toggle[aria-expanded=true]::before { transform:rotate(45deg); margin-top:4px }
+.file-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px }
+.file-main { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:2px 10px; min-width:0 }
+.file-meta { flex:none; display:inline-flex; align-items:baseline; gap:8px }
+.file-steps { display:flex; align-items:center; flex:none; padding-inline-end:4px }
+.file-step { flex:none; width:36px; height:40px; border-radius:8px; color:var(--muted); font-size:16px; transition:background-color 120ms ease }
 .file-step:not(:disabled):hover { background:var(--surface-hover) } .file-step:disabled { opacity:.3; cursor:default }
 .file-bar button:focus-visible { outline-offset:-2px }
 #total { color:var(--ink); font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.3 }
 .line-stats { white-space:nowrap; font:600 12px var(--mono) } .line-stats span:first-child { color:var(--diff-add-fg) } .line-stats span:last-child { color:var(--diff-remove-fg) }
-.filename { flex:1; font:600 13px/1.45 var(--mono); overflow-wrap:anywhere }
+.filename { flex:0 1 auto; min-width:0; max-width:100%; font:600 13px/1.35 var(--mono); color:var(--ink); overflow-wrap:anywhere }
+.filepath { display:flex; min-width:0; font:400 11.5px/1.35 var(--mono); color:var(--muted); white-space:nowrap }
+.path-mid { flex:0 1 auto; min-width:2ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.path-tail { flex:0 0 auto; max-width:calc(100% - 2ch); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.filepath > .path-tail:only-child { max-width:100% }
+.path-arrow { flex:none; white-space:pre }
 .status { color:var(--muted); font-size:11px; font-weight:600 }.status:is([data-kind='?'],[data-kind='A']) { color:var(--diff-add-fg) }.status[data-kind='D'] { color:var(--diff-remove-fg) }
 /* diff2html supplies the semantics and two table layouts. Paint both with the same tokens as an inline Remote patch. */
 .d2h-wrapper { background:var(--fill); color:var(--diff-context); font:12px/19px var(--mono); tab-size:4 }
@@ -53,8 +62,9 @@ nav { display:flex; justify-content:space-between; align-items:center; min-heigh
   .picker,#layout button,#message,.note { font-size:11px }
   #layout { background:transparent; border:0; padding:0; gap:2px } #layout button { min-height:44px; padding:0 9px }
   #layout button[aria-pressed=true] { background:transparent; color:var(--accent); box-shadow:none }
-  .file { margin:4px 0 10px; border-radius:12px } .file-toggle { gap:6px; padding:4px 8px } .line-stats { font-size:11px }
-  .filename { font-size:11.5px } .status { font-size:10px }
+  .file { margin:4px 0 10px; border-radius:12px } .file-toggle { gap:8px; padding:8px 6px 8px 10px } .file-toggle::before { margin-top:5px } .file-toggle[aria-expanded=true]::before { margin-top:3px }
+  .file-main { gap:2px 8px } .file-meta { gap:6px } .file-steps { padding-inline-end:2px } .file-step { width:30px; height:44px; font-size:15px }
+  .line-stats { font-size:11px } .filename { font-size:12.5px } .filepath { font-size:10.5px } .status { font-size:10.5px }
   .d2h-wrapper { font-size:11px; line-height:15px }
   .d2h-diff-table td { padding-inline:4px } .d2h-code-linenumber,.d2h-code-side-linenumber { font-size:10px; font-variant-numeric:tabular-nums }
   .d2h-code-linenumber div + div { margin-inline-start:2px }

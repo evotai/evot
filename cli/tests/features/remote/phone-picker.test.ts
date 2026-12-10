@@ -20,8 +20,8 @@ test('a picker opens once the command is complete, with the rest of the line as 
 test('session rows keep the overview groups, mark the followed session and lock status-only rows', () => {
   const now = new Date(2026, 4, 2, 12).getTime()
   const rows = sessionRows({ rows: [
-    { terminal:'t1', session:'s1', title:'Live', phase:'working', workspace:'/repo/evot', updatedAt:now },
-    { session:'s2', title:'', workspace:'/repo/api', updatedAt:now - 86_400_000 },
+    { terminal:'t1', session:'s1', title:'Live', phase:'working', workspace:'/repo/evot', model:'Claude Opus 5.5', updatedAt:now },
+    { session:'s2', title:'', workspace:'/repo/api', model:'gpt-5.4', updatedAt:now - 86_400_000 },
     { terminal:'t3', unshared:true, title:'Hidden', updatedAt:now },
   ] }, { selectedTerminal:'t1', selectedSession:'s1', now })
   expect(rows.map(r => [r.group, r.label, r.icon, r.current, !!r.disabled])).toEqual([
@@ -29,7 +29,8 @@ test('session rows keep the overview groups, mark the followed session and lock 
     ['Open on this computer', 'Hidden', 'session-open', false, true],
     ['Saved sessions', 'New conversation', 'session-saved', false, false],
   ])
-  expect(rows[0]!.detail).toBe('evot · Running')
+  expect(rows[0]!.detail).toBe('evot · Claude Opus 5.5 · Running')
+  expect(rows[2]!.detail).toBe('api · gpt-5.4')
   expect(rows[2]!.target).toEqual({ terminal:null, session:'s2' })
 })
 

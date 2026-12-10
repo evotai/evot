@@ -16,6 +16,8 @@ export interface WorkspaceSource {
   listSessionsWithText(limit: number): Promise<SessionWithText[]>
   /** Removes the saved session on this computer (and its cloud copy, if any). */
   deleteSession(sessionId: string): Promise<boolean>
+  /** Display name for a session's last model, falling back to the raw id. */
+  modelLabel?(model: string, provider?: string): string
 }
 export function phoneWorkspace(
   bus: TerminalBus,
@@ -67,12 +69,16 @@ export function phoneWorkspace(
       privateWindows,
       unavailable,
       historyCount: matches.length,
-      history: (page ? matches.slice(0, page.limit) : matches).map((m) => ({
-          session: m.session_id,
-          workspace: basename(m.cwd),
-          title: sanitizeSessionTitle(m.custom_title || m.title).slice(0, 160),
-          updated: m.updated_at,
-        })),
+      history: (page ? matches.slice(0, page.limit) : matches).map((m) => {
+          const model = source.modelLabel ? source.modelLabel(m.model ?? '', m.provider) : (m.model || m.provider || '')
+          return {
+            session: m.session_id,
+            workspace: basename(m.cwd),
+            title: sanitizeSessionTitle(m.custom_title || m.title).slice(0, 160),
+            updated: m.updated_at,
+            ...(model ? { model } : {}),
+          }
+        }),
     }
   }
   // Reconnecting already knows the exact session id. Resolve the same live
@@ -91,7 +97,7 @@ export function phoneWorkspace(
     const text = page.query ? await searchTexts().catch(() => new Map<string, string>()) : undefined
     const { occupied, online, privateWindows, unavailable } = await bus.inventory()
     const visible = unavailable ? [] : history
-    const catalog = phoneCatalog(visible, online, page, occupied, text)
+    const catalog = phoneCatalog(visible, online, page, occupied, text, source.modelLabel)
     return { ...catalog, more: catalog.more || (truncated && !page.query), privateWindows, unavailable, failed }
   }
   // Folders this profile has worked in, by opaque id. The phone picks an id; only

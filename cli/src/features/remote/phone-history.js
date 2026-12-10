@@ -1,4 +1,5 @@
 import { paintCommandNotice } from './phone-notice.js';
+import { appendDirSegments, splitFilePath } from './file-path.js';
 import { hasSessionSearchId, parseSessionSearchItem } from '../../session/session-search.js';
 
 // A window from before the computer sent rendered Markdown: show its text as written.
@@ -35,7 +36,7 @@ export function upgradeSessionHits(node, s) {
     }
     const detail = doc.createElement('small');
     detail.className = 'session-hit-meta';
-    detail.textContent = [parsed.date, meta?.workspace, parsed.sessionId.slice(0, 8), current ? 'Current session' : ''].filter(Boolean).join(' · ');
+    detail.textContent = [parsed.date, meta?.workspace, meta?.model, parsed.sessionId.slice(0, 8), current ? 'Current session' : ''].filter(Boolean).join(' · ');
     button.append(detail);
     li.replaceChildren(button);
   }
@@ -93,7 +94,7 @@ function paintBlock(node, block, expanded, s) {
   } else {
     const hasHits = hasSessionSearchId(block.text ?? '');
     const hitKey = hasHits
-      ? '\0' + JSON.stringify([s?.sessionId ?? '', (s?.sessionSearch?.results ?? []).map(r => [r.session, r.title, r.workspace])])
+      ? '\0' + JSON.stringify([s?.sessionId ?? '', (s?.sessionSearch?.results ?? []).map(r => [r.session, r.title, r.workspace, r.model])])
       : '';
     const nextSource = (block.html ?? block.text) + hitKey;
     if (node.source === nextSource) return;
@@ -188,10 +189,15 @@ export function changesCard(changes) {
   changes.list.forEach(file => {
     const row = document.createElement('button');
     row.type = 'button'; row.dataset.turnReview = changes.id; row.dataset.turnFile = file.name;
-    const name = document.createElement('span'); name.className = 'turn-file-name';
-    const slash = file.name.lastIndexOf('/', file.name.includes(' → ') ? file.name.indexOf(' → ') - 1 : undefined);
-    const dir = document.createElement('small'); dir.textContent = slash > 0 ? file.name.slice(0, slash + 1) : '';
-    name.append(dir, slash > 0 ? file.name.slice(slash + 1) : file.name);
+    const { base, dir } = splitFilePath(file.name);
+    const name = document.createElement('span'); name.className = 'turn-file-name'; name.title = file.name;
+    const fileBase = document.createElement('span'); fileBase.className = 'turn-file-base'; fileBase.textContent = base;
+    name.append(fileBase);
+    if (dir) {
+      const fileDir = document.createElement('small'); fileDir.className = 'turn-file-dir';
+      appendDirSegments(document, fileDir, dir);
+      name.append(fileDir);
+    }
     row.append(name, file.binary ? Object.assign(document.createElement('small'), {className:'line-delta', textContent:'binary'}) : lineDelta(file.added, file.deleted));
     list.append(row);
   });

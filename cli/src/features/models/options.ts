@@ -167,6 +167,25 @@ export function formatModelOptionLabel(option: ModelOption): string {
   return shown || option.model
 }
 
+/** Display name for a recorded (model, provider) pair, falling back to the raw id. */
+export function resolveModelLabel(
+  options: readonly ModelOption[] | undefined,
+  model: string | undefined,
+  provider?: string,
+): string {
+  const trimmedModel = model?.trim() ?? ''
+  if (!trimmedModel) return provider?.trim() ?? ''
+  if (options?.length) {
+    const trimmedProvider = provider?.trim() ?? ''
+    const matched = (trimmedProvider
+      ? options.find(option => option.provider === trimmedProvider && option.model === trimmedModel)
+      : undefined)
+      ?? options.find(option => option.model === trimmedModel)
+    if (matched) return formatModelOptionLabel(matched)
+  }
+  return trimmedModel
+}
+
 export function formatModelLabel(model: string, provider: string, groupLabel?: string): string {
   const shown = groupLabel?.trim() || provider
   return shown ? `${model}@${shown}` : model

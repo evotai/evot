@@ -31,6 +31,8 @@ export interface SessionBadge {
   finishedRound?: number | null
   /** Latest agent round completed successfully. Absence does not imply completion. */
   completed?: true
+  /** Last model name used in this window. Older windows omit it. */
+  model?: string
   title: string
 }
 export type WindowPresence = { phase: Phase; updatedAt: number }

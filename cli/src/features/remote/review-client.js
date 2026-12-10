@@ -64,6 +64,66 @@ function jumpTo(index) {
   const row = el('files').children[index]; expand(row,true);
   row.querySelector('.file-toggle').focus({preventScroll:true}); row.scrollIntoView();
 }
+function splitSinglePath(path) {
+  const clean = String(path ?? '');
+  const slash = clean.lastIndexOf('/');
+  if (slash <= 0) return { base: clean, dir: '' };
+  return { base: clean.slice(slash + 1), dir: clean.slice(0, slash) };
+}
+function splitFilePath(raw) {
+  const text = String(raw ?? '');
+  const arrow = text.indexOf(' → ');
+  if (arrow < 0) return { ...splitSinglePath(text), full: text };
+  const from = splitSinglePath(text.slice(0, arrow)), to = splitSinglePath(text.slice(arrow + 3));
+  return {
+    base: from.base === to.base ? to.base : `${from.base} → ${to.base}`,
+    dir: from.dir === to.dir ? to.dir : `${from.dir || '.'} → ${to.dir || '.'}`,
+    full: text,
+  };
+}
+function appendFilename(container, base) {
+  // Offer wrap opportunities after separators so an unusually long filename wraps cleanly instead of mid-word.
+  const parts = base.split(/([_.-])/);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    container.append(part);
+    if (i % 2 === 1 && i < parts.length - 1) container.append(document.createElement('wbr'));
+  }
+}
+function appendDirSegments(container, dir) {
+  const arrow = dir.indexOf(' → ');
+  const sides = arrow >= 0 ? [dir.slice(0, arrow), dir.slice(arrow + 3)] : [dir];
+  sides.forEach((side, index) => {
+    if (index > 0) {
+      const sep = document.createElement('span'); sep.className = 'path-arrow'; sep.textContent = ' → ';
+      container.append(sep);
+    }
+    const parts = side.split('/');
+    if (parts.length <= 2) {
+      const tail = document.createElement('span'); tail.className = 'path-tail'; tail.textContent = side;
+      container.append(tail);
+      return;
+    }
+    const keep = parts.slice(-2).join('/').length <= 26 ? 2 : 1;
+    const mid = document.createElement('span'); mid.className = 'path-mid'; mid.textContent = parts.slice(0, -keep).join('/');
+    const tail = document.createElement('span'); tail.className = 'path-tail'; tail.textContent = '/' + parts.slice(-keep).join('/');
+    container.append(mid, tail);
+  });
+}
+function jumpOptionLabel(raw) {
+  const { base, dir } = splitFilePath(raw);
+  if (!dir) return base;
+  const compactSide = side => {
+    const parts = side.split('/');
+    return side.length <= 36 || parts.length <= 2 ? side : `${parts[0]}/…/${parts[parts.length - 1]}`;
+  };
+  const arrow = dir.indexOf(' → ');
+  const shownDir = arrow >= 0
+    ? `${compactSide(dir.slice(0, arrow))} → ${compactSide(dir.slice(arrow + 3))}`
+    : compactSide(dir);
+  return `${base} — ${shownDir}`;
+}
 function stepButton(index, direction) {
   const btn = document.createElement('button'); btn.className = 'file-step';
   btn.textContent = direction > 0 ? '↓' : '↑';
@@ -85,17 +145,31 @@ function paint() {
     const row = document.createElement('section'), bar = document.createElement('div'), title = document.createElement('button'), body = document.createElement('div');
     row.className = 'file'; bar.className = 'file-bar'; title.className = 'file-toggle'; body.className = 'file-body';
     body.id = 'diff-' + i; title.setAttribute('aria-controls',body.id); title.setAttribute('aria-expanded','true');
+    title.title = file.name;
     title.onclick = () => expand(row,body.hidden);
-    const name = document.createElement('span'), badge = document.createElement('span');
-    name.className = 'filename'; name.textContent = file.name;
+    const { base, dir } = splitFilePath(file.name);
+    const info = document.createElement('span'), main = document.createElement('span'), name = document.createElement('span'), meta = document.createElement('span'), badge = document.createElement('span');
+    info.className = 'file-info'; main.className = 'file-main'; name.className = 'filename'; meta.className = 'file-meta';
+    appendFilename(name, base);
     badge.className = 'status'; badge.dataset.kind = file.status; badge.textContent = ({'?':'New',A:'Added',M:'Modified',D:'Deleted',R:'Renamed',T:'Type changed'})[file.status] || file.status;
-    title.append(name,badge);
-    bar.append(title); if (snapshot.files.length > 1) bar.append(stepButton(i,-1),stepButton(i,1));
+    meta.append(badge); main.append(name, meta); info.append(main);
+    if (dir) {
+      const path = document.createElement('span'); path.className = 'filepath';
+      appendDirSegments(path, dir);
+      info.append(path);
+    }
+    title.append(info);
+    bar.append(title);
+    if (snapshot.files.length > 1) {
+      const steps = document.createElement('span'); steps.className = 'file-steps';
+      steps.append(stepButton(i,-1),stepButton(i,1));
+      bar.append(steps);
+    }
     if (file.unified) body.append(diffFragment(split ? file.split : file.unified));
     else { const note = document.createElement('p'); note.className='note'; note.textContent=file.note; body.append(note); }
     const lines = reviewLines(file,body);
-    if (lines) { added += lines.added; deleted += lines.deleted; counted++; title.append(lineStats(lines)); }
-    row.append(bar,body); files.append(row); jump.add(new Option(file.name,String(i)));
+    if (lines) { added += lines.added; deleted += lines.deleted; counted++; meta.append(lineStats(lines)); }
+    row.append(bar,body); files.append(row); jump.add(new Option(jumpOptionLabel(file.name),String(i)));
   }
   paintTotal(added,deleted,counted);
   if (focusFile && !focused) {

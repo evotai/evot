@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { SessionMeta, SessionWithText } from '../../../src/native/index.js'
 import { startFixtureRelay } from '../../helpers/remote-relay.js'
 import { phoneCatalog } from '../../../src/features/remote/catalog.js'
-import { canCloseDesktop, createSearchObserver, directoryGroups, openPlace, searchSection, stableGridRows, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
+import { canCloseDesktop, createSearchObserver, directoryGroups, openPlace, rowMetaText, searchSection, stableGridRows, windowStatusLabel } from '../../../src/features/remote/phone-directory.js'
 import { hasOpenWindow } from '../../../src/features/remote/session-order.js'
 import { profileKey, registerTerminal, type SessionBadge } from '../../../src/features/remote/discovery.js'
 import { phoneWorkspace } from '../../../src/features/remote/workspace.js'
@@ -414,4 +414,54 @@ test('search observer auto-opens only for searches completed while watching the 
   expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'searching', results: [] })).toBe('searching')
   expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'done', results: [] })).toBe('completed')
   expect(observer.observe('term-2', { id: 1, query: 'inflight', phase: 'done', results: [] })).toBe('settled')
+})
+
+test('catalog, search and overview metadata surface the last used model name cleanly', () => {
+  const now = new Date(2026, 9, 29, 15, 0).getTime()
+  const saved = [
+    { session_id: 'saved-cloud', cwd: '/repo/evot', title: 'Cloud work', model: 'claude-opus-5.5', provider: 'evot-pro', turns: 2, updated_at: new Date(now - 60000).toISOString() },
+    { session_id: 'saved-legacy-live', cwd: '/repo/evot', title: 'Legacy live', model: 'gpt-5.4', provider: 'openai', turns: 1, updated_at: new Date(now - 120000).toISOString() },
+    { session_id: 'live-switched', cwd: '/repo/evot', title: 'Switched live', model: 'gpt-5.4', provider: 'openai', turns: 1, updated_at: new Date(now - 180000).toISOString() },
+  ] as SessionMeta[]
+  const live = [
+    { terminal: 't-legacy', session: 'saved-legacy-live', workspace: 'evot', title: 'Legacy live', phase: 'idle' as const, updatedAt: now },
+    { terminal: 't-switched', session: 'live-switched', workspace: 'evot', title: 'Switched live', model: 'Claude Opus 5.5', phase: 'working' as const, updatedAt: now },
+  ]
+  const resolveModel = (model: string, provider?: string) =>
+    model === 'claude-opus-5.5' && (!provider || provider === 'evot-pro') ? 'Claude Opus 5.5' : model || provider || ''
+
+  const catalog = phoneCatalog(saved, live, { limit: 40, query: '' }, new Set(), undefined, resolveModel)
+  expect(catalog.rows.map(r => [r.session, r.model])).toEqual([
+    ['live-switched', 'Claude Opus 5.5'],
+    ['saved-cloud', 'Claude Opus 5.5'],
+    ['saved-legacy-live', 'gpt-5.4'],
+  ])
+  expect(catalog.online.find(w => w.terminal === 't-legacy')?.model).toBe('gpt-5.4')
+
+  // Searching matches both display name and raw saved model id.
+  expect(phoneCatalog(saved, live, { limit: 40, query: 'opus' }, new Set(), undefined, resolveModel).rows.map(r => r.session))
+    .toEqual(['live-switched', 'saved-cloud'])
+  expect(phoneCatalog(saved, live, { limit: 40, query: 'claude-opus-5.5' }, new Set(), undefined, resolveModel).rows.map(r => r.session))
+    .toEqual(['saved-cloud'])
+
+  // Overview metadata includes workspace, model and time without empty separators.
+  expect(rowMetaText({ workspace: '/repo/evot', model: 'Claude Opus 5.5', timeLabel: 'Today · 15:00' }))
+    .toBe('evot · Claude Opus 5.5 · Today · 15:00')
+  expect(rowMetaText({ workspace: '/repo/evot', timeLabel: 'Today · 15:00' }))
+    .toBe('evot · Today · 15:00')
+
+  // Semantic search prefers the live window's model, then the hit's saved model, then catalog metadata.
+  const section = searchSection({
+    id: 1,
+    query: 'work',
+    phase: 'done',
+    results: [
+      { session: 'live-switched', title: 'Switched live', summary: 'Active', workspace: 'evot', model: 'gpt-5.4', updatedAt: now },
+      { session: 'saved-cloud', title: 'Cloud work', summary: 'Saved', workspace: 'evot', model: 'Claude Opus 5.5', updatedAt: now },
+    ],
+  }, catalog, 'work', { now })!
+  expect(section.rows.map(r => [r.session, r.model])).toEqual([
+    ['live-switched', 'Claude Opus 5.5'],
+    ['saved-cloud', 'Claude Opus 5.5'],
+  ])
 })

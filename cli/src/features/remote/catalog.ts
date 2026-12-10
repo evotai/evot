@@ -26,11 +26,25 @@ export interface CatalogPage { limit: number; query: string; activeFirst?: boole
  * open in a window that is not sharing (older CLI, or /remote hide) is listed
  * from its own saved metadata as status only: it can be neither followed nor resumed.
  * Saved sessions without a completed turn are noise on a phone and stay hidden. */
-export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], page: CatalogPage, occupied = new Set<string>(), text?: Map<string, string>) {
+export function phoneCatalog(
+  visible: SessionMeta[],
+  live: OnlineTerminal[],
+  page: CatalogPage,
+  occupied = new Set<string>(),
+  text?: Map<string, string>,
+  resolveModel?: (model: string, provider?: string) => string,
+) {
   const byId = new Map(visible.map(m => [m.session_id, m]))
+  const formatModel = (model?: string, provider?: string) => {
+    const raw = model?.trim() ?? ''
+    const prov = provider?.trim() ?? ''
+    return resolveModel ? resolveModel(raw, prov) : (raw || prov)
+  }
   const online = live.map(w => {
     const meta = byId.get(w.session)
-    return meta ? { ...w, title: sessionLineTitle(meta, w.title) } : w
+    const model = w.model?.trim() ? formatModel(w.model) : meta ? formatModel(meta.model, meta.provider) : ''
+    if (!meta && !model) return w
+    return { ...w, ...(meta ? { title: sessionLineTitle(meta, w.title) } : {}), ...(model ? { model } : {}) }
   })
   // Match the session, not just its preferred follow target: a second window
   // can be running the same conversation while its idle sibling hosts Remote.
@@ -50,9 +64,11 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
     const hostsRemote = !!gateway && !!window && (gateway.terminal === window.terminal || (!!gateway.session && gateway.session === window.session))
     const parked = !hostsRemote && !!window?.phoneCreated && window.phase === 'idle'
     const remoteOnly = !parked && !!window?.phoneCreated && !onComputer.has(window.session)
+    const model = window?.model?.trim() ? formatModel(window.model) : meta ? formatModel(meta.model, meta.provider) : ''
     return { session: meta?.session_id ?? window?.session ?? '',
       title: window?.title || (meta ? sessionLineTitle(meta) : 'New conversation'),
       workspace: meta ? basename(meta.cwd) || '/' : window?.workspace,
+      ...(model ? { model } : {}),
       updatedAt, updated: updatedAt ? new Date(updatedAt).toISOString() : '',
       terminal: window?.terminal, phase: parked ? undefined : window?.phase, runState: window?.runState,
       ...(hostsRemote ? { gateway:true as const } : {}),
@@ -75,10 +91,10 @@ export function phoneCatalog(visible: SessionMeta[], live: OnlineTerminal[], pag
     return row(meta, meta ? {...w, title:sessionLineTitle(meta, w.title)} : w)
   })
   for (const m of visible) if (!matched.has(m.session_id) && m.turns > 0) all.push(row(m))
-  // Every word must appear somewhere in the title, id, project or transcript text.
+  // Every word must appear somewhere in the title, id, project, model or transcript text.
   const words = page.query.split(/\s+/).filter(Boolean)
   const filtered = all.filter(r => !words.length || words.every(word =>
-    [r.title, r.session, r.workspace, r.gateway ? 'remote gateway' : undefined, byId.get(r.session)?.title, text?.get(r.session)].some(value => value?.toLowerCase().includes(word))))
+    [r.title, r.session, r.workspace, r.model, r.gateway ? 'remote gateway' : undefined, byId.get(r.session)?.model, byId.get(r.session)?.title, text?.get(r.session)].some(value => value?.toLowerCase().includes(word))))
   filtered.sort((a, b) => {
     if (page.activeFirst) {
       const group = compareGridGroups(a, b)
