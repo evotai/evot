@@ -177,11 +177,26 @@ async fn exercise_privacy_replay(home: std::path::PathBuf) -> TestResult {
     Ok(())
 }
 
+/// Harness notices (such as the mid-run steering notice) share the user role
+/// but are not user input.
+fn runtime_only(provenance: &Option<evot_engine::InputProvenance>) -> bool {
+    provenance.as_ref().is_some_and(|provenance| {
+        provenance
+            .sources
+            .iter()
+            .all(|source| matches!(source, evot_engine::InputSource::Runtime { .. }))
+    })
+}
+
 fn user_texts(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
         .filter_map(|message| match message {
-            Message::User { content, .. } => Some(
+            Message::User {
+                content,
+                provenance,
+                ..
+            } if !runtime_only(provenance) => Some(
                 content
                     .iter()
                     .filter_map(|block| match block {
@@ -266,7 +281,9 @@ async fn exercise_persistence() -> TestResult {
     let saved: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.item {
-            TranscriptItem::User { text, .. } => Some(text.as_str()),
+            TranscriptItem::User {
+                text, provenance, ..
+            } if !runtime_only(provenance) => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -310,7 +327,9 @@ async fn exercise_persistence() -> TestResult {
     let users_after_wake: Vec<_> = after_wake
         .iter()
         .filter_map(|entry| match &entry.item {
-            TranscriptItem::User { text, .. } => Some(text.as_str()),
+            TranscriptItem::User {
+                text, provenance, ..
+            } if !runtime_only(provenance) => Some(text.as_str()),
             _ => None,
         })
         .collect();

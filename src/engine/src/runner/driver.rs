@@ -20,6 +20,7 @@ use super::doom_loop::DoomLoopDetector;
 use super::event_sink::EventSink;
 use super::llm_call::stream_assistant_response;
 use super::llm_call::AssistantStreamInput;
+use super::steer_framing;
 use super::thinking_only_guard::ThinkingOnlyGuard;
 use super::tool_exec::build_tool_definitions;
 use super::tool_exec::execute_tool_calls;
@@ -628,7 +629,9 @@ async fn run_loop(
                 .await;
 
                 tool_results = execution.tool_results;
-                steering_after_tools = execution.steering_messages;
+                steering_after_tools = execution
+                    .steering_messages
+                    .map(|steering| steer_framing::frame(steering, execution.skipped_tool_calls));
             }
 
             segment_ended = segment_tool
@@ -651,7 +654,7 @@ async fn run_loop(
                     .map(|f| f())
                     .unwrap_or_default();
                 if !steering.is_empty() {
-                    steering_after_tools = Some(steering);
+                    steering_after_tools = Some(steer_framing::frame(steering, false));
                 }
             }
         }
@@ -732,11 +735,17 @@ async fn run_loop(
         if !pending.is_empty() {
             continue;
         }
-        pending = config
-            .get_steering_messages
-            .as_ref()
-            .map(|f| f())
-            .unwrap_or_default();
+        // Steering that arrived during this response joins the run framed;
+        // steering queued before the first response (drained above the loop)
+        // reads as part of the prompt and stays unframed.
+        pending = steer_framing::frame(
+            config
+                .get_steering_messages
+                .as_ref()
+                .map(|f| f())
+                .unwrap_or_default(),
+            false,
+        );
         if !pending.is_empty() || (has_tool_calls && !turn_settled) {
             continue;
         }

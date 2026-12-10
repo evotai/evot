@@ -193,7 +193,8 @@ async fn test_no_convergence_reminder_injected() {
 async fn test_no_convergence_reminder_with_steering() {
     // With steering arriving from the tool channel, the loop used to skip the
     // convergence reminder. The reminder is gone entirely now, so we just
-    // verify steering still flows through as a normal user message.
+    // verify steering still flows through as a normal user message, followed
+    // only by the mid-run steering notice.
     struct SteeringTool {
         queue: std::sync::Arc<parking_lot::Mutex<Vec<AgentMessage>>>,
     }
@@ -267,7 +268,12 @@ async fn test_no_convergence_reminder_with_steering() {
         context_messages: context.messages,
     };
 
-    assert_eq!(system_reminder_count(&output.messages), 0);
+    assert_eq!(system_reminder_count(&output.messages), 1);
+    assert!(output.messages.iter().any(|message| matches!(
+        message,
+        AgentMessage::Llm(Message::User { provenance: Some(provenance), .. })
+            if matches!(&provenance.sources[..], [InputSource::Runtime { kind, .. }] if kind == "steer_notice")
+    )));
     assert!(output.messages.iter().any(|message| matches!(
         message,
         AgentMessage::Llm(Message::User { content, .. })

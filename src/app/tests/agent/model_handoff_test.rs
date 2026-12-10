@@ -559,10 +559,21 @@ async fn manual_handoff_uses_the_next_request_and_keeps_background_work_and_stee
             is_error: false,
             ..
         })));
+    // The steering message joins the run, followed by the hidden mid-run notice.
+    let [.., Message::User { content: steer, .. }, Message::User {
+        content: notice,
+        provenance: Some(provenance),
+        ..
+    }] = requests[1].messages.as_slice()
+    else {
+        return Err("expected steering followed by its notice".into());
+    };
+    assert!(matches!(steer.as_slice(), [Content::Text { text }] if text == "Keep it short."));
     assert!(
-        matches!(requests[1].messages.last(), Some(Message::User {content, ..})
-        if matches!(content.as_slice(), [Content::Text { text }] if text == "Keep it short."))
+        matches!(notice.as_slice(), [Content::Text { text }] if text.contains("while you were working"))
     );
+    assert!(matches!(provenance.sources.as_slice(),
+        [evot_engine::InputSource::Runtime { kind, display: None }] if kind == "steer_notice"));
     Ok(())
 }
 

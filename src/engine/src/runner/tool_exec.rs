@@ -28,6 +28,8 @@ pub(super) fn build_tool_definitions(context: &AgentContext, model: &str) -> Vec
 pub(super) struct ToolExecutionResult {
     pub tool_results: Vec<Message>,
     pub steering_messages: Option<Vec<AgentMessage>>,
+    /// Some calls were skipped because steering arrived before they started.
+    pub skipped_tool_calls: bool,
 }
 
 /// Shared execution environment forwarded across sequential, batched, and
@@ -59,6 +61,7 @@ pub(super) async fn execute_tool_calls(
             let batch_size = (*size).max(1);
             let mut results: Vec<Message> = Vec::new();
             let mut steering_messages: Option<Vec<AgentMessage>> = None;
+            let mut skipped_tool_calls = false;
 
             for (batch_idx, batch) in tool_calls.chunks(batch_size).enumerate() {
                 let batch_result = execute_batch(env, batch, None).await;
@@ -72,6 +75,7 @@ pub(super) async fn execute_tool_calls(
                         // Skip remaining batches
                         let executed = (batch_idx + 1) * batch_size;
                         if executed < tool_calls.len() {
+                            skipped_tool_calls = true;
                             for (skip_id, skip_name, _) in &tool_calls[executed..] {
                                 results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
                             }
@@ -84,6 +88,7 @@ pub(super) async fn execute_tool_calls(
             ToolExecutionResult {
                 tool_results: results,
                 steering_messages,
+                skipped_tool_calls,
             }
         }
     }
@@ -97,6 +102,7 @@ async fn execute_sequential(
 ) -> ToolExecutionResult {
     let mut results: Vec<Message> = Vec::new();
     let mut steering_messages: Option<Vec<AgentMessage>> = None;
+    let mut skipped_tool_calls = false;
 
     for (index, (id, name, args)) in tool_calls.iter().enumerate() {
         let (msg, _is_error) = execute_single_tool(env, id, name, args).await;
@@ -107,7 +113,9 @@ async fn execute_sequential(
             let steering = get_steering_fn();
             if !steering.is_empty() {
                 steering_messages = Some(steering);
-                for (skip_id, skip_name, _) in &tool_calls[index + 1..] {
+                let remaining = &tool_calls[index + 1..];
+                skipped_tool_calls = !remaining.is_empty();
+                for (skip_id, skip_name, _) in remaining {
                     results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
                 }
                 break;
@@ -118,6 +126,7 @@ async fn execute_sequential(
     ToolExecutionResult {
         tool_results: results,
         steering_messages,
+        skipped_tool_calls,
     }
 }
 
@@ -153,6 +162,7 @@ async fn execute_batch(
     ToolExecutionResult {
         tool_results: results,
         steering_messages,
+        skipped_tool_calls: false,
     }
 }
 
@@ -429,7 +439,9 @@ pub(super) async fn fail_tool_calls(
 pub(super) async fn skip_tool_call(tool_call_id: &str, tool_name: &str, tx: &EventSink) -> Message {
     let result = ToolResult {
         content: vec![Content::Text {
-            text: "Skipped due to queued user message.".into(),
+            text: "Not run: the user sent a new message before this call started. Re-issue \
+                   it after reading that message if it is still needed."
+                .into(),
         }],
         details: serde_json::Value::Null,
         retention: Retention::Normal,

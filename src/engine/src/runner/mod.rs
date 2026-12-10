@@ -5,6 +5,7 @@ pub(crate) mod event_sink;
 
 pub(crate) mod doom_loop;
 mod llm_call;
+mod steer_framing;
 mod thinking_only_guard;
 mod tool_exec;
 
