@@ -432,7 +432,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const view = snapshot(background)
       return { ...view, worktreeChanged:changesStatus(deps.agent.cwd) }
     },
-    act, changes: (turn?: string) => turn
+    act, message: (index: number) => st.conversationTail.markdownAt(index), changes: (turn?: string) => turn
       ? st.turnChanges.review(turn) ?? Promise.resolve({ folder:'', branch:'', files:[], turn:'', message:'These changes are no longer available.' })
       : worktreeReview(deps.agent.cwd),
   }

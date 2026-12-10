@@ -290,6 +290,11 @@ html.remote-shell[data-theme="light"] .remote-dialog::backdrop { background:#0f1
   background:transparent; color:var(--muted); font:inherit; cursor:pointer; transition:background-color 120ms ease, color 120ms ease; }
 .turn-changes-review svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; opacity:.8; }
 :is(.turn-changes-toggle,.turn-changes-review,.turn-changes-files button):is(:hover,:active) { background:var(--surface-hover); color:var(--ink); }
+.message-actions { display:flex; margin-top:4px; margin-inline-start:-8px; }
+.message-copy { display:flex; align-items:center; gap:4px; min-height:32px; padding:0 8px; border:0; border-radius:8px; background:transparent; color:var(--faint);
+  font:inherit; font-size:12.5px; cursor:pointer; transition:background-color 120ms ease, color 120ms ease; }
+.message-copy svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+.message-copy:is(:hover,:active) { background:var(--surface-hover); color:var(--ink); }
 .line-delta { display:inline-flex; flex:none; gap:3px; font-variant-numeric:tabular-nums; }
 .delta-add { color:var(--green); } .delta-del { color:var(--red); }
 .turn-changes-files { display:flex; flex-direction:column; max-height:300px; padding:2px 4px 4px; overflow-y:auto; border-top:1px solid var(--line);

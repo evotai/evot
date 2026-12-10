@@ -12,7 +12,7 @@ import { photoViewer, messagePhotos } from './phone-photo-preview.js';
 import { taskKeys } from './phone-task-keys.js';
 import { lastDraft, pendingDrafts, queueStrip } from './phone-queue.js';
 import { sessionOverview } from './phone-directory.js';
-import { renderHistory, updateToolAt } from './phone-history.js';
+import { copyMessageMarkdown, renderHistory, updateToolAt } from './phone-history.js';
 import { promptPreview } from './phone-prompt-preview.js';
 import { conversationScroll } from './phone-scroll.js';
 import { fitConversationViewport } from './phone-viewport.js';
@@ -558,7 +558,7 @@ async function api(path, body, extra = {}, signal, progress) {
     headers.Authorization = 'Bearer ' + token;
     if (touchMac) headers['X-Evot-Touch-Mac'] = '1';
   }
-  if (terminal && (path === '/state' || path === '/action' || path.startsWith('/prompts?') || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
+  if (terminal && (path === '/state' || path === '/action' || path.startsWith('/prompts?') || path.startsWith('/message?') || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
   if (path === '/state' && background.selected) headers['X-Evot-Background'] = background.selected;
   const binary = body instanceof Blob;
   if (body) headers['Content-Type'] = binary ? body.type : 'application/json';
@@ -1073,6 +1073,8 @@ $('welcome').onclick = (e) => {
   }
 };
 $('history').onclick = async (e) => {
+  const copyMessage = e.target.closest('[data-copy-message]');
+  if (copyMessage) { copyMessageMarkdown(copyMessage, { fetchFull: index => api('/message?index=' + index).then(res => res.json()), notice }); return; }
   const toggleFiles = e.target.closest('[data-turn-toggle]');
   if (toggleFiles) {
     const list = toggleFiles.closest('.turn-changes').querySelector('.turn-changes-files'), open = list.hidden;

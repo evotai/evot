@@ -68,6 +68,31 @@ test('only authorized Sessions and chat traffic count, once per device; revoking
   } finally { gateway.close(); rmSync(dir, { recursive: true, force: true }) }
 })
 
+test('an approved device can fetch the complete Markdown of an assistant row by its index', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'evot-message-'))
+  const access = new DeviceAccess(new DeviceStore(dir), () => {})
+  const view: RemoteSnapshot = {
+    models: { active: 'fixture', effort: '', pending: null, revision: '0', options: [] },
+    sessionId: null, generation: 1, status: '', messages: [], live: '', input: 'send', canStop: false, ask: null,
+  }
+  const full = '# Report\n\n' + 'x'.repeat(20000)
+  const gateway = listenRemote({ snapshot: () => view, act() {}, message: index => index === 3 ? full : null }, access)
+  try {
+    const device = await testDevice()
+    access.store.approve(device.key)
+    const { nonce } = access.challenge(device.key)!
+    const proof = await access.prove(nonce, await device.sign(nonce))
+    if (!proof || !('token' in proof)) throw Error('Expected an approved test device.')
+    const get = (path: string, authorization = 'Bearer ' + proof.token) => fetch(gateway.address + path, { headers: { authorization } })
+    const found = await get('/message?index=3')
+    expect(found.status).toBe(200)
+    expect(await found.json()).toEqual({ markdown: full })
+    expect((await get('/message?index=4')).status).toBe(404)
+    for (const bad of ['/message', '/message?index=-1', '/message?index=1.5', '/message?index=abc']) expect((await get(bad)).status).toBe(400)
+    expect((await get('/message?index=3', 'Bearer unapproved')).status).toBe(401)
+  } finally { gateway.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('only loopback, same-origin, locally approved devices can use the gateway; revocation closes current sessions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'evot-device-'))
   let count = 0,

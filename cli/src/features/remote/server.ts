@@ -67,7 +67,7 @@ export function listenRemote(
         ...headers, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':reviewPage.csp,
       } })
       const enrollment = ['/device/challenge', '/device/prove', '/device/poll'].includes(path)
-      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/prompts', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
+      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/message', '/prompts', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
       const auth = req.headers.get('authorization'),
         authorized = () => !closed && (!options.active || options.active()) && access.authorized(auth)
       const unauthorized = () => fail(401, 'Pair again on the computer.')
@@ -95,6 +95,25 @@ export function listenRemote(
         if (!await selected() || !shared()) return fail(409,'Window or session no longer shared.')
         if (!authorized()) return unauthorized()
         return page ? Response.json(page,{headers}) : fail(404,'Prompt history unavailable.')
+      }
+      if (path === '/message') {
+        if (req.method !== 'GET') return fail(405,'Method not allowed')
+        const raw = url.searchParams.get('index')
+        if (raw === null || !/^\d{1,10}$/.test(raw)) return fail(400,'Invalid message.')
+        if (!shared()) return fail(409,'Window no longer shared.')
+        const index = Number(raw)
+        let markdown: string | null = null
+        if (other) {
+          const response = await workspace!.bus.request(other,'/message',undefined,undefined,undefined,index)
+          if (response.ok) {
+            const body = (await response.json()) as { markdown?: unknown }
+            markdown = typeof body.markdown === 'string' ? body.markdown : null
+          } else if (response.status !== 404) return fail(response.status === 403 ? 409 : response.status,'Window no longer available.')
+        } else markdown = host.message?.(index) ?? null
+        if (!authorized()) return unauthorized()
+        if (!shared()) return fail(409,'Window no longer shared.')
+        if (typeof markdown !== 'string') return fail(404,'This message is no longer on the computer.')
+        return Response.json({ markdown },{headers})
       }
       if (path === '/changes/snapshot') {
         if (req.method !== 'GET') return fail(405,'Method not allowed')

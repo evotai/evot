@@ -68,3 +68,33 @@ test('large outputs fall back to bounded plain text without hidden spans', () =>
   expect(history.messages[0]?.command?.spans).toBeUndefined()
   expect(JSON.stringify(history.messages)).not.toContain('not-in-tail')
 })
+
+test('a bounded assistant reply keeps its complete Markdown on the computer for Copy', () => {
+  const tail = new ConversationTail()
+  const short = [{ type: 'text' as const, contentIndex: 0, text: '# Done\n\n- one' }, { type: 'text' as const, contentIndex: 1, text: '`two`' }]
+  tail.appendAssistant(short)
+  const long = 'x'.repeat(9000) + '\n\n**end**'
+  tail.appendAssistant([{ type: 'thinking', contentIndex: 0, text: 'plan' }, { type: 'text', contentIndex: 1, text: long }])
+  tail.append('assistant', 'y'.repeat(9000))
+  const [first, second, third] = tail.messages
+  // Whatever the phone already holds is the whole reply: copy it without a round-trip.
+  expect(first!.truncated).toBeUndefined()
+  expect(first!.blocks!.filter(b => b.kind === 'text').map(b => b.text).join('\n\n')).toBe(tail.markdownAt(tail.offset)!)
+  expect(tail.markdownAt(tail.offset)).toBe('# Done\n\n- one\n\n`two`')
+  // The wire keeps only the tail of a long reply; the computer still has all of it.
+  expect(second!.truncated).toBe(true)
+  expect(tail.markdownAt(tail.offset + 1)).toBe(long)
+  expect(third!.truncated).toBe(true)
+  expect(tail.markdownAt(tail.offset + 2)).toBe('y'.repeat(9000))
+  // Only assistant rows, and only while the row is still in this tail.
+  tail.append('user', 'next')
+  expect(tail.markdownAt(tail.offset + 3)).toBeNull()
+  // A step that went on to call a tool is not a reply: nothing to copy.
+  tail.appendAssistant([{ type: 'text', contentIndex: 0, text: 'x'.repeat(9000) }, { type: 'tool_call', contentIndex: 1,
+    toolCall: { id: 't', name: 'bash', args: { command: 'ls' }, status: 'done' } }])
+  expect(tail.messages.at(-1)!.truncated).toBeUndefined()
+  expect(tail.markdownAt(tail.offset + 4)).toBeNull()
+  const stale = tail.offset + 1
+  tail.replace([])
+  expect(tail.markdownAt(stale)).toBeNull()
+})

@@ -24,6 +24,13 @@ export interface RemoteMessage {
   command?: { styled?: true; link?: string; spans?: NoticeSpan[]; list?: CommandList }
   /** On a run footer: what that run changed in the Git work tree. `id` opens its review. */
   changes?: import('./turn-changes.js').TurnChangeSummary
+  /**
+   * On a reply that ends a run (no tool calls) whose text blocks were bounded
+   * for the wire: the complete Markdown stays on the computer and
+   * `/message?index=` serves it. Absent means the text blocks, joined by a
+   * blank line, are the whole reply.
+   */
+  truncated?: true
 }
 export interface RemoteQuestion {
   header: string
@@ -152,6 +159,8 @@ export interface RemoteHost {
   snapshot(backgroundView?: string): RemoteSnapshot
   /** Only on explicit review; older terminals have no working-tree endpoint. */
   changes?(turn?: string): Promise<import('./worktree-review.js').WorktreeReview>
+  /** Complete Markdown of one assistant row, by absolute index (`messageOffset + i`). Older terminals omit it. */
+  message?(index: number): string | null
   /** Synchronous admission: never await completion of the run in an HTTP request. */
   act(action: RemoteAction): void
 }

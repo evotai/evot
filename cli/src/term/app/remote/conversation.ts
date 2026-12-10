@@ -103,6 +103,19 @@ export function assistantRow(content: readonly UIAssistantBlock[], expanded = fa
   return { role: 'assistant', text, blocks }
 }
 
+/** Text blocks of a bounded row joined the way the phone copies them. */
+function shownMarkdown(row: RemoteMessage): string {
+  return (row.blocks ?? []).flatMap((b) => (b.kind === 'text' ? [b.text] : [])).join('\n\n')
+}
+
+/** The reply as written: every prose block, in order, separated by a blank line. */
+export function assistantMarkdown(content: readonly UIAssistantBlock[]): string {
+  return [...content]
+    .sort((a, b) => a.contentIndex - b.contentIndex)
+    .flatMap((b) => (b.type === 'text' && b.text.trim() ? [b.text] : []))
+    .join('\n\n')
+}
+
 // Match the single-prompt metadata title until the first save publishes it.
 function openingTitle(text: string): string {
   // At most 80 Unicode code points; don't allocate an array for an entire pasted file.
@@ -149,19 +162,28 @@ export class ConversationTail {
   outcome: 'Completed' | 'Stopped' | 'Run failed · see the TUI' | null = null
   finishedRound: number | null = null
   offset = 0
-  private rows: { compact: RemoteMessage; expanded: RemoteMessage; commandId?: string }[] = []
+  private rows: { compact: RemoteMessage; expanded: RemoteMessage; commandId?: string; markdown?: string }[] = []
   get messages() {
     return this.view(false)
   }
   view(expanded: boolean): readonly RemoteMessage[] {
     return this.rows.map((r) => (expanded ? r.expanded : r.compact))
   }
-  private push(compact: RemoteMessage, expanded = compact, commandId?: string) {
+  /**
+   * Complete Markdown of the assistant row at absolute `index` (`offset + i`),
+   * kept here because the wire copy is bounded. Null once the row has left the
+   * tail or was replaced by `/new` or `/resume`.
+   */
+  markdownAt(index: number): string | null {
+    const markdown = Number.isSafeInteger(index) ? this.rows[index - this.offset]?.markdown : undefined
+    return markdown === undefined ? null : displayText(markdown)
+  }
+  private push(compact: RemoteMessage, expanded = compact, commandId?: string, markdown?: string) {
     if (compact.role === 'user' || compact.role === 'assistant') {
       this.updatedAt = Date.now()
       this.hasConversation = true
     }
-    this.rows.push({ compact, expanded, commandId })
+    this.rows.push({ compact, expanded, commandId, ...(markdown !== undefined ? { markdown } : {}) })
     if (this.rows.length > MAX_ROWS) {
       this.rows.shift()
       this.offset++
@@ -173,8 +195,12 @@ export class ConversationTail {
     if (role === 'user' && !this.openingTitle) this.openingTitle = openingTitle(text)
     if (role === 'user') this.lastUserText = openingTitle(text)
     if (!text.trim()) return undefined
-    const message: RemoteMessage = { role, text: boundedText(text), ...(photoId ? {photoId} : {}) }
-    this.push(message)
+    const bounded = boundedText(text)
+    const message: RemoteMessage = {
+      role, text: bounded, ...(photoId ? {photoId} : {}),
+      ...(role === 'assistant' && bounded !== text ? { truncated: true as const } : {}),
+    }
+    this.push(message, message, undefined, role === 'assistant' ? text : undefined)
     return message
   }
   /** A run's changes arrive after its footer; replace that row, if it is still in the tail. */
@@ -208,7 +234,13 @@ export class ConversationTail {
   }
   appendAssistant(content: readonly UIAssistantBlock[]) {
     const row = assistantRow(content)
-    if (row) this.push(row, row.blocks?.some((b) => b.kind === 'tool') ? assistantRow(content, true) ?? row : row)
+    if (!row) return
+    const markdown = content.some((b) => b.type === 'tool_call') ? '' : assistantMarkdown(content)
+    const mark = (message: RemoteMessage): RemoteMessage =>
+      markdown && shownMarkdown(message) !== markdown ? { ...message, truncated: true } : message
+    const expanded = row.blocks?.some((b) => b.kind === 'tool') ? assistantRow(content, true) ?? row : row
+    const compact = mark(row)
+    this.push(compact, expanded === row ? compact : mark(expanded), undefined, markdown || undefined)
   }
   replace(messages: readonly UIMessage[], savedAt = 0): void {
     this.hasConversation = false

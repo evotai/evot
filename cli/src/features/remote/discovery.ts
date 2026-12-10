@@ -121,7 +121,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         membership.pairing(code, device)
         return new Response(null, { status: 204 })
       }
-      if (path !== '/badge' && path !== '/state' && path !== '/action' && path !== '/changes') return new Response(null, { status: 404 })
+      if (path !== '/badge' && path !== '/state' && path !== '/action' && path !== '/changes' && path !== '/message') return new Response(null, { status: 404 })
       const inherited = scope === undefined && requested && validTerminal(ticket) && matches(requested, true)
         && await confirmRelay(gatewaySocket(dir, requested), ticket, id, path)
       const allowed = () => matches(requested, !!inherited)
@@ -137,6 +137,13 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         if (turn !== null && !TURN_ID.test(turn)) return new Response(null, { status: 400 })
         const review = await host.changes(turn ?? undefined)
         return allowed() ? Response.json(review) : new Response(null,{status:403})
+      }
+      if (req.method === 'GET' && path === '/message' && host.message) {
+        const raw = req.headers.get('x-evot-message')
+        if (raw === null || !/^\d{1,10}$/.test(raw)) return new Response(null, { status: 400 })
+        const markdown = host.message(Number(raw))
+        if (!allowed()) return new Response(null, { status: 403 })
+        return markdown === null ? new Response(null, { status: 404 }) : Response.json({ markdown })
       }
       if (req.method === 'GET' && path === '/state')
         return Response.json(host.snapshot(req.headers.get('x-evot-background') ?? undefined))
@@ -154,10 +161,10 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         status: e instanceof RemoteConflict ? 409 : 503,
       }),
   })
-  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action', body?: unknown, background?: string, turn?: string) {
-    return requestInScope(terminal, path, routerScope || scope || '', body, background, turn)
+  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message', body?: unknown, background?: string, turn?: string, message?: number) {
+    return requestInScope(terminal, path, routerScope || scope || '', body, background, turn, message)
   }
-  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string, turn?: string) {
+  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string, turn?: string, message?: number) {
     if (!validTerminal(terminal)) throw new RemoteConflict('Invalid terminal.')
     const ticket = routerScope ? permits.issue(terminal, path) : null
     try {
@@ -168,6 +175,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
           ...(ticket ? { 'x-evot-relay': ticket } : {}),
           ...(background ? { 'x-evot-background': background } : {}),
           ...(turn ? { 'x-evot-turn': turn } : {}),
+          ...(message !== undefined ? { 'x-evot-message': String(message) } : {}),
         },
         method: body ? 'POST' : 'GET',
         body: body ? JSON.stringify(body) : undefined,

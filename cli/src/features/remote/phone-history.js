@@ -210,9 +210,55 @@ function lineDelta(added, deleted) {
   delta.ariaLabel = `${added} lines added, ${deleted} lines deleted`;
   return delta;
 }
+/**
+ * The Markdown a finished reply copies, or '' for every other row. A row with a
+ * tool card is a step of the run (the model went on to call tools), as is the
+ * still-streaming tail; only the answer that ends the run gets a Copy button.
+ */
+export function replyMarkdown(m) {
+  if (m.role !== 'assistant' || m.live) return '';
+  if (!m.blocks) return String(m.text ?? '').trim() ? m.text : '';
+  if (m.blocks.some(b => b.kind === 'tool')) return '';
+  return m.blocks.filter(b => b.kind === 'text' && b.text?.trim()).map(b => b.text).join('\n\n');
+}
+/**
+ * Copy one reply as Markdown. The bar holds the Markdown the phone already has;
+ * a bounded reply's full text stays on the computer (`fetchFull`). Safari only
+ * honours a clipboard write started inside the tap itself, so a fetched reply
+ * goes in as a pending ClipboardItem instead of being written after an await.
+ * Returns the write's promise so tests can wait for it.
+ */
+export function copyMessageMarkdown(button, { fetchFull, notice, clipboard = globalThis.navigator?.clipboard, Item = globalThis.ClipboardItem }) {
+  const bar = button.closest('.message-actions'), index = bar?.parentElement?.dataset.index;
+  const failed = () => notice('Copy failed · long-press the text to select it.');
+  if (!bar || index == null) return Promise.resolve();
+  if (!clipboard) { failed(); return Promise.resolve(); }
+  if (!bar.truncated) return clipboard.writeText(bar.markdown).then(() => notice('Copied as Markdown.'), failed);
+  let partial = false;
+  const full = Promise.resolve()
+    .then(() => fetchFull(index))
+    .then(body => typeof body?.markdown === 'string' ? body.markdown : Promise.reject(new Error('no markdown')))
+    .catch(() => { partial = true; return bar.markdown; });
+  const report = () => notice(partial ? 'Copied only the part shown here · the full reply could not be loaded.' : 'Copied as Markdown.');
+  const late = () => full.then(text => clipboard.writeText(text)).then(report, failed);
+  if (typeof Item !== 'function' || !clipboard.write) return late();
+  const blob = full.then(text => new Blob([text], { type: 'text/plain' }));
+  // Browsers without pending clipboard items can still accept the text once it arrives.
+  return clipboard.write([new Item({ 'text/plain': blob })]).then(report, late);
+}
+function copyBar() {
+  const bar = document.createElement('div'), button = document.createElement('button');
+  bar.className = 'message-actions';
+  button.type = 'button'; button.className = 'message-copy'; button.dataset.copyMessage = '';
+  button.ariaLabel = button.title = 'Copy Markdown';
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
+  button.append('Copy');
+  bar.append(button);
+  return bar;
+}
 export function renderHistory(root, s, photos, thumbnail) {
   const rows = [...s.messages];
-  if (s.live || s.liveBlocks?.length) rows.push({ role: 'assistant', text: s.live, blocks: s.liveBlocks });
+  if (s.live || s.liveBlocks?.length) rows.push({ role: 'assistant', text: s.live, blocks: s.liveBlocks, live: true });
   const first = s.messageOffset ?? 0;
   while (root.firstChild && Number(root.firstChild.dataset.index) < first) root.firstChild.remove();
   while (root.childElementCount > rows.length) root.lastElementChild.remove();
@@ -244,18 +290,27 @@ export function renderHistory(root, s, photos, thumbnail) {
     }
     el.source = null; // A later plain notice at the same index must paint again.
     const blocks = m.blocks ?? [{ kind: 'text', text: m.text }];
-    while (el.childElementCount > blocks.length) el.lastElementChild.remove();
+    // The copy bar trails the blocks; keep it out of their index-aligned children.
+    let bar = el.lastElementChild?.classList.contains('message-actions') ? el.lastElementChild : null;
+    const blockCount = () => el.childElementCount - (bar ? 1 : 0);
+    while (blockCount() > blocks.length) (bar ? bar.previousElementSibling : el.lastElementChild).remove();
     blocks.forEach((b, j) => {
-      let node = el.children[j];
+      let node = j < blockCount() ? el.children[j] : undefined;
       if (node?.dataset.kind !== b.kind) {
         const next = document.createElement(b.kind === 'thinking' ? 'details' : 'div');
         next.dataset.kind = b.kind;
         if (node) node.replaceWith(next);
-        else el.append(next);
+        else el.insertBefore(next, bar);
         node = next;
       }
       paintBlock(node, b, !!s.expanded, s);
     });
+    const markdown = replyMarkdown(m);
+    if (!markdown) { bar?.remove(); return; }
+    if (!bar) { bar = copyBar(); el.append(bar); }
+    // What a tap copies: these blocks, or the computer's full copy when they were bounded.
+    bar.markdown = markdown;
+    bar.truncated = !!m.truncated;
   });
   return rows.length;
 }
