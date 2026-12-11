@@ -3,7 +3,6 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { renderUnicodeCompact } from 'uqr'
 import { REMOTE_USAGE } from '../../commands/index.js'
-import { runSessionShare, type SessionShareContext, type SessionShareMode } from '../../commands/share.js'
 import { getThemeScheme } from '../../ui/theme/index.js'
 import { remoteHome, sharingScope } from '../../features/remote/transport.js'
 import { approvePairing, manageGrants } from '../../features/remote/grants.js'
@@ -23,7 +22,7 @@ import type { CloudSessionSync } from '../../session/cloud-sessions.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
 import { currentQueueTarget, pendingEntryLabel, pendingEntryState, type PendingQueue } from '../app/queue/pending-queue.js'
 import type { QueueLifecycle } from '../app/queue/queue-lifecycle.js'
-import { PHONE_SHARE_USAGE, phoneCommandHints, phoneCommands, phoneSubmission } from '../app/remote/commands.js'
+import { phoneCommandHints, phoneCommands, phoneSubmission } from '../app/remote/commands.js'
 import { RECENT_SESSION_LIMIT } from '../../features/composer/command-arguments.js'
 import { resolveRunInteraction } from '../app/run/run-interaction.js'
 import type { SuggestController } from './suggest.js'
@@ -41,6 +40,7 @@ import { resolveModelLabel } from '../../features/models/options.js'
 import { assistantRow } from '../app/remote/conversation.js'
 import { PARKED_CHECK_MS, canParkWindow, tmuxAttached, type ParkReason } from '../app/remote/parked-exit.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import type { BtwController } from '../app/btw/session.js'
 import { formatStepProgressLabel, isStepTrayOpen, stepTrayWindowRange } from '../app/progress/step-tray.js'
 import type { ComposerController } from './composer.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
@@ -54,7 +54,7 @@ import type { SlashController } from './slash.js'
 import type { ReplState } from './state.js'
 import type { SubmitController } from './submit.js'
 import type { RemoteHandoff } from '../app/restart/checkpoint.js'
-import { handleVersionCommand, shareCommandOutput } from '../command-handlers.js'
+import { handleVersionCommand } from '../command-handlers.js'
 import type { WindowControl } from '../../features/restart/protocol.js'
 
 export interface RemoteDeps {
@@ -66,6 +66,7 @@ export interface RemoteDeps {
   readonly coordinatedHost?: boolean
   readonly terminalTitle: { refresh(): void }
   readonly backgroundTerminals: BackgroundTerminals
+  readonly btw?: BtwController
   readonly composer: ComposerController
   readonly activity: ActivityController
   readonly agent: Agent
@@ -85,8 +86,7 @@ export interface RemoteDeps {
   readonly scrollback: ScrollbackController
   readonly slashCtl?: Pick<SlashController, 'handleSlashInput'>
   readonly submit: SubmitController
-  /** Terminal rendering plus the share lifecycle used by both surfaces. */
-  readonly replCommands: CommandOutputPort & Pick<SessionShareContext, 'flushShareNotices' | 'withShareChange' | 'cloudAcknowledged' | 'cloudForgotten'>
+  readonly replCommands: CommandOutputPort
   readonly exitAfterCleanup: (code: number) => void
   /** Restart requests from this user's other evot processes, on the window's private socket. */
   readonly windowControl: WindowControl
@@ -179,7 +179,10 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     const stopTarget = backgroundTarget(input, activity)
     const description =
       activity?.kind === 'spinner'
-        ? spinnerDescription(activity.state, Date.now(), activity.stats, activity.options)
+        ? spinnerDescription(activity.state, Date.now(), activity.stats, {
+            ...activity.options,
+            ...(typeof st.runStartedAt === 'number' && st.runStartedAt > 0 ? { runStartedAt: st.runStartedAt } : {}),
+          })
         : null
     const status = ask
       ? 'Waiting for your answer'
@@ -188,8 +191,6 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
           ? `Loop · wakes in ${activity.wait.label}`
           : !input
           ? 'Busy on the computer'
-          : st.logMode
-          ? 'Log mode · /done to return'
           : st.conversationTail.outcome ?? 'Ready')
     const live =
       st.streamMachine &&
@@ -249,6 +250,18 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
           },
         }
       })() : {}),
+      ...(st.overlay.kind === 'none' && deps.btw?.snapshot() ? (() => {
+        const snap = deps.btw!.snapshot()!
+        return {
+          btw: {
+            question: snap.question,
+            status: snap.status,
+            answer: snap.answer,
+            ...(snap.activity ? { activity: snap.activity } : {}),
+            ...(snap.error ? { error: snap.error } : {}),
+          },
+        }
+      })() : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
       promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.version === 1 && e.phoneDraftId ? {draftId:e.phoneDraftId} : {}) })),
       pendingDrafts: pending.map(e => e.phoneDraftId!),
@@ -257,40 +270,6 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       input,
       canStop,
       ask,
-    }
-  }
-
-  async function shareCurrentSession(sid: string, mode: SessionShareMode, scope: string) {
-    const epoch = ++st.remoteEpoch // A retry of the same admitted action must not apply again.
-    st.foregroundCommand = 'share'
-    st.isLoading = true
-    st.spinnerState = setSpinnerPhase(createSpinnerState(), 'executing', 'session_share')
-    const owner = deps.runOwnership.owner
-    const inSession = () => !st.destroyed && !st.logMode && st.sessionId === sid && st.remoteEpoch === epoch && deps.runOwnership.owns(owner)
-    const canReport = () => inSession() && currentScope() === scope
-    try {
-      deps.runCtl.startSpinner()
-      deps.replCommands.requestRender()
-      await runSessionShare({
-        ...shareCommandOutput(deps.scrollback.commandOutput(deps.replCommands.requestRender, canReport)),
-        agent: deps.agent,
-        flushShareNotices: async () => {
-          await deps.replCommands.flushShareNotices?.()
-          if (!canReport()) throw new RemoteConflict('The session or account changed. Check and try again.')
-        },
-        withShareChange: deps.replCommands.withShareChange,
-        cloudAcknowledged: deps.replCommands.cloudAcknowledged,
-        cloudForgotten: deps.replCommands.cloudForgotten,
-        requestRender: deps.replCommands.requestRender,
-      }, sid, mode)
-    } finally {
-      if (st.foregroundCommand === 'share') st.foregroundCommand = null
-      if (!st.destroyed && deps.runOwnership.owns(owner)) {
-        st.isLoading = false
-        deps.runCtl.stopSpinner()
-        deps.replCommands.requestRender()
-      }
-      if (!st.destroyed) deps.queueLifecycle.dispatchNext()
     }
   }
 
@@ -317,6 +296,10 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       deps.backgroundTerminals.stopAll(target)
       return
     }
+    if (action.kind === 'dismiss-btw') {
+      deps.btw?.dismiss()
+      return
+    }
     if (action.kind === 'stop-task') {
       deps.backgroundTerminals.refresh(false)
       deps.backgroundTerminals.stopTask(action.taskId)
@@ -333,7 +316,6 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       return
     }
     if (action.kind === 'select-model' && (s.input || s.ask)) {
-      if (st.logMode && st.isLoading) throw new RemoteConflict('Model switching is not available in a running log query.')
       const option = s.models.options.find((o) => o.spec === action.spec)
       if (
         !option ||
@@ -353,7 +335,6 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       return
     }
     if (action.kind === 'cycle-effort' && s.composerKeys?.cycleEffort && s.models.revision === action.revision) {
-      if (st.logMode && st.isLoading) throw new RemoteConflict('Thinking level cannot be changed in a running log query.')
       if (!deps.composer.cycleThinkingLevel()) throw new RemoteConflict('Thinking level is no longer selectable.')
       return
     }
@@ -374,22 +355,13 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       if (action.kind !== 'send' && action.draftId && st.pendingQueue.entries.some(e => e.phoneDraftId === action.draftId))
         throw new RemoteConflict('This message is already pending.')
       const submission = phoneSubmission(action.text, st.skillEntries, action.kind !== 'send', !!action.images?.length)
-      if (submission.kind === 'version') {
-        handleVersionCommand(deps.scrollback.commandOutput(deps.replCommands.requestRender))
+      if (submission.kind === 'btw') {
+        if (!deps.btw) throw new RemoteConflict('Side questions are unavailable in this window.')
+        void deps.btw.ask(submission.question)
         return
       }
-      if (submission.kind === 'share') {
-        if (st.logMode) throw new RemoteConflict('Leave log mode with /done before sharing.')
-        if (submission.mode === 'usage') {
-          const port = deps.scrollback.commandOutput(deps.replCommands.requestRender)
-          createCommandOutput(port, 'share').commit('sys-share-usage', layoutCommandNotice({ message: PHONE_SHARE_USAGE }))
-          return
-        }
-        if (!s.sessionId) throw new RemoteConflict('No active session to share.')
-        if (st.queueDispatchId || st.restarting) throw new RemoteConflict('The window is busy. Wait and try again.')
-        const scope = currentScope()
-        if (!scope) throw new RemoteConflict('Cannot verify the profile for this session.')
-        void shareCurrentSession(s.sessionId, submission.mode, scope)
+      if (submission.kind === 'version') {
+        handleVersionCommand(deps.scrollback.commandOutput(deps.replCommands.requestRender))
         return
       }
       if (submission.kind === 'slash') {
@@ -571,7 +543,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     st.remoteParkTimer.unref?.()
   }
   function locallyIdle() {
-    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.logMode && !st.pendingAsk && !st.pendingTaskModel
+    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.pendingAsk && !st.pendingTaskModel
       && !st.pendingQueue.entries.length && !st.pendingQueue.blocked && !st.queueDispatchId && !st.pendingEnqueue && !st.queueEditState
       && !deps.pendingImages.awaiting && !deps.pendingImages.size && !st.pendingModelHandoff
   }
@@ -656,10 +628,6 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     }
     if (st.remoteChild) {
       notice('Manage device access in the original TUI.')
-      return
-    }
-    if (st.logMode) {
-      notice('Leave log mode before sharing a conversation.')
       return
     }
     if (deps.rendererTrace.isEnabled) {
@@ -920,7 +888,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const p = profile()
       return allowed(p.account ? join(homedir(), '.evotai') : p.home, p.scope)
     },
-    idleForHost: () => windowStatus().phase === 'idle' && !st.remoteChild && !st.restarting && !st.restartPending && !st.logMode,
+    idleForHost: () => windowStatus().phase === 'idle' && !st.remoteChild && !st.restarting && !st.restartPending,
     releaseHost: () => { if (st.remoteListener || st.remoteOpening) close(false); else showGateway(null) },
     resume,
     dispose,

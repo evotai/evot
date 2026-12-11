@@ -141,23 +141,11 @@ describe('resolveCommand', () => {
     })
   })
 
-  test('resolves /clip with its subcommands', () => {
-    expect(resolveCommand('/clip')).toEqual({ kind: 'resolved', name: '/clip', args: '' })
-    expect(resolveCommand('/clip all')).toEqual({ kind: 'resolved', name: '/clip', args: 'all' })
-    expect(resolveCommand('/clip copy')).toEqual({ kind: 'resolved', name: '/clip', args: 'copy' })
-    expect(resolveCommand('/copy')).toEqual({ kind: 'unknown' })
-    expect(isSlashCommand('/clip')).toBe(true)
-  })
-
-  test('resolves /share for upload and management', () => {
-    expect(resolveCommand('/share')).toEqual({ kind: 'resolved', name: '/share', args: '' })
-    expect(resolveCommand('/share abcdef01')).toEqual({ kind: 'resolved', name: '/share', args: 'abcdef01' })
-    expect(resolveCommand('/share list')).toEqual({
-      kind: 'resolved',
-      name: '/share',
-      args: 'list',
-    })
-    expect(isSlashCommand('/share')).toBe(true)
+  test('removed legacy commands resolve as unknown (and /log is ambiguous between /login and /logout)', () => {
+    for (const cmd of ['/clip', '/share', '/fork', '/back', '/clear', '/done', '/_mem', '/privacy']) {
+      expect(resolveCommand(cmd)).toEqual({ kind: 'unknown' })
+    }
+    expect(resolveCommand('/log')).toEqual({ kind: 'ambiguous', candidates: ['/login', '/logout'] })
   })
 
   test('resolves /login', () => {
@@ -170,13 +158,8 @@ describe('resolveCommand', () => {
     expect(isSlashCommand('/logout')).toBe(true)
   })
 
-  test('/c is ambiguous between /clip, /compact, and /clear', () => {
-    const result = resolveCommand('/c')
-    expect(result.kind).toBe('ambiguous')
-    if (result.kind === 'ambiguous') {
-      expect(result.candidates).toContain('/clip')
-      expect(result.candidates).toContain('/clear')
-    }
+  test('/c resolves directly to /compact', () => {
+    expect(resolveCommand('/c')).toEqual({ kind: 'resolved', name: '/compact', args: '' })
   })
 
   test('is case insensitive', () => {

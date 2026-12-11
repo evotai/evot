@@ -20,7 +20,6 @@ export interface ModelSelectionDeps {
 export function createModelSelectionController(st: ReplState, deps: ModelSelectionDeps) {
   function select(spec: string, level?: string): boolean {
     if (st.isLoading) {
-      if (st.logMode) return false
       const activeSpec = currentModelSpec(st.configInfo, st.appState.model)
       // Changing effort on the active route applies immediately to the next LLM
       // request (like Shift+Tab), without queuing a model handoff or releasing shells.

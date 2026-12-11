@@ -25,7 +25,6 @@ export interface CommandContext {
 export type SlashAction =
   | { kind: 'deferred' }
   | { kind: 'overlay'; overlay: OverlayState }
-  | { kind: 'clear_context' }
   | { kind: 'new_session' }
   | { kind: 'exit' }
   | { kind: 'restart'; mode: 'safe' | 'now' | 'cancel' }
@@ -56,9 +55,6 @@ export function handleSlashCommand(text: string, ctx: CommandContext): SlashActi
 
     case '/new':
       return { kind: 'new_session' }
-
-    case '/clear':
-      return { kind: 'clear_context' }
 
     case '/exit':
       return { kind: 'exit' }

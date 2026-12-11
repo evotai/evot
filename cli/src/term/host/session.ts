@@ -73,14 +73,11 @@ export interface SessionDeps {
 }
 
 export interface SessionController {
-  readonly handleBackCommand: (levels: string) => Promise<void>
-  readonly handleForkCommand: (title: string) => Promise<void>
   readonly handleSessionSearch: (args: string, options?: { openOverlay?: boolean }) => Promise<void>
   invalidateExplicitResumeSelector(): void
   invalidateResumeSessionCache(): void
   openModelSelector(): void
   openResumeSelector(initialQuery?: string | undefined, options?: { cloudOnly?: boolean | undefined; includeAutomation?: boolean | undefined; }): void
-  readonly openShareLinks: () => Promise<void>
   readonly refreshForkTrail: (id: string) => Promise<SessionMeta[]>
   refreshOpenModelSelector(): boolean
   readonly resumeSession: (session: SessionMeta, notice?: OutputLine[] | undefined, startup?: StartupSelection | undefined) => Promise<ResumeOutcome>
@@ -156,10 +153,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
    * `/resume` picks restore the saved selection.
    */
   async function resumeSession(session: SessionMeta, notice?: OutputLine[], startup?: StartupSelection): Promise<ResumeOutcome> {
-    if (st.logMode) {
-      deps.scrollback.commitSystem('sys-log-switch', '  Leave the log fork with /done before switching sessions; pending log prompts require confirmation.', 'system', true)
-      return 'failed'
-    }
     deps.remoteCtl.sessionChanged()
     deps.sessionSync?.unbind()
     deps.peerSync?.unbind()
@@ -243,48 +236,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     } catch (err) {
       deps.scrollback.commitSystem('sys-err', `Failed to resume: ${errorText(err)}`, 'error')
       return 'failed'
-    }
-  }
-
-  /** `/fork [title]`: copy the current context into a new session and move there. */
-  async function handleForkCommand(title: string) {
-    if (!st.sessionId) {
-      deps.scrollback.commitSystem('sys-fork-none', chalk.dim('  Nothing to fork yet: send a message first.'), 'system', true)
-      return
-    }
-    try {
-      const parent = (await deps.agent.sessionLineage(st.sessionId)).at(-1) ?? ({ session_id: st.sessionId } as SessionMeta)
-      const fork = await deps.agent.forkSession(st.sessionId, title.trim() || undefined)
-      invalidateResumeSessionCache()
-      await resumeSession(fork, forkNotice(fork, parent, chalk.dim, chalk.cyan))
-    } catch (err) {
-      deps.scrollback.commitSystem('sys-fork-err', renderErrorNotice(`/fork failed: ${errorText(err)}`), 'system', true)
-    }
-  }
-
-  /** `/back [levels | root]`: resume an ancestor along the fork chain. */
-  async function handleBackCommand(levels: string) {
-    if (!st.sessionId) {
-      deps.scrollback.commitSystem('sys-back-none', chalk.dim('  Not in a session.'), 'system', true)
-      return
-    }
-    try {
-      const lineage = await refreshForkTrail(st.sessionId)
-      const resolved = resolveBackTarget(lineage, levels)
-      if (resolved.kind === 'root') {
-        deps.scrollback.commitSystem('sys-back-root', chalk.dim('  Already at the root session.  /sessions lists the others.'), 'system', true)
-        return
-      }
-      if (resolved.kind === 'invalid') {
-        deps.scrollback.commitSystem('sys-back-arg', chalk.dim(`  /back takes a level count, e.g. /back 2 (got "${resolved.levels}").`), 'system', true)
-        return
-      }
-      const left = lineage[lineage.length - 1]
-      if (!left) return
-      invalidateResumeSessionCache()
-      await resumeSession(resolved.target, backNotice(left, resolved.target, resolved.skipped, chalk.dim, chalk.cyan))
-    } catch (err) {
-      deps.scrollback.commitSystem('sys-back-err', renderErrorNotice(`/back failed: ${errorText(err)}`), 'system', true)
     }
   }
 
@@ -473,22 +424,5 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     })
   }
 
-  async function openShareLinks(): Promise<void> {
-    invalidateExplicitResumeSelector()
-    st.focusedCommandWindowGeneration = null
-    deps.commandWindow.nextCommandWindowGeneration()
-    deps.commandWindow.releaseCommandWindowLayout()
-    const controller: ShareSelector = new ShareSelector({
-      list: () => deps.agent.listShares(),
-      delete: id => deps.agent.deleteShare(id),
-      open: openWebLink,
-      current: () => st.shareSelector === controller && st.overlay.kind === 'selector'
-        && st.overlay.state.owner === SELECTOR_OWNER.shares ? st.overlay.state : undefined,
-      publish: state => { st.overlay = { kind: 'selector', state }; deps.renderer.requestRender() },
-    })
-    st.shareSelector = controller
-    await controller.load()
-  }
-
-  return { handleBackCommand, handleForkCommand, handleSessionSearch, invalidateExplicitResumeSelector, invalidateResumeSessionCache, openModelSelector, openResumeSelector, openShareLinks, refreshForkTrail, refreshOpenModelSelector, resumeSession }
+  return { handleSessionSearch, invalidateExplicitResumeSelector, invalidateResumeSessionCache, openModelSelector, openResumeSelector, refreshForkTrail, refreshOpenModelSelector, resumeSession }
 }

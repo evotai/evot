@@ -75,8 +75,8 @@ describe('term commands', () => {
     expect(handleSlashCommand('/new', mkCtx())).toEqual({ kind: 'new_session' })
   })
 
-  test('/clear only clears local context', () => {
-    expect(handleSlashCommand('/clear', mkCtx())).toEqual({ kind: 'clear_context' })
+  test('/new starts a new session', () => {
+    expect(handleSlashCommand('/new', mkCtx())).toEqual({ kind: 'new_session' })
   })
 
   test('/exit exits the REPL', () => {

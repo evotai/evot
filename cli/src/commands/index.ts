@@ -11,9 +11,11 @@ export interface SlashCommand extends SlashHint {
   handler: 'builtin'
   /**
    * Runnable while a response is streaming: reads local state only, touching
-   * neither the run nor the session. Arguments are refused separately.
+   * neither the run nor the session. Arguments are refused unless `runSafeWithArgs` is set.
    */
   runSafe?: boolean
+  /** Allows arguments when `runSafe` is true (e.g. `/btw <question>`). */
+  runSafeWithArgs?: boolean
 }
 
 export const REMOTE_USAGE = '/remote [on | off | devices | hide]'
@@ -25,14 +27,12 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/resume', aliases: ['/sessions'], description: 'Resume a session (task runs in /task)', usage: '/resume [id | <what you worked on, with an optional time range> | --all]', arguments: ['<id>', '<request>'], handler: 'builtin' },
   { name: '/remote', description: 'Turn on Remote for this profile and show its QR code', usage: REMOTE_USAGE, arguments: ['on', 'off', 'devices'], handler: 'builtin', minPrefixLength: 4 },
   { name: '/new', description: 'Start a new session', handler: 'builtin' },
-  { name: '/fork', description: 'Fork this session into a new one that inherits its context', usage: '/fork [title]', arguments: ['<title>'], handler: 'builtin' },
-  { name: '/back', description: 'Return to the session this one was forked from', usage: '/back [levels]', arguments: ['<levels>'], handler: 'builtin', hintWhenForked: true },
   { name: '/model', description: 'Show or change model', usage: '/model [name]', arguments: ['<name>'], handler: 'builtin' },
   { name: '/task', description: 'Manage scheduled tasks, or import a shared one', usage: '/task [prompt | share-link]', handler: 'builtin' },
   { name: '/tasks', description: 'Show running and recent background tasks and timers', handler: 'builtin', minPrefixLength: 5, runSafe: true },
+  { name: '/btw', description: 'Ask a quick read-only side question without interrupting the active run', usage: '/btw <question>', arguments: ['<question>'], handler: 'builtin', minPrefixLength: 4, runSafe: true, runSafeWithArgs: true },
   { name: '/sandbox', description: 'Personal sandboxes: n creates, s suspends, d deletes', usage: '/sandbox [request]', handler: 'builtin', minPrefixLength: 3, runSafe: true },
   { name: '/loop', description: 'Keep the current work moving, or repeat a prompt, on an interval or self-paced until done', usage: '/loop [interval] [prompt] | stop | status', handler: 'builtin' },
-  { name: '/share', description: 'List shared sessions; public/team/private shares this session; a share URL imports it', usage: '/share [public | team | private | off | list] [session-id | url]', arguments: ['public', 'team', 'private', 'off', 'list'], handler: 'builtin' },
   { name: '/login', description: 'Log in to evot cloud or a subscription (e.g. google-ai-ultra)', usage: '/login [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
   { name: '/logout', description: 'Log out of evot cloud or a subscription', usage: '/logout [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
 ]
@@ -43,15 +43,9 @@ export const HIDDEN_COMMANDS: SlashCommand[] = [
   { name: '/update', description: 'Update evot to latest version', handler: 'builtin' },
   { name: '/version', description: 'Show current version', handler: 'builtin', runSafe: true },
   { name: '/exit', aliases: ['/quit', '/q'], description: 'Exit the REPL', handler: 'builtin' },
-  { name: '/done', description: 'Exit log mode', handler: 'builtin' },
   { name: '/skill', description: 'Manage skills', usage: '/skill [list | install [name | source] | update [name] | remove <name>]', arguments: ['install', 'list', 'update', 'remove'], handler: 'builtin' },
-  { name: '/clip', description: 'Clip last reply to the memory vault; all = distill session; copy = clipboard', usage: '/clip [all | copy]', arguments: ['all', 'copy'], handler: 'builtin' },
   { name: '/compact', description: 'Compact session context', usage: '/compact [instructions]', handler: 'builtin' },
-  { name: '/clear', description: 'Clear session context', handler: 'builtin' },
-  { name: '/privacy', description: 'Privacy: what was masked; add your own words to mask, or turn masking off/on', usage: '/privacy [days | term [rm] WORD | off | on]', arguments: ['term', 'off', 'on', '<days>'], handler: 'builtin', minPrefixLength: 4 },
   { name: '/env', description: 'Manage variables', usage: '/env [list | get KEY [--reveal] | set K=V | del K | load FILE]', arguments: ['list', 'get', 'set', 'del', 'load'], handler: 'builtin' },
-  { name: '/log', description: 'Show or analyze session logs; shot exports markdown', usage: '/log [shot | query]', arguments: ['shot', 'query'], handler: 'builtin' },
-  { name: '/_mem', description: 'Show process memory use and retained UI state', handler: 'builtin', runSafe: true },
 ]
 
 // Help argument names derive from the visible registry, just like the help panel.
@@ -106,11 +100,13 @@ export function resolveCommand(input: string, skills: readonly SkillEntry[] = []
     : { kind: 'resolved', name: command.name, args }
 }
 
-/** True for a bare `runSafe` command. Arguments change what a command does, so only the audited form passes. */
+/** True for a `runSafe` command (allowing args only when explicitly opted in, e.g. `/btw <question>`). */
 export function isRunSafeCommand(input: string): boolean {
   const resolved = resolveCommand(input)
-  if (resolved.kind !== 'resolved' || resolved.args) return false
-  return ALL_COMMANDS.some(c => c.name === resolved.name && c.runSafe === true)
+  if (resolved.kind !== 'resolved') return false
+  const cmd = ALL_COMMANDS.find(c => c.name === resolved.name && c.runSafe === true)
+  if (!cmd) return false
+  return !resolved.args || cmd.runSafeWithArgs === true
 }
 
 /**

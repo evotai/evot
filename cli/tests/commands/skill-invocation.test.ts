@@ -66,7 +66,7 @@ test('builtin names and aliases cannot be shadowed by installed skills', () => {
 
 test('installing skills never changes what a builtin prefix means', () => {
   const crowded = ['memory', 'tla-model', 'rea', 'databend-cloud', 'diagram-design', 'geo-sleuth'].map(name => ({ name, dir: `/fixture/${name}`, command: {} }))
-  for (const draft of ['/m', '/t', '/r', '/d', '/mod', '/res', '/he', '/lo', '/s', '/c', '/q', '/model x']) {
+  for (const draft of ['/m', '/t', '/r', '/mod', '/res', '/he', '/lo', '/s', '/c', '/q', '/model x']) {
     expect(resolveCommand(draft, crowded)).toEqual(resolveCommand(draft))
     expect(complete(draft, draft.length, crowded)).toEqual(complete(draft, draft.length))
     expect(getGhostHint(draft, draft.length, { forked: false }, crowded)).toBe(getGhostHint(draft, draft.length))

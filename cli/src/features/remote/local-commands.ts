@@ -1,20 +1,12 @@
 export type RemoteLocalCommand =
-  | 'share'
+  | 'btw'
   | 'version'
-  | 'log'
-  | 'done'
-  | 'mem'
   | 'compact'
-  | 'clear'
-  | 'fork'
-  | 'back'
   | 'loop'
-  | 'clip'
   | 'update'
   | 'restart'
   | 'skill'
   | 'sandbox'
-  | 'privacy'
   | 'env'
 
 /** How a builtin behaves when a Remote window submits it. */
@@ -28,6 +20,8 @@ export interface RemoteCommandPolicy {
   usage?: string
   /** Switches or clears the followed window's session ID. */
   switchesSession?: true
+  /** Safe to dispatch while a main model turn is streaming (e.g. `/btw`). */
+  runSafe?: true
 }
 
 // These command names show results in the Remote transcript, not a prompt
@@ -35,22 +29,14 @@ export interface RemoteCommandPolicy {
 // every submission; this table is the one place those rules live.
 // Browser-bundled: keep this module free of Node imports.
 const REMOTE_LOCAL_COMMANDS: Readonly<Record<string, RemoteCommandPolicy>> = {
-  '/share': { kind: 'share', foreground: false, args: 'any' },
+  '/btw': { kind: 'btw', foreground: false, args: 'any', usage: '/btw <question>', runSafe: true },
   '/version': { kind: 'version', foreground: false, args: 'none' },
-  '/log': { kind: 'log', foreground: false, args: 'any' },
-  '/done': { kind: 'done', foreground: false, args: 'none' },
-  '/_mem': { kind: 'mem', foreground: false, args: 'none' },
   '/compact': { kind: 'compact', foreground: false, args: 'any' },
-  '/clear': { kind: 'clear', foreground: false, args: 'none', switchesSession: true },
-  '/fork': { kind: 'fork', foreground: true, args: 'any', switchesSession: true },
-  '/back': { kind: 'back', foreground: true, args: 'any', switchesSession: true },
   '/loop': { kind: 'loop', foreground: false, args: 'any' },
-  '/clip': { kind: 'clip', foreground: false, args: 'any' },
   '/update': { kind: 'update', foreground: true, args: 'none' },
   '/restart': { kind: 'restart', foreground: false, args: ['now', 'cancel'], usage: '/restart [now | cancel]' },
   '/sandbox': { kind: 'sandbox', foreground: false, args: 'any' },
   '/skill': { kind: 'skill', foreground: true, args: 'any' },
-  '/privacy': { kind: 'privacy', foreground: true, args: 'any' },
   '/env': { kind: 'env', foreground: true, args: 'any' },
 }
 

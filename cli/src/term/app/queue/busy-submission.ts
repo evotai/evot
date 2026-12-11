@@ -12,7 +12,6 @@ export type BusySubmissionAction =
   | 'blocked_compaction_command'
   | 'queue_compaction'
   | 'edit_queue'
-  | 'show_log'
   | 'run_local_command'
   | 'blocked_run_command'
   | 'steer'
@@ -28,7 +27,6 @@ export function busySubmissionAction(input: BusySubmission): BusySubmissionActio
     return trimmed || input.hasImages ? 'queue_compaction' : 'none'
   }
   if (input.editingQueue) return 'edit_queue'
-  if (trimmed === '/log') return 'show_log'
   if (command && input.hasRun) {
     const resolved = resolveCommand(trimmed)
     return (resolved.kind === 'resolved' && ['/model', '/remote', '/restart'].includes(resolved.name)) || isRunSafeCommand(trimmed)

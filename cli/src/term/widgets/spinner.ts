@@ -13,7 +13,6 @@ import { runStatusPresentation, type AwaitedTasks } from '../viewmodel/run-statu
 import { confirmationHintAnsi } from '../viewmodel/confirmation-hint.js'
 
 const SPINNER_FRAMES = spinnerFrames(process.platform, process.env.TERM)
-const STEP_SPINNER_FRAMES = ['⡇', '⠏', '⠛', '⠹', '⢸', '⣰', '⣤', '⣆'] as const
 const SLOW_THRESHOLD_MS = 8000
 // Actions that legitimately run long get wider thresholds so routine
 // execution is not painted red as "slow": bash commands regularly outlive 8s
@@ -287,6 +286,8 @@ export interface SpinnerFormatOptions {
   focusLabel?: string
   /** Inline checklist progress summary prefixed before the action label (e.g. `0/5 steps`). */
   stepPrefix?: string
+  /** Wall-clock start of the active run, shown alongside phase duration once phases advance. */
+  runStartedAt?: number
 }
 
 /** Surface-independent status and metrics. Only the terminal adds animation and key hints. */
@@ -368,8 +369,18 @@ export function spinnerDescription(
       label = slow ? 'Preparing slow…' : 'Preparing…'
   }
 
+  const phaseText = humanDuration(Math.max(0, elapsed))
+  const totalElapsed = options.runStartedAt && options.runStartedAt > 0
+    ? Math.max(0, now - options.runStartedAt)
+    : 0
+  const showTotal = !awaitedTime
+    && !isLongWaitPhase(state.phase)
+    && !isPassiveWaitPhase(state.phase)
+    && totalElapsed >= 3000
+    && totalElapsed - elapsed >= 2000
   const status = awaitedTime ?? (state.recoveryStartedAt !== undefined && isLongWaitPhase(state.phase)
-    ? `waiting ${humanDuration(Math.max(0, now - state.recoveryStartedAt))}` : humanDuration(elapsed))
+    ? `waiting ${humanDuration(Math.max(0, now - state.recoveryStartedAt))}`
+    : showTotal ? `${phaseText} · total ${humanDuration(totalElapsed)}` : phaseText)
   label = presentation.label ?? label
   const tokenSuffix = presentation.showUsage ? formatSpinnerTokenSuffix(state, now, stats) : ''
   return { label, detail: status + tokenSuffix, slow, presentation }
@@ -381,18 +392,10 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
   const interruptHint = options.hideInteractionHint ? '' : confirmationHintAnsi(presentation.hint, presentation.confirmationPending)
 
   const stepPrefix = options.stepPrefix?.trim()
-  let content: string
-  if (stepPrefix) {
-    const stepChar = STEP_SPINNER_FRAMES[state.frame % STEP_SPINNER_FRAMES.length]!
-    const headline = `${stepPrefix} · ${label}`
-    content = slow
-      ? `\x1b[31m${stepChar}\x1b[0m  \x1b[31m${headline}\x1b[0m\x1b[2m (${detail})`
-      : `${stepChar}  ${stepGlimmerText(headline, state.glimmerPos)}\x1b[2m (${detail})`
-  } else {
-    content = slow
-      ? `\x1b[31m${char}\x1b[0m \x1b[31m${label}\x1b[0m\x1b[2m (${detail})`
-      : `\x1b[36m${char}\x1b[0m ${glimmerText(label, state.glimmerPos)}\x1b[2m (${detail})`
-  }
+  const headline = stepPrefix ? `${stepPrefix} · ${label}` : label
+  const content = slow
+    ? `\x1b[31m${char}\x1b[0m \x1b[31m${headline}\x1b[0m\x1b[2m (${detail})`
+    : `\x1b[36m${char}\x1b[0m ${glimmerText(headline, state.glimmerPos)}\x1b[2m (${detail})`
   if (options.columns === undefined) return `${content}${interruptHint}\x1b[0m`
   const columns = Number.isFinite(options.columns) ? Math.max(1, Math.floor(options.columns)) : 80
   const hintWidth = visibleWidth(interruptHint)
@@ -402,18 +405,6 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
     return `${truncateAnsiToWidth(content, columns - hintWidth)}${interruptHint}\x1b[0m`
   }
   return truncateAnsiToWidth(`${content}${interruptHint}\x1b[0m`, columns)
-}
-
-function stepGlimmerText(text: string, pos: number): string {
-  const chalk = getChalk()
-  const highlight = chalk.hex(getTheme().brandHex)
-  const start = pos - 1
-  const end = pos + 1
-  let result = ''
-  for (let i = 0; i < text.length; i++) {
-    result += i >= start && i <= end ? highlight(text[i]!) : `\x1b[2m${text[i]}\x1b[0m`
-  }
-  return result
 }
 
 function glimmerText(text: string, pos: number): string {

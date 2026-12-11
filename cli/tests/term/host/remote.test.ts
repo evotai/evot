@@ -98,59 +98,6 @@ function harness(findSession: (id: string) => Promise<SessionMeta | null> = asyn
   return {st,remote,asks,run,calls,notices,share,submissions,shells,pendingQueue,suggestions,finishSuggestion,compactLines,scrollback}
 }
 
-test('Remote /share only changes the followed saved session, with text results and no model turn', async () => {
-  const {st,remote,submissions,share,calls,pendingQueue,compactLines} = harness()
-  const send = (text: string, generation = remote.snapshot().generation) => remote.act({kind:'send',text,generation})
-  send('/share')
-  expect(remote.snapshot().messages.at(-1)?.text.trim()).toBe('Usage on Remote: /share team | private | off | public (current session only)')
-  expect(() => send('/share team')).toThrow('No active session')
-  st.sessionId = 'current'
-  st.editor = insertText(st.editor,'local draft')
-  pendingQueue.accept({queue:'follow_up',target:'current',text:'saved queue',expandedText:'saved queue',snapshot:draft('saved queue')})
-  const initialQueue = remote.snapshot().promptQueue
-  const upload = Promise.withResolvers<CloudPushResult>(), entered = Promise.withResolvers<void>()
-  share.push = (sid, mode, progress) => {
-    calls.push(`${sid}:${mode}`)
-    progress({uploaded_entries:1,total_entries:2,batch:1,batches:2})
-    entered.resolve(); return upload.promise
-  }
-  const observed = remote.snapshot().generation
-  send('/share team', observed)
-  await entered.promise
-  const progress = remote.snapshot().messages
-  expect(progress.at(-1)?.text).toContain('1 / 2 entries · 50%')
-  expect(progress.at(-1)?.text).toBe(displayText(compactLines.at(-1)?.text ?? ''))
-  expect(progress.at(-1)?.command?.spans).toEqual(compactLines.at(-1)?.noticeSpans)
-  expect(progress.at(-1)?.command?.spans).toContainEqual({text:'Sharing with your team',tone:'label'})
-  expect(remote.snapshot()).toMatchObject({input:null,active:true,canStop:false})
-  expect(() => send('/share off', observed)).toThrow('changed')
-  expect(() => send('/share off')).toThrow('no longer available')
-  const url = 'https://example.test/team/abcdefghijklmnopqrstuv'
-  upload.resolve({kind:'synced',pushed:2,cloud:{visibility:'private',team:true,team_url:url,synced_at:'now',synced_seq:2}})
-  await Bun.sleep(0)
-  expect(remote.snapshot().messages).toHaveLength(progress.length)
-  expect(remote.snapshot().messages.at(-1)).toMatchObject({role:'notice',text:`👥 Team · ${url}  (members sign in to read it; live: the page follows this session)`,command:{link:url}})
-  expect(remote.snapshot().messages.at(-1)?.text).toBe(displayText(compactLines.at(-1)?.text ?? ''))
-  expect(remote.snapshot().messages.at(-1)?.command?.spans).toContainEqual({text:url,link:true})
-  expect(remote.snapshot()).toMatchObject({input:'send',active:false,promptQueue:initialQueue})
-  expect(calls).toEqual(['current:team','dispatch'])
-  expect(getEditorText(st.editor)).toBe('local draft')
-  expect(st.overlay.kind).toBe('none')
-  expect(submissions).toEqual([])
-
-  share.push = async (sid, mode) => { calls.push(`${sid}:${mode}`); throw new Error('Public sharing is not enabled for this account.') }
-  send('/share public')
-  await Bun.sleep(0)
-  expect(remote.snapshot().messages.at(-1)?.text).toContain('✗ Share failed: Public sharing is not enabled for this account.')
-  share.off = async sid => { calls.push(`${sid}:off`) }
-  send('/share off')
-  await Bun.sleep(0)
-  expect(remote.snapshot().messages.at(-1)?.text).toBe('Removed from cloud · local copy kept')
-  expect(calls).toEqual(['current:team','dispatch','current:public','dispatch','current:off','dispatch'])
-  expect(() => send('/share private aaaaaaaa')).toThrow('current session only')
-  expect(submissions).toEqual([])
-})
-
 test('Remote version uses the same output row as the TUI without a prompt or a draft change', () => {
   const {st,remote,compactLines,submissions} = harness()
   st.editor = insertText(st.editor,'terminal draft')
@@ -162,15 +109,15 @@ test('Remote version uses the same output row as the TUI without a prompt or a d
   expect(submissions).toEqual([])
 })
 
-test('Remote dispatches /log and similar slash commands, mirrors notices, locks foreground commands, and keeps log mode shared', async () => {
+test('Remote dispatches utility slash commands, mirrors notices, and locks foreground commands', async () => {
   const slashCalls: string[] = []
   let deferred: ReturnType<typeof Promise.withResolvers<void>> | null = null
   const {st,remote,calls,submissions,scrollback} = harness(undefined, undefined, {
     slashCtl: {
       handleSlashInput: async (text: string) => {
         slashCalls.push(text)
-        if (text === '/log') {
-          scrollback.commitSystem('sys-log', '  Log: /tmp/current.screen.log', 'system', true)
+        if (text === '/loop status') {
+          scrollback.commitSystem('sys-loop', '  Loop is idle.', 'system', true)
         } else if (text === '/update') {
           deferred = Promise.withResolvers<void>()
           await deferred.promise
@@ -184,54 +131,24 @@ test('Remote dispatches /log and similar slash commands, mirrors notices, locks 
 
   // Non-foreground command runs immediately and mirrors its output notice.
   const beforeGen = remote.snapshot().generation
-  send('/log')
+  send('/loop status')
   await Bun.sleep(0)
-  expect(slashCalls).toEqual(['/log'])
+  expect(slashCalls).toEqual(['/loop status'])
   expect(remote.snapshot().generation).not.toBe(beforeGen)
-  expect(remote.snapshot().messages.at(-1)?.text).toContain('/tmp/current.screen.log')
+  expect(remote.snapshot().messages.at(-1)?.text).toContain('Loop is idle.')
   expect(submissions).toEqual([])
 
   // Foreground command locks input until completion and then dispatches queued work.
   send('/update')
   expect(st.foregroundCommand).toBe('remote-command')
   expect(remote.snapshot()).toMatchObject({ input: null, status: 'Busy on the computer' })
-  expect(() => remote.act({ kind: 'send', text: '/_mem', generation: remote.snapshot().generation })).toThrow('no longer available')
+  expect(() => remote.act({ kind: 'send', text: '/loop status', generation: remote.snapshot().generation })).toThrow('no longer available')
   deferred!.resolve()
   await Bun.sleep(0)
   expect(st.foregroundCommand).toBeNull()
   expect(remote.snapshot().input).toBe('send')
   expect(remote.snapshot().messages.at(-1)?.text).toContain('evot is up to date.')
   expect(calls).toContain('dispatch')
-
-  // Log mode remains shared on Remote, shows log-mode status, blocks /share and mid-run model switches.
-  st.logMode = {} as NonNullable<typeof st.logMode>
-  expect(remote.snapshot()).toMatchObject({ input: 'send', status: 'Log mode · /done to return' })
-  expect(() => send('/share private')).toThrow('Leave log mode with /done before sharing.')
-  st.isLoading = true
-  st.streamMachine = createStreamMachineState(st.appState, st.spinnerState)
-  const snap = remote.snapshot()
-  expect(() => remote.act({ kind: 'select-model', spec: 'local:another', revision: snap.models.revision, generation: snap.generation }))
-    .toThrow('Model switching is not available in a running log query.')
-  expect(() => remote.act({ kind: 'cycle-effort', revision: snap.models.revision, generation: snap.generation }))
-    .toThrow('Thinking level cannot be changed in a running log query.')
-})
-
-test('Remote share omits raw diagnostics and keeps the privacy card layout', async () => {
-  const {st,remote,share,compactLines} = harness()
-  st.sessionId = 'current'
-  const send = () => remote.act({kind:'send',text:'/share private',generation:remote.snapshot().generation})
-  const secret = 'fake-credential-never-in-a-snapshot'
-  share.push = async () => { throw new Error(`transport failed: ${secret}`) }
-  send(); await Bun.sleep(0)
-  expect(compactLines.at(-1)?.text).toContain(secret)
-  expect(JSON.stringify(remote.snapshot())).not.toContain(secret)
-  expect(remote.snapshot().messages.at(-1)?.text).toContain('✗ Share failed: See the TUI for details.')
-
-  share.push = async () => { throw new Error('privacy blocked this share: it contains PRIVATE_KEY. Nothing was sent') }
-  send(); await Bun.sleep(0)
-  const card = remote.snapshot().messages.at(-1)
-  expect(card).toMatchObject({role:'notice',blocks:[{kind:'tool',state:'error',text:expect.stringContaining('nothing was uploaded · PRIVATE_KEY')}]})
-  expect(card?.text).toBe(compactLines.slice(-3).map(line => displayText(line.text)).join('\n'))
 })
 
 test('paired output is opt-in and scoped to the observed conversation', () => {
@@ -248,12 +165,12 @@ test('paired output is opt-in and scoped to the observed conversation', () => {
   expect(remote.snapshot().messages).toEqual([])
 })
 
-test('Remote share cannot be steered or queued while a model turn runs', () => {
+test('Remote utility commands cannot be steered or queued while a model turn runs', () => {
   const {st,remote,run,calls,submissions} = harness()
   st.sessionId = 'current'
   const generation = run()
   for (const kind of ['steer','queue'] as const) {
-    expect(() => remote.act({kind,text:'/share off',generation})).toThrow('finish before sharing')
+    expect(() => remote.act({kind,text:'/compact',generation})).toThrow('finish before running /compact')
   }
   expect(remote.snapshot()).toMatchObject({generation,input:'steer',canStop:true})
   expect(calls).toEqual([])
@@ -306,21 +223,18 @@ test('three open sessions retain their picker titles/order as each terminal chan
       const snapshot = await (await state(p)).json() as RemoteSnapshot
       expect(snapshot).toMatchObject({sessionId:p.st.sessionId, place:{name:'fixture', path:'/fixture', branch:'main'}})
       expect(snapshot.slashHints?.catalog.some(c => c.name === '/review')).toBe(p === b)
-      expect(snapshot.slashHints?.catalog.find(c => c.name === '/share')?.arguments).toEqual(['public','team','private','off','list'])
+      expect(snapshot.slashHints?.catalog.find(c => c.name === '/remote')?.arguments).toEqual(['on','off','devices'])
       expect(JSON.stringify(snapshot)).not.toMatch(/private peer draft|\/private\/other-window/)
     }
     // Route the slash through the gateway to the paired device's selected window, not the gateway session.
-    b.share.off = async sid => { b.calls.push(`unshared:${sid}`) }
-    const postShare = (auth: Record<string, string>, generation: number) => fetch(address+'/action', {method:'POST',
+    const postVersion = (auth: Record<string, string>, generation: number) => fetch(address+'/action', {method:'POST',
       headers:{...auth, origin:address, 'Content-Type':'application/json', 'X-Evot-Terminal':b.st.terminalBus!.id},
-      body:JSON.stringify({kind:'send',text:'/share off',generation})})
+      body:JSON.stringify({kind:'send',text:'/version',generation})})
     const observed = b.remote.snapshot().generation
-    expect((await postShare({}, observed)).status).toBe(401)
-    expect((await postShare(headers, observed)).status).toBe(204)
-    expect((await postShare(headers, observed)).status).toBe(409)
-    expect(b.calls).toEqual(['unshared:beta','dispatch'])
-    expect(a.calls).toEqual([])
-    expect((await (await state(b)).json() as RemoteSnapshot).messages.at(-1)?.text).toBe('Removed from cloud · local copy kept')
+    expect((await postVersion({}, observed)).status).toBe(401)
+    expect((await postVersion(headers, observed)).status).toBe(204)
+    expect(a.compactLines).toEqual([])
+    expect((await (await state(b)).json() as RemoteSnapshot).messages.at(-1)?.text).toMatch(/evot v\d+\.\d+/)
 
     // Folder picker: the gateway cwd and every saved session's cwd, by opaque id; a phone cannot name a path.
     const folders = await (await fetch(address+'/folders',{headers})).json() as {folders:{id:string,name:string,path:string}[]}

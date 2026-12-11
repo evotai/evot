@@ -1057,20 +1057,6 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     }
   }, 60_000)
 
-  test('/share shows the shared visibility choices and completes without submitting', async () => {
-    const session = await startEvot()
-    try {
-      session.write('/share ')
-      await session.waitForScreen(/\[public\s+team\s+private\s+off\s+list\]/)
-      session.write('te\t')
-      await session.waitForScreen('/share team')
-      expect(session.historyEntries()).toEqual([])
-      expect(session.persistedSessionCount()).toBe(0)
-    } finally {
-      await session.kill()
-    }
-  }, 20_000)
-
   test('registered harden shows inline /har description and completes its declared arguments without submitting', async () => {
     const session = await startEvot(false, false, false, undefined, home => {
       const skill = join(home, 'skills', 'harden')
@@ -1890,7 +1876,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const base = `http://127.0.0.1:${server.port}/v1`
       session = await startEvot(false, false, false, base, home => seedSuggestionService(home, base))
       session.write('Run authentication tests\x0d')
-      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+Run focused authentication tests\s+running/)
+      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+sleep 30 # BACKGROUND_SCRIPT_MARKER\s+running/)
       session.write('\t')
       await session.waitForScreen(/Check authentication test progress\s+1\/2 ⇥/)
       expect(states[0]).toContain('"execution":"running"')
@@ -2298,7 +2284,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       releaseFirst.resolve()
       await session.waitFor('Model → smoke-other-model@smoke', 10_000)
       await session.waitFor('Switched and continued.')
-      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+Long-running fixture\s+running/)
+      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+sleep 30\s+running/)
       expect(models).toEqual(['smoke-model', 'smoke-other-model'])
     } finally {
       releaseFirst.resolve()

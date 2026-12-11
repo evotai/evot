@@ -370,7 +370,11 @@ pub fn latest_active_steps(messages: &[AgentMessage]) -> Option<Vec<StepItem>> {
                     }
                 }
             }
-            AgentMessage::Llm(Message::User { content, .. }) => {
+            AgentMessage::Llm(Message::User {
+                content,
+                provenance,
+                ..
+            }) => {
                 for block in content.iter().rev() {
                     let Content::Text { text } = block else {
                         continue;
@@ -380,6 +384,20 @@ pub fn latest_active_steps(messages: &[AgentMessage]) -> Option<Vec<StepItem>> {
                             return is_checklist_incomplete(&steps).then_some(steps);
                         }
                     }
+                }
+                // Match agy's `latestChecklist`: a fresh external user prompt
+                // bounds the checklist scope so an unfinished or failed list
+                // from an earlier request never resurfaces on later requests.
+                // Runtime-only user messages (e.g. `<task-notification>` or
+                // guard nudges) continue the current request and do not reset it.
+                let is_runtime_only = provenance.as_ref().is_some_and(|p| {
+                    !p.sources.is_empty()
+                        && p.sources
+                            .iter()
+                            .all(|s| matches!(s, crate::InputSource::Runtime { .. }))
+                });
+                if !is_runtime_only {
+                    return None;
                 }
             }
             _ => {}

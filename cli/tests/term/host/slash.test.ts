@@ -58,38 +58,6 @@ test('running /model opens the picker and dispatches a spec without mutating the
   expect(h.st.sessionId).toBe('main-session')
 })
 
-test('structured log continuation keeps its exact fork target and never changes main session identity', async () => {
-  const h = harness(), content = '[{"type":"image","mimeType":"image/png","source":{"type":"base64","data":"fixture"}}]'
-  await h.ctl.runLogQuery(h.fork, 'log follow-up', content)
-  expect(h.targets).toEqual([h.fork])
-  expect(h.queries).toEqual([['log follow-up', content]])
-  expect(h.outcomes).toEqual([true])
-  expect(h.st.sessionId).toBe('main-session')
-  expect(h.st.logDiscardTarget).toBeNull()
-})
-
-test.each(['error', 'truncated', 'host-tool'])('log %s cannot report successful queue completion', async outcome => {
-  const events = outcome === 'error' ? [event('error'), event('run_finished')]
-    : outcome === 'host-tool' ? [{ kind: 'host_tool_call', payload: { tool_name: 'write', tool_call_id: 'x', arguments: {} } } as QueryEvent] : []
-  const h = harness(events)
-  await h.ctl.runLogQuery(h.fork, 'log query')
-  expect(h.outcomes).toEqual([false])
-  expect(h.st.isLoading).toBe(false)
-})
-
-test('leaving a fork with pending prompts requires an explicit second confirmation', () => {
-  const h = harness(), removed: string[] = []
-  h.st.logDiscardTarget = null
-  Object.assign(h.deps.queueEdit, { entries: () => [{ id: 'pending-log', version: 1 }] })
-  Object.assign(h.deps, { pendingQueue: { remove: entry => { removed.push(entry.id) } } })
-  h.ctl.leaveLogMode()
-  expect(h.st.logMode).toBe(h.fork)
-  expect(removed).toEqual([])
-  h.ctl.leaveLogMode()
-  expect(h.st.logMode).toBeNull()
-  expect(removed).toEqual(['pending-log'])
-})
-
 test.each([false, true])('skill commands reconcile metadata even when output fails: %s', async fails => {
   const h = harness(), refreshed: string[] = []
   Object.assign(h.deps, {
@@ -122,31 +90,4 @@ test('sandbox list mirrors fresh text without opening a selector; requests keep 
   await h.ctl.handleSlashInput('/sandbox create a dev box')
   await h.ctl.handleSlashInput('/sandbox')
   expect(actions).toEqual(['Sandboxes\nNo machines', '/sandbox create a dev box', 'selector'])
-})
-
-test('bare /log, /_mem and /done opt into mirrored notices for Remote', async () => {
-  const h = harness()
-  const mirrored: [string, string, boolean | undefined][] = []
-  h.st.logMode = null
-  Object.assign(h.deps, {
-    backgroundTerminals: { guardSessionSwitch: () => false },
-    screenLog: { filePath: '/tmp/fixture.screen.log' },
-    rendererTrace: { filePath: null },
-    renderDiagnostics: { summary: () => null },
-    scrollback: {
-      ...h.deps.scrollback,
-      memoryLine: () => 'mem 12 MB',
-      commitSystem: (id: string, message: string, _kind?: string, mirror?: boolean) => {
-        mirrored.push([id, message, mirror])
-      },
-    },
-  })
-  await h.ctl.handleSlashInput('/log')
-  await h.ctl.handleSlashInput('/_mem')
-  await h.ctl.handleSlashInput('/done')
-  expect(mirrored).toEqual([
-    ['sys-log', '  Log: /tmp/fixture.screen.log', true],
-    ['sys-mem', '  mem 12 MB', true],
-    ['sys-mode', '  already in normal conversation mode', true],
-  ])
 })

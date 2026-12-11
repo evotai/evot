@@ -66,7 +66,7 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
       undeliveredResults,
       queueBusy: st.queueDispatchId !== null || st.pendingEnqueue !== null || deps.pendingImages.awaiting
         || st.queueEditState !== null || st.pendingQueue.blocked,
-      local: st.logMode !== null || st.overlay.kind !== 'none' || st.foregroundCommand !== null || st.loginInFlight
+      local: st.overlay.kind !== 'none' || st.foregroundCommand !== null || st.loginInFlight
         || st.revocationCleanup !== null || st.remoteOpening,
     }
   }
@@ -96,8 +96,7 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
   }
 
   function capture(mode: 'safe' | 'now'): { checkpoint: RestartCheckpoint; carried: ReturnType<PendingQueue['visible']> } {
-    // A log fork's queue belongs to the fork, which the next image does not reopen.
-    const carried = st.logMode ? [] : deps.pendingQueue.visible(currentQueueTarget(st)).filter(entry => !entry.native)
+    const carried = deps.pendingQueue.visible(currentQueueTarget(st)).filter(entry => !entry.native)
     const composer = deps.composer.snapshot()
     return {
       carried,

@@ -53,17 +53,16 @@ test('ghost text never removes loop controls', () => {
 })
 
 test('only exact registered actions exposed by the current state are acceptable', () => {
-  const actions = policy('waiting-loop', 'log').allowedCommands
-  for (const command of ['/done', '/loop 15m', '/loop stop']) expect(allowedSuggestionCommand(command, actions)).toBe(true)
+  const actions = policy('waiting-loop').allowedCommands
+  for (const command of ['/loop 15m', '/loop stop']) expect(allowedSuggestionCommand(command, actions)).toBe(true)
   for (const command of ['/new', '/loop stop; rm -rf .', '/loop 15m extra', '/done\n/new']) {
     expect(allowedSuggestionCommand(command, actions)).toBe(false)
   }
   expect(allowedSuggestionCommand('/not_registered', ['/not_registered'])).toBe(false)
-  expect(allowedSuggestionCommand('/done', policy('idle').allowedCommands)).toBe(false)
+  expect(allowedSuggestionCommand('/loop stop', policy('idle').allowedCommands)).toBe(false)
 })
 
 test('product guidance and allowed actions remain local state, independent of model input', () => {
   expect(policy('waiting-loop').allowedCommands).toEqual(['/loop 15m', '/loop stop'])
-  expect(policy('idle', 'log').allowedCommands).toEqual(['/done'])
   expect(policy('retrying').allowSuggestion).toBe(false)
 })

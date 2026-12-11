@@ -25,9 +25,12 @@ import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, f
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
 import { buildStepTrayBlocks } from '../viewmodel/step-tray.js'
+import { buildBtwCardBlocks } from '../viewmodel/btw-card.js'
+import type { BtwController } from '../app/btw/session.js'
 import { buildShellFrame } from '../viewmodel/shell.js'
 import { attachUpdateNotice, standaloneUpdateNotice, updateNoticeSpans } from '../viewmodel/update-notice.js'
 import type { BannerCache } from '../widgets/banner-cache.js'
+import type { TerminalProgressBar } from '../widgets/progress-bar.js'
 import { formatSpinnerLine } from '../widgets/spinner.js'
 import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 
@@ -40,6 +43,8 @@ export interface FrameDeps {
   readonly activity: ActivityController
   readonly backgroundTerminals: BackgroundTerminals
   readonly bannerCache: BannerCache
+  readonly btw?: BtwController
+  readonly progressBar?: TerminalProgressBar
   readonly commandWindow: CommandWindowController
   readonly compactHistoryCache: HistoryRenderCache
   readonly compactLines: OutputLine[]
@@ -90,7 +95,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       session: st.appState,
       config: st.configInfo,
       active: st.overlay.kind === 'none',
-      logMode: st.logMode !== null,
+      logMode: false,
       dashboardUrl: st.serverState?.address ?? null,
       exitHint: st.exitHint,
       columns: deps.renderer.termCols,
@@ -279,12 +284,19 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     // so late history/status commits cannot move its selector or composer.
     st.liveRegionStartRow = contentLines.length
     const activity = deps.activity.current()
+    const activeItemsNow = deps.backgroundTerminals.activeItems?.() ?? []
+    deps.progressBar?.update({
+      active: st.isLoading,
+      steps: st.liveSteps,
+      waitingForUser: st.overlay.kind === 'ask-user',
+      hasWaitingInputTask: activeItemsNow.some(item => Boolean(item.process.waiting_for_input)),
+    })
     // When idle with the inline active items tray already showing beneath the
     // composer, suppress the redundant 10fps "Waiting for background tasks..."
     // spinner above the composer (exact calm agy CLI aesthetic).
     const hidePassiveBgSpinner = activity?.kind === 'spinner'
       && activity.state.phase === 'awaiting_background'
-      && (deps.backgroundTerminals.activeItems?.().length ?? 0) > 0
+      && activeItemsNow.length > 0
     const showStepTray = st.overlay.kind === 'none'
       && !commandWindowIsMounted
       && isStepTrayOpen(st.liveSteps, st.isLoading)
@@ -296,6 +308,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
         : formatSpinnerLine(activity.state, Date.now(), activity.stats, {
           ...activity.options,
           columns: cols,
+          ...(typeof st.runStartedAt === 'number' && st.runStartedAt > 0 ? { runStartedAt: st.runStartedAt } : {}),
           ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(st.liveSteps) } : {}),
         }), cols)
       : null
@@ -343,6 +356,16 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       spinnerBlock = attachUpdateNotice(spinnerBlock, updateNotice, deps.renderer.termCols)
       updateNotice = null
     }
+    // Exclusive above-input card slot (matching agy's `aboveInputCard`):
+    // `/btw` takes priority over idle ad/tip cards, hides temporarily while any
+    // overlay or completion dropdown is open, and sits above the spinner/stepTray
+    // with a viewport-clamped height budget so it never pushes the composer off screen.
+    const btwState = st.overlay.kind === 'none' && !commandWindowIsMounted && !st.editor.completion
+      ? deps.btw?.snapshot() ?? null
+      : null
+    if (btwState) {
+      preEditorBlocks.push(...buildBtwCardBlocks(btwState, cols, { rows: deps.renderer.termRows }))
+    }
     if (spinnerBlock) preEditorBlocks.push(spinnerBlock)
     // Live multi-step checklist tray (`update_steps`) attached under the merged spinner row.
     if (showStepTray) {
@@ -350,9 +373,8 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
         attachToSpinner: attachStepTrayToSpinner,
       }))
     }
-    // The ad slot is an idle-time surface: hidden while a task is running
-    // (spinner visible) so it never competes with live output.
-    if (adSlotTick.content && !st.isLoading && !spinnerBlock && !commandWindowIsMounted) {
+    // The ad slot is an idle-time surface: hidden while a task or `/btw` card is visible.
+    if (adSlotTick.content && !btwState && !st.isLoading && !spinnerBlock && !commandWindowIsMounted) {
       preEditorBlocks.push(...buildAdSlotBlocks(st.adSlot, adSlotTick, deps.renderer.termCols, adSlotNow))
     }
     if (updateNotice) {

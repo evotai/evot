@@ -4,7 +4,7 @@ import { busySubmissionAction, type BusySubmission } from '../../../src/term/app
 const base: BusySubmission = { displayText: '', expandedText: '', hasImages: false, compacting: false, editingQueue: false, hasRun: true }
 
 test('commands never enter model queues even with attached images', () => {
-  for (const command of ['/compact', '/clear', '/unknown']) {
+  for (const command of ['/compact', '/new', '/unknown']) {
     for (const hasImages of [false, true]) {
       const input = { ...base, displayText: command, expandedText: command, hasImages }
       expect(busySubmissionAction(input)).toBe('blocked_run_command')
@@ -14,10 +14,10 @@ test('commands never enter model queues even with attached images', () => {
   expect(busySubmissionAction({ ...base, displayText: '/compact', hasImages: true })).toBe('blocked_run_command')
 })
 
-test('compaction, queue editing and log routing retain priority', () => {
-  expect(busySubmissionAction({ ...base, expandedText: '/log' })).toBe('show_log')
-  expect(busySubmissionAction({ ...base, expandedText: '/log', compacting: true })).toBe('blocked_compaction_command')
-  expect(busySubmissionAction({ ...base, expandedText: '/log', editingQueue: true })).toBe('edit_queue')
+test('compaction and queue editing retain priority', () => {
+  expect(busySubmissionAction({ ...base, expandedText: '/btw what port?' })).toBe('run_local_command')
+  expect(busySubmissionAction({ ...base, expandedText: '/btw what port?', compacting: true })).toBe('blocked_compaction_command')
+  expect(busySubmissionAction({ ...base, expandedText: '/btw what port?', editingQueue: true })).toBe('edit_queue')
   expect(busySubmissionAction({ ...base, expandedText: 'hello', compacting: true, editingQueue: true })).toBe('queue_compaction')
 })
 

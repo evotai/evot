@@ -133,14 +133,18 @@ export function extractFocusFromToolCall(call: UIToolCall): string | null {
  * Derive the latest checklist from a session transcript by scanning backward
  * for the most recent non-error `update_steps` tool call (or an `# Active Steps`
  * snapshot carried across a compaction boundary when no newer tool call exists).
- * Returns the latest call verbatim (even when every step is `done`/`skipped`)
- * so a completed plan shadows any earlier incomplete list instead of
- * resurrecting it.
+ *
+ * Matches agy CLI's `model.latestChecklist`: scanning stops at the most recent
+ * user prompt (`msg.role === 'user'`), so checklists from earlier user requests
+ * never bleed into a new request even if they had unfinished or failed items.
  */
 export function latestChecklistFromMessages(messages: readonly UIMessage[]): StepItem[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (!msg) continue
+    if (msg.role === 'user') {
+      return []
+    }
     if (msg.role === 'assistant' && msg.content?.length) {
       for (let j = msg.content.length - 1; j >= 0; j--) {
         const block = msg.content[j]

@@ -1,15 +1,15 @@
 import { version, type Agent, type ConfigInfo, type OAuthLoginResult, type OAuthStartInfo } from '../native/index.js'
-import { findLastAssistantMarkdown, findLastAssistantTurn } from '../session/assistant-markdown.js'
-import { runShareCommand, type ShareContext } from '../commands/share.js'
+import { findLastAssistantMarkdown } from '../session/assistant-markdown.js'
 import type { OutputLine } from '../render/output.js'
 import { defaultDeps, loginDeniedMessage, type LoginDeps } from '../commands/login-flow.js'
-import { commandOutputLine, createCommandOutput, type CommandOutputPort } from './widgets/command-output.js'
+import { createCommandOutput, type CommandOutputPort } from './widgets/command-output.js'
 import { layoutCommandNotice } from '../ui/notice-layout.js'
 import { renderErrorNotice } from '../ui/command-notice.js'
 import type { RunResult } from '../update/types.js'
 
-export interface ReplCommandContext extends Omit<ShareContext, 'progressBar'> {
+export interface ReplCommandContext {
   agent: Agent
+  getSessionId: () => string | null
   getCompactLines: () => import('../render/output.js').OutputLine[]
   getConfigInfo: () => ConfigInfo | null
   commitSystem: (id: string, text: string, kind?: OutputLine['kind']) => void
@@ -21,34 +21,6 @@ export interface ReplCommandContext extends Omit<ShareContext, 'progressBar'> {
   /** Current terminal width, for commands that lay out their own columns. */
   columns: () => number
   requestRender: () => void
-}
-
-export function formatLogPaths(
-  logPath: string | null,
-  rendererPath: string | null = null,
-  renderSummary: string | null = null,
-): string | null {
-  if (!logPath) return null
-  const lines = [`  Log: ${logPath}`]
-  if (rendererPath) lines.push(`  Renderer run: ${rendererPath}`)
-  if (renderSummary) lines.push(renderSummary)
-  return lines.join('\n')
-}
-
-/** System prompt of a temporary `/log <query>` fork. */
-export function logAnalysisPrompt(logPath: string): string {
-  return [
-    'You are in a temporary log analysis session.',
-    'This session is not persisted and does not affect the main session context.',
-    '',
-    `Screen log file to analyze:\n${logPath}`,
-    '',
-    'Rules:',
-    '- Read relevant log sections before answering; do not guess',
-    '- Prefer partial reads; avoid loading the entire file at once',
-    '- Use search to locate key information when needed',
-    '- Do not modify any files',
-  ].join('\n')
 }
 
 function failureText(label: string, err: unknown): string {
@@ -105,45 +77,6 @@ export async function handleCopyCommand(ctx: ReplCommandContext): Promise<void> 
   } catch (err) {
     ctx.commitSystem('sys-copy-err', failureText('Copy failed', err))
   }
-}
-
-export async function handleClipCommand(ctx: ReplCommandContext): Promise<void> {
-  const last = findLastAssistantTurn(ctx.getCompactLines())
-  if (!last) {
-    ctx.commitSystem('sys-clip', '  No agent messages to clip yet.')
-    return
-  }
-  try {
-    const { clipMarkdown } = await import('../commands/clip.js')
-    const result = clipMarkdown(last.rawMarkdown, {
-      sessionId: ctx.getSessionId() ?? undefined,
-      cwd: ctx.agent.cwd,
-    })
-    ctx.commitSystem('sys-clip', `  Clipped: ${result.path}`)
-  } catch (err) {
-    ctx.commitSystem('sys-clip-err', failureText('Clip failed', err))
-  }
-}
-
-/** The same progress row and diagnostics on either surface; private details are
- * supplied separately by the share operation, not guessed by the renderer. */
-export function shareCommandOutput(port: CommandOutputPort) {
-  const output = createCommandOutput(port, 'share')
-  return {
-    commitLines: port.commitLines,
-    commitSystem(id: string, text: string, remoteText?: string) {
-      const line = (message: string): OutputLine => id === 'sys-share-error'
-        ? commandOutputLine(id, layoutCommandNotice({ state: 'error', message }))
-        : commandOutputLine(id, [{ text: message, tone: 'muted' }])
-      port.commitLines([line(text)], remoteText === undefined ? undefined : [line(remoteText)])
-      port.requestRender()
-    },
-    progressBar: output.bar,
-  }
-}
-
-export async function handleShareCommand(ctx: ReplCommandContext, args: string, port: CommandOutputPort = ctx): Promise<void> {
-  await runShareCommand({ ...ctx, ...shareCommandOutput(port) }, args)
 }
 
 /**
@@ -460,20 +393,6 @@ export async function handleUpdateCommand(
       state: 'error', message: `update failed: ${(err as { message?: string })?.message ?? err}`,
     }))
   }
-}
-
-export async function handlePrivacyCommand(ctx: ReplCommandContext, args: string): Promise<void> {
-  const { runPrivacyCommand, USAGE } = await import('../commands/privacy.js')
-  const { privacyStatus, privacySave } = await import('../native/index.js')
-  const { buildPrivacyCommandCard } = await import('../render/output.js')
-  try {
-    const text = await runPrivacyCommand({ status: privacyStatus, save: privacySave }, args)
-    const refused = text === USAGE || /^\s*(that term is already listed|no such term)\s*$/.test(text)
-    ctx.commitLines(buildPrivacyCommandCard(args, text, refused ? 'error' : 'success'))
-  } catch (err) {
-    ctx.commitLines(buildPrivacyCommandCard(args, failureText('privacy failed', err), 'error'))
-  }
-  ctx.requestRender()
 }
 
 export async function handleEnvCommand(ctx: ReplCommandContext, args: string): Promise<void> {

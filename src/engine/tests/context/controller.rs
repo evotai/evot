@@ -1629,7 +1629,11 @@ async fn auxiliary_snapshot_is_appended_without_polluting_last_summary_and_survi
         }),
     ];
     for _ in 0..20 {
-        messages.push(user_msg(&big_text(300)));
+        messages.push(AgentMessage::Llm(Message::runtime_user(
+            big_text(300),
+            "task_notification",
+            None,
+        )));
         messages.push(assistant_msg(&big_text(300)));
     }
     let usage = UsageSnapshot {
@@ -1694,7 +1698,11 @@ async fn auxiliary_snapshot_is_appended_without_polluting_last_summary_and_survi
         )
         .await;
     for _ in 0..20 {
-        messages.push(user_msg(&big_text(300)));
+        messages.push(AgentMessage::Llm(Message::runtime_user(
+            big_text(300),
+            "task_notification",
+            None,
+        )));
         messages.push(assistant_msg(&big_text(300)));
     }
     let second_usage = UsageSnapshot {

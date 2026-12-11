@@ -21,7 +21,7 @@ const selectorWithQuery = { kind: 'selector' as const, state: createSelectorStat
 const askUser = { kind: 'ask-user' as const, state: { questions: [], currentIndex: 0, answers: {} } as any }
 
 const kinds = (input: Parameters<typeof decideReplControl>[0]) => decideReplControl(input).map(a => a.kind)
-const base = { overlay: none, isLoading: false, hasStream: false, editor, exitHint: false, logMode: false, hasQueuedPrompt: false }
+const base = { overlay: none, isLoading: false, hasStream: false, editor, exitHint: false, hasQueuedPrompt: false }
 
 describe('repl control', () => {
   test('ctrl-c never interrupts a loading stream; esc owns interrupt', () => {
@@ -171,12 +171,8 @@ describe('repl control', () => {
     })).toEqual(['interrupt'])
   })
 
-  test('escape clears editor before exiting log mode', () => {
-    expect(kinds({ ...base, event: { type: 'escape' }, editor: textEditor, logMode: true })).toEqual(['clear-editor'])
-  })
-
-  test('escape exits log mode when editor is empty', () => {
-    expect(kinds({ ...base, event: { type: 'escape' }, logMode: true })).toEqual(['exit-log-mode'])
+  test('escape clears editor before touching anything else', () => {
+    expect(kinds({ ...base, event: { type: 'escape' }, editor: textEditor })).toEqual(['clear-editor'])
   })
 
   test('help pages with navigation keys and closes on other ordinary keys', () => {

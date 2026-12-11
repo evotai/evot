@@ -128,7 +128,7 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
         ...prefixedAskLines(r.question, '  • ').map((text, row) => ({ id: `sys-ask-${i}-question-${row}`, kind: 'system' as const, text })),
         ...prefixedAskLines(r.answer, '    → ').map((text, row) => ({ id: `sys-ask-${i}-answer-${row}`, kind: 'system' as const, text })),
       ])
-      if (!st.logMode) st.conversationTail.append('notice',answerLines.map(l=>l.text).join('\n'))
+      st.conversationTail.append('notice', answerLines.map(l => l.text).join('\n'))
       deps.scrollback.commitLines(answerLines)
     }
     deps.renderer.requestRender()
@@ -159,8 +159,8 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
         deps.unfreezeTerminalTitle()
         if (!transient) {
           const text = '  ⏺ Cancelled.'
-          if (!st.logMode) st.conversationTail.append('notice',text)
-          deps.scrollback.commitSystem('sys-ask-cancel',text)
+          st.conversationTail.append('notice', text)
+          deps.scrollback.commitSystem('sys-ask-cancel', text)
         }
         deps.renderer.requestRender()
         return

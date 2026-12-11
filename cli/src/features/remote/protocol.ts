@@ -122,6 +122,8 @@ export interface RemoteSnapshot {
   expanded?: boolean
   /** Live windowed step checklist (mirrors TUI `stepTray`); older hosts omit it. */
   steps?: RemoteSteps
+  /** Ephemeral `/btw` side-question card (mirrors TUI `aboveInputCard`); older hosts omit it. */
+  btw?: RemoteBtw
   background?: RemoteBackground
   /** TUI queue order and state. Only the submitting page can supply the original preview.
    * No terminal input, expanded text, attachments or private task arguments. */
@@ -146,6 +148,13 @@ export interface RemoteSteps {
   items: readonly RemoteStepItem[]
   earlier?: number
   more?: number
+}
+export interface RemoteBtw {
+  question: string
+  status: 'loading' | 'done' | 'error'
+  answer: string
+  activity?: string
+  error?: string
 }
 export interface RemoteBackgroundTask {
   id: string
@@ -179,6 +188,7 @@ export type RemoteAction = { generation: number } & (
   | { kind: 'stop'; askId?: string }
   | { kind: 'stop-background'; target: string }
   | { kind: 'stop-task'; taskId: string }
+  | { kind: 'dismiss-btw' }
   | { kind: 'send-task-input'; taskId: string; input: string; closeStdin?: boolean }
   | { kind: 'tool-view'; expanded: boolean }
   | { kind: 'select-model'; spec: string; effort?: string; revision: string }
@@ -219,6 +229,7 @@ export function parseRemoteAction(value: unknown): RemoteAction | null {
   if ((kind === 'pull-draft' || kind === 'pull-steer') && draftId) return { kind, generation, draftId }
   if (kind === 'cycle-effort' && plain(revision)) return { kind, generation, revision }
   if (kind === 'suggest') return { kind, generation }
+  if (kind === 'dismiss-btw') return { kind, generation }
   if (kind === 'stop-background' && 'target' in value && typeof value.target === 'string' && /^[0-9a-f]{64}$/.test(value.target))
     return { kind, generation, target: value.target }
   if (kind === 'stop-task' && 'taskId' in value && typeof value.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.taskId))

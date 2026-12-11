@@ -76,7 +76,7 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
     expect(rendered).toContain('⋮ 2 more')
   })
 
-  test('renders all 5 agy status glyphs and skipped count', () => {
+  test('renders solid/hollow step glyphs and skipped/failed counts', () => {
     const steps: StepItem[] = [
       { title: 'A', status: 'done' },
       { title: 'B', status: 'in_progress' },
@@ -86,14 +86,14 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
     ]
     const rendered = blocksToLines(buildStepTrayBlocks(steps, true, 80)).map(stripAnsi).join('\n')
     expect(rendered).toContain('   1/5 steps · 1 skipped · 1 failed')
-    expect(rendered).toContain('  ⎿  ✓ A')
+    expect(rendered).toContain('  ⎿  ● A')
     expect(rendered).toContain('     ● B')
     expect(rendered).toContain('     ○ C')
-    expect(rendered).toContain('     – D')
-    expect(rendered).toContain('     ✗ E')
+    expect(rendered).toContain('     ○ D')
+    expect(rendered).toContain('     ● E')
   })
 
-  test('attaches tree rows directly beneath merged spinner header when attachToSpinner is true', () => {
+  test('attaches tree rows directly beneath unified spinner header when attachToSpinner is true', () => {
     const steps: StepItem[] = [
       { title: 'Run baseline benchmark', status: 'in_progress' },
       { title: 'Implement fix', status: 'pending' },
@@ -104,7 +104,8 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
 
     const spin = setSpinnerPhase(createSpinnerState(), 'executing', 'read')
     const spinnerRow = stripAnsi(formatSpinnerLine(spin, spin.phaseStartedAt + 1200, undefined, { stepPrefix: prefix }))
-    expect(spinnerRow).toContain('⡇  0/3 steps · Reading…')
+    expect(spinnerRow).toContain('0/3 steps · Reading…')
+    expect(spinnerRow).not.toContain('⡇')
 
     const blocks = buildStepTrayBlocks(steps, true, 80, { attachToSpinner: true })
     expect(blocks).toHaveLength(1)
@@ -123,7 +124,7 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
     }))
     const windowedRows = blocksToLines(buildStepTrayBlocks(ten, true, 80, { attachToSpinner: true })).map(stripAnsi)
     expect(windowedRows[0]).toBe('  ⎿  ⋮ 3 earlier')
-    expect(windowedRows[1]).toBe('     ✓ Step 4')
+    expect(windowedRows[1]).toBe('     ● Step 4')
     expect(windowedRows[windowedRows.length - 1]).toBe('     ⋮ 2 more')
   })
 
@@ -177,6 +178,15 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
       { title: 'Patch runner', status: 'in_progress' },
       { title: 'Run checks', status: 'pending' },
     ])
+
+    // Stops at a fresh user prompt (matching agy's `latestChecklist`) so an unfinished
+    // checklist from an earlier request never reappears on subsequent turns.
+    const nextRequest: UIMessage[] = [
+      ...history,
+      { id: 'u-next', role: 'user', text: 'Push to main now', timestamp: 3 },
+      asst('m5', []),
+    ]
+    expect(latestChecklistFromMessages(nextRequest)).toEqual([])
   })
 
   test('deriveLiveProgress rolls back to turn baseline when a speculative update_steps call fails validation', () => {

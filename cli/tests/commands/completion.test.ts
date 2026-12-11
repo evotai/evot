@@ -65,10 +65,11 @@ describe('slash command completion', () => {
   })
 
   test('shows multiple candidates for ambiguous prefix', () => {
-    // /cl could match /clear
-    const result = complete('/cl', 3)
+    // /l matches /loop, /login, and /logout
+    const result = complete('/l', 2)
     expect(result).not.toBeNull()
-    expect(result!.candidates).toContain('/clear')
+    expect(result!.candidates).toContain('/loop')
+    expect(result!.candidates).toContain('/login')
   })
 })
 
@@ -81,7 +82,7 @@ describe('file path completion', () => {
     const text = '/loop check ../evot/xx then report'
     const cursor = '/loop check ../evot/xx'.length
     expect(fileCompletionTarget(text, cursor)).toMatchObject({ word: '../evot/xx', wordStart: '/loop check '.length })
-    for (const text of ['plain prose', '/lo', '/loop', '/model', '/_mem', '/loop 5m run tests']) {
+    for (const text of ['plain prose', '/lo', '/loop', '/model', '/btw', '/loop 5m run tests']) {
       expect(fileCompletionTarget(text, text.length)).toBeNull()
     }
   })
@@ -167,10 +168,9 @@ describe('ghost hints', () => {
     expect(hint).not.toContain('restart')
   })
 
-  test('bare slash offers back only once the session has a fork parent', () => {
+  test('removed /fork and /back stay absent from bare slash hints', () => {
+    expect(getGhostHint('/', 1)).not.toContain('fork')
     expect(getGhostHint('/', 1)).not.toContain('back')
-    expect(getGhostHint('/', 1, { forked: false })).not.toContain('back')
-    expect(getGhostHint('/', 1, { forked: true })).toContain('fork  back  model')
   })
 
   test('removed plan mode is absent from hints and prefix completion', () => {
@@ -179,22 +179,12 @@ describe('ghost hints', () => {
     expect(complete('/pl', 3)).toBeNull()
   })
 
-  test('back stays prefix-completable in a root session', () => {
-    expect(getGhostHint('/ba', 3)).toContain('ck')
-    expect(getGhostHint('/back ', 6)).toContain('<levels>')
-  })
-
   test('short resume prefixes do not advertise hidden restart', () => {
     for (const prefix of ['/re', '/res']) {
       const hint = getGhostHint(prefix, prefix.length)
       expect(hint).toContain('ume')
       expect(hint).not.toContain('restart')
     }
-  })
-
-  test('shows clip all subcommand', () => {
-    expect(getGhostHint('/clip ', 6)).toContain('all')
-    expect(getGhostHint('/clip a', 7)).toBe('ll')
   })
 
   test('shows skill subcommands', () => {
@@ -240,9 +230,7 @@ describe('sub-command completion', () => {
       ['/remote dev', 'devices '],
       ['/remote on', 'on '],
       ['/remote of', 'off '],
-      ['/log sh', 'shot '],
       ['/env li', 'list '],
-      ['/clip a', 'all '],
       ['/help mo', 'model '],
     ] as const) {
       const result = complete(input, input.length)
@@ -286,8 +274,8 @@ describe('sub-command completion', () => {
     // The invariant that broke: the hint advertised a completion Tab could not
     // deliver. Anything the hint offers as literal text must be appliable.
     for (const input of [
-      '/share pub', '/skill re',
-      '/log sh', '/env lo', '/clip a', '/help mo',
+      '/remote dev', '/skill re',
+      '/env lo', '/help mo',
     ]) {
       const hint = getGhostHint(input, input.length)
       // A literal hint has no bracketed candidate list.

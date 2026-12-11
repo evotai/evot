@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { RenderDiagnostics } from '../../../src/term/screen/render-diagnostics.js'
-import { formatLogPaths } from '../../../src/term/command-handlers.js'
 
 function harness(now: { value: number }) {
   const logged: string[] = []
@@ -66,9 +65,7 @@ test('stale scrollback events are throttled and accumulated', () => {
   expect(diagnostics.summary()).toBe('  Render: 0 full redraw(s) with scrollback cleared · 10 stale scrollback row(s) over 4 frame(s)')
 })
 
-test('an uneventful session has no render summary and /log output is unchanged', () => {
+test('an uneventful session has no render summary', () => {
   const { diagnostics } = harness({ value: 0 })
   expect(diagnostics.summary()).toBeNull()
-  expect(formatLogPaths('/tmp/s.screen.log', null, diagnostics.summary())).toBe('  Log: /tmp/s.screen.log')
-  expect(formatLogPaths('/tmp/s.screen.log', '/tmp/run', '  Render: x')).toBe('  Log: /tmp/s.screen.log\n  Renderer run: /tmp/run\n  Render: x')
 })

@@ -1,5 +1,4 @@
 import { commandInventory, resolveCommand } from '../../../commands/index.js'
-import { currentSessionShareMode, type SessionShareMode } from '../../../commands/share.js'
 import { commandSpellings, type SlashHint } from '../../../features/composer/slash-completion.js'
 import { promptInput } from '../../../commands/skill/invocation.js'
 import type { SkillEntry } from '../../../commands/skill/scan.js'
@@ -49,10 +48,9 @@ export function phoneCommands(skills: readonly SkillEntry[]): RemoteCommand[] {
 
 type PhoneSubmission =
   | { kind: 'prompt'; text: string }
-  | { kind: 'share'; mode: SessionShareMode | 'usage' }
+  | { kind: 'btw'; question: string }
   | { kind: 'version' }
   | { kind: 'slash'; text: string; foreground: boolean }
-export const PHONE_SHARE_USAGE = 'Usage on Remote: /share team | private | off | public (current session only)'
 
 /** Re-resolve each submission on the host. The browser's catalog is a hint, not authority. */
 export function phoneSubmission(text: string, skills: readonly SkillEntry[], steer: boolean, photos: boolean): PhoneSubmission {
@@ -64,25 +62,23 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
   const policy = cmd.kind === 'resolved' ? remoteCommandPolicy(cmd.name) : null
   if (cmd.kind === 'resolved' && policy) {
     const { kind } = policy
-    if (steer) throw new RemoteConflict(`Wait for the current run to finish before ${kind === 'share' ? 'sharing' : `running ${cmd.name}`}.`)
+    if (steer && !policy.runSafe) throw new RemoteConflict(`Wait for the current run to finish before running ${cmd.name}.`)
     if (photos) throw new RemoteConflict(`${cmd.name} takes text only. Remove the photos.`)
     const accepted = policy.args === 'any'
       || (policy.args === 'none' ? !cmd.args : !cmd.args || policy.args.includes(cmd.args))
     if (!accepted) throw new RemoteConflict(`Usage: ${policy.usage ?? cmd.name}`)
     switch (kind) {
+      case 'btw': {
+        const question = cmd.args.trim()
+        if (!question) throw new RemoteConflict('Usage: /btw <question>')
+        return { kind: 'btw', question }
+      }
       case 'sandbox':
         // The bare TUI command opens a keyboard selector. The phone needs its output, not the overlay.
         if (!cmd.args || cmd.args.toLowerCase() === 'list') return {kind:'slash',text:'/sandbox list',foreground:true}
         break
       case 'version':
         return { kind }
-      case 'share': {
-        const args = cmd.args.toLowerCase()
-        if (!args || args === 'list') return { kind, mode: 'usage' }
-        const mode = currentSessionShareMode(args)
-        if (mode) return { kind, mode }
-        throw new RemoteConflict(PHONE_SHARE_USAGE)
-      }
       case 'env': {
         const parts = cmd.args.split(/\s+/).filter(Boolean)
         if (parts.some(part => part.toLowerCase() === '--reveal' || part.toLowerCase().startsWith('--reveal='))) {

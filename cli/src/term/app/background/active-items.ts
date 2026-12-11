@@ -80,11 +80,15 @@ export function buildActiveItems(
 
   return live.map((process): ActiveItem => {
     const kind: ActiveItemKind = process.kind === 'timer' ? 'timer' : 'shell'
-    // Match agy's concise strip text: timers read simply as "10m timer" / "20m timer"
-    // (cancel condition & countdown live in L2 detail); shells use flattened command/title.
+    // Match agy CLI's ActiveItemsModel / RenderTaskItem:
+    // - timers read concisely as "10m timer" / "20m timer"
+    // - shells always display the actual executed command flattened onto one line
+    //   (preserving setup/ssh/env flags just like agy), falling back to taskTitle
+    //   only when `command` is empty.
+    const rawCommand = sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim()
     const label = kind === 'timer'
-      ? (sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim() || 'timer')
-      : sanitizeTerminalOutput(taskTitle(process))
+      ? (rawCommand || 'timer')
+      : (rawCommand || sanitizeTerminalOutput(taskTitle(process)))
     const startedAtMs = process.started_at_ms ?? 0
 
     if (kind === 'timer') {

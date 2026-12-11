@@ -36,10 +36,9 @@ export function createPendingQueueState(): PendingQueueState {
   return { entries: [], reservation: null, sequence: 0, chain: 0, target: null, running: false, blocked: false, continuable: false }
 }
 
-/** Where input typed right now belongs: the log fork, else the session, else
- * the not-yet-persisted startup session. */
-export function currentQueueTarget(host: { logMode: ForkedAgent | null; sessionId: string | null; queueStartupTarget: StartupQueueTarget }): QueueTarget {
-  return host.logMode ?? host.sessionId ?? host.queueStartupTarget
+/** Where input typed right now belongs: the session, else the not-yet-persisted startup session. */
+export function currentQueueTarget(host: { sessionId: string | null; queueStartupTarget: StartupQueueTarget }): QueueTarget {
+  return host.sessionId ?? host.queueStartupTarget
 }
 
 /** Read-only projection: rendering never synchronizes or mutates queue state. */

@@ -99,13 +99,8 @@ export function commandChoices(text, commands, models = []) {
 export function helpEntries(view, query = '') {
   const q = String(query ?? '').trim().toLowerCase().replace(/^\//, '');
   const catalog = view?.slashHints?.catalog;
-  const forked = !!view?.slashHints?.forked;
   const raw = catalog?.length
-    ? catalog.filter(c => {
-      if (c.hintWhenForked && !forked && !q) return false;
-      if (c.name === '/_mem' && !q) return false;
-      return c.handler === 'skill' || !!shortcutKind(c.name, view.commands, view.slashHints) || !!remoteLocalCommand(c.name);
-    })
+    ? catalog.filter(c => c.handler === 'skill' || !!shortcutKind(c.name, view.commands, view.slashHints) || !!remoteLocalCommand(c.name))
     : (view?.commands ?? []).map(c => ({
       name: c.name, description: c.description || '', arguments: c.arguments,
       handler: c.shortcut ? 'builtin' : 'skill', aliases: [],

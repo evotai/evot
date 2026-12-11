@@ -925,14 +925,14 @@ describe('BackgroundTerminals.reclaimTurn', () => {
 describe('BackgroundTerminals.guardSessionSwitch', () => {
   test('warns once while work is live, then lets the repeat through', () => {
     const h = harness({ processes: [proc()] })
-    expect(h.controller.guardSessionSwitch('/clear')).toBe(true)
+    expect(h.controller.guardSessionSwitch('/new')).toBe(true)
     expect(h.texts().join('\n')).toContain('ctrl+t to manage')
-    expect(h.controller.guardSessionSwitch('/clear')).toBe(false)
+    expect(h.controller.guardSessionSwitch('/new')).toBe(false)
   })
 
   test('an idle session is never gated', () => {
     const h = harness({ processes: [proc({ status: 'completed', exit_code: 0 })] })
-    expect(h.controller.guardSessionSwitch('/clear')).toBe(false)
+    expect(h.controller.guardSessionSwitch('/new')).toBe(false)
   })
 })
 

@@ -40,7 +40,7 @@ export function createSuggestController(st: ReplState, deps: SuggestDeps): Sugge
   function composerPolicy() {
     const interaction = deps.runInteraction.snapshot(deps.runInteractionInput())
     return resolveComposerGuidance({ interaction,
-      mode: st.logMode ? 'log' : 'normal',
+      mode: 'normal',
       queuedCount: visiblePendingEntries(st.pendingQueue, currentQueueTarget(st)).length })
   }
   // Explicit Tab can wait for referenced image bytes without blocking input.
@@ -82,7 +82,7 @@ export function createSuggestController(st: ReplState, deps: SuggestDeps): Sugge
       execution: st.isLoading ? (toolWait ? 'waiting'
         : ['retrying', 'quota_waiting', 'outage_waiting'].includes(st.spinnerState.phase) ? 'retrying' : 'running')
         : loop?.active || background.length > 0 ? 'waiting' : 'idle',
-      mode: st.logMode ? 'log' : 'normal',
+      mode: 'normal',
       queued: visiblePendingEntries(st.pendingQueue, currentQueueTarget(st)).length,
       background: background.length,
       activities: activeWork(background, loop, deps.loopSession.runInFlight),

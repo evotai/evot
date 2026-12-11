@@ -111,21 +111,21 @@ describe('decideSessionSwitch', () => {
   })
 
   test('first attempt warns and names the escape hatch', () => {
-    const decision = decideSessionSwitch({ command: '/clear', running: 2, warnedFor: null })
+    const decision = decideSessionSwitch({ command: '/new', running: 2, warnedFor: null })
     expect(decision.kind).toBe('warn')
     if (decision.kind !== 'warn') return
     expect(decision.running).toBe(2)
     expect(decision.message).toContain('2 background terminals still running')
-    expect(decision.message).toContain('repeat /clear to switch anyway')
+    expect(decision.message).toContain('repeat /new to switch anyway')
   })
 
   test('repeating the same command proceeds, so a wedged task cannot trap the user', () => {
-    expect(decideSessionSwitch({ command: '/clear', running: 2, warnedFor: '/clear' }))
+    expect(decideSessionSwitch({ command: '/new', running: 2, warnedFor: '/new' }))
       .toEqual({ kind: 'proceed' })
   })
 
   test('a warning for one command does not clear the gate for another', () => {
-    expect(decideSessionSwitch({ command: '/resume', running: 1, warnedFor: '/clear' }).kind)
+    expect(decideSessionSwitch({ command: '/resume', running: 1, warnedFor: '/new' }).kind)
       .toBe('warn')
   })
 

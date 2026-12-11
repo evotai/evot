@@ -6,6 +6,7 @@ import type { TaskSession } from '../../features/task/session.js'
 import { isBackgroundPanelShortcut } from '../app/background/background-panel.js'
 import { blurActiveItems, decideActiveItemsKey, reconcileActiveItemsNav } from '../app/background/active-items.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import type { BtwController } from '../app/btw/session.js'
 import { type ReplControlAction, decideReplControl } from '../app/composer/repl-control.js'
 import type { createQueueEdit } from '../app/queue/queue-edit.js'
 import { isQueueManageShortcut } from '../app/queue/queue-manage.js'
@@ -41,6 +42,7 @@ export interface KeysDeps {
   readonly remoteCtl: RemoteController
   readonly asks: AskController
   readonly backgroundTerminals: BackgroundTerminals
+  readonly btw?: BtwController
   readonly cleanup: () => void
   readonly commandWindow: CommandWindowController
   readonly composer: ComposerController
@@ -217,6 +219,18 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
       if (deps.backgroundTerminals.handlePanelKey(panelEvent)) return
     }
 
+    // Coordinate `/btw` card gestures before generic REPL controls (matching agy's `btw.go`):
+    // - Esc cancels/dismisses the card without interrupting the active main run.
+    // - Enter on an empty composer dismisses a settled `/btw` card cleanly.
+    // - Tab on an empty composer expands/collapses a long `/btw` answer.
+    const btwSnap = st.overlay.kind === 'none' ? deps.btw?.snapshot() : null
+    if (btwSnap) {
+      if (event.type === 'escape' && deps.btw?.dismiss()) return
+      const editorEmpty = !getEditorText(st.editor).trim() && !st.editor.completion && !deps.pendingImages.size
+      if (editorEmpty && event.type === 'enter' && btwSnap.status !== 'loading' && deps.btw?.dismiss()) return
+      if (editorEmpty && event.type === 'tab' && deps.btw?.toggleExpanded()) return
+    }
+
     const actions = decideReplControl({
       event,
       overlay: st.overlay,
@@ -224,7 +238,6 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
       hasStream: st.streamRef !== null,
       editor: st.editor,
       exitHint: st.exitHint,
-      logMode: st.logMode !== null,
       hasQueuedPrompt: deps.queueEdit.entries().length > 0,
       isCompacting: deps.manualCompaction.active,
       interaction: deps.runInteraction.snapshot(deps.runCtl.runInteractionInput()),
@@ -409,10 +422,6 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         deps.renderer.requestRender()
         return true
       }
-      case 'exit-log-mode':
-        deps.slashCtl.leaveLogMode()
-        deps.renderer.requestRender()
-        return true
       case 'selector-key':
         deps.selectorKeys.handleSelectorKey(
           event.type === 'scroll-up' ? { type: 'up' } : event.type === 'scroll-down' ? { type: 'down' } : event,

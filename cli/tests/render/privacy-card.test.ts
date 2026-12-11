@@ -1,6 +1,5 @@
 import { beforeEach, expect, test } from 'bun:test'
 
-import { runShareCommand, type ShareContext } from '../../src/commands/share.js'
 import type { CloudPushResult, SessionMeta } from '../../src/native/index.js'
 import { parsePrivacyStop } from '../../src/render/privacy-notice.js'
 import { classifyProviderFailure } from '../../src/render/provider-error.js'
@@ -134,30 +133,6 @@ test('unavailable masking says nothing was sent and how to get out', () => {
   expect(card.at(-1)).toContain('/privacy off')
   expect(card.at(-1)).toContain('only disables request masking after configuration loads')
   expect(card.at(-1)).toContain('settings.json or rules/*.json')
-})
-
-test('/share shows the card when privacy blocks the upload', async () => {
-  const lines: OutputLine[] = []
-  const output: string[] = []
-  const ctx: ShareContext = {
-    agent: {
-      listSessions: async () => [] as SessionMeta[],
-      cloudShareSession: async () => { throw new Error(`configuration error: ${BLOCKED_SYNC}`) },
-      cloudUnshareSession: async () => {},
-      cloudPushSession: async () => { throw new Error('unused') },
-      cloudForkRemoteSession: async () => { throw new Error('unused') },
-      importSharedSession: async () => { throw new Error('unused') },
-    },
-    openShareList: async () => {},
-    getSessionId: () => 'session',
-    commitSystem: (_, text) => output.push(text),
-    commitLines: committed => lines.push(...committed),
-    requestRender() {},
-  }
-  await runShareCommand(ctx, 'public')
-  expect(lines[0]!.text).toBe('⊘ privacy  blocked share')
-  expect(texts(lines).join('\n')).toContain('/privacy EMAIL mask, then /share again')
-  expect(output.some(text => text.startsWith('Share failed'))).toBe(false)
 })
 
 test('background sync reports a privacy block once, not after every run', async () => {

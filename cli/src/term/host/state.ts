@@ -105,8 +105,6 @@ export interface ReplState {
   /** Fork ancestry of the current session, root → current; for exit hints. */
   lastLineage: SessionMeta[]
   nextBackgroundLineId: number
-  logMode: ForkedAgent | null
-  logDiscardTarget: ForkedAgent | null
   exitHint: boolean
   exitHintTimer: ReturnType<typeof setTimeout> | null
   activeItemsNav: ActiveItemsNavState
@@ -267,8 +265,6 @@ export function createReplState(model: string, cwd: string): ReplState {
     peerCommittedPromptKey: null,
     lastLineage: [],
     nextBackgroundLineId: 1,
-    logMode: null,
-    logDiscardTarget: null,
     exitHint: false,
     exitHintTimer: null,
     activeItemsNav: createActiveItemsNavState(),

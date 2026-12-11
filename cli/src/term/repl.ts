@@ -20,6 +20,8 @@ import { getSkillEntries } from '../commands/skill/scan.js'
 import { promptInput } from '../commands/skill/invocation.js'
 import { RendererTrace } from './diagnostics/renderer-trace.js'
 import { BannerCache } from './widgets/banner-cache.js'
+import { TerminalProgressBar } from './widgets/progress-bar.js'
+import { BtwController } from './app/btw/session.js'
 import { createAdSlotState, triggerAdSlot } from './viewmodel/ad-slot.js'
 import { HistoryRenderCache } from './viewmodel/history-cache.js'
 import { Committer } from './screen/committer.js'
@@ -233,6 +235,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       get setTerminalTitle() { return setTerminalTitle },
     get suggestionTaskWait() { return suggestionTaskWait },
     get terminalTitle() { return terminalTitle },
+    get progressBar() { return progressBar },
+    get btw() { return btw },
       get pendingImages() { return pendingImages },
       get asks() { return asks },
     get cloudCtl() { return cloudCtl },
@@ -347,12 +351,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     },
     notify: message => { scrollback.commitSystem('sys-queue', `  ${message}`); renderer.requestRender() },
     runQueued: async entry => {
-      if (typeof entry.target === 'object' && entry.target !== null && !('startup' in entry.target)) {
-        await slashCtl.runLogQuery(entry.target, entry.expandedText, entry.contentJson)
-      } else {
-        const extension = taskSession.followUpExtension(st.sessionId)
-        await runCtl.runQuery(entry.expandedText, entry.contentJson, undefined, extension)
-      }
+      const extension = taskSession.followUpExtension(st.sessionId)
+      await runCtl.runQuery(entry.expandedText, entry.contentJson, undefined, extension)
     },
     requestRender: () => renderer.requestRender(),
   })
@@ -371,6 +371,27 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     requestRender: () => renderer.requestRender(),
   })
   const terminalTitle = new TerminalTitle(agent.cwd, () => ownedDashboardPort(st.serverState), () => st.gatewayLabel)
+  const progressBar = new TerminalProgressBar()
+  const btw = new BtwController({
+    fork: systemPrompt => agent.fork(systemPrompt),
+    contextSnapshot: () => {
+      const parts: string[] = []
+      const recent = st.conversationTail.view(false)
+        .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text.trim())
+        .slice(-12)
+      for (const msg of recent) {
+        parts.push(`[${msg.role}]\n${msg.text.trim()}`)
+      }
+      if (st.activePrompt?.text) {
+        parts.push(`[active user request]\n${st.activePrompt.text}`)
+      }
+      if (st.liveSteps.length > 0) {
+        parts.push(`[active steps]\n${st.liveSteps.map(s => `- [${s.status}] ${s.title}`).join('\n')}`)
+      }
+      return parts.join('\n\n')
+    },
+    onChange: () => renderer.requestRender(),
+  })
   const setTerminalTitle = terminalTitle.set.bind(terminalTitle)
   const freezeTerminalTitle = terminalTitle.freeze.bind(terminalTitle)
   const loopSession = new LoopSession({
@@ -506,24 +527,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     cloudLabel(cloudSessions.stateFor(session), session.cloud?.visibility, session.cloud?.team)
   const replCommands: ReplCommandContext = {
     agent,
-    flushShareNotices: () => shareNotices.flush(),
-    withShareChange: (sid, change) => cloudSessions.withShareChange(sid, change),
-    isBusy: () => st.isLoading,
-    // `/share` is the sessions list narrowed to cloud rows: one list, one
-    // set of keys, rather than a second selector to learn.
-    openShareList: async () => { sessionCtl.invalidateResumeSessionCache(); sessionCtl.openResumeSelector(undefined, { cloudOnly: true }) },
-    openShareLinks: sessionCtl.openShareLinks,
-    cloudAcknowledged: (sid, result) => {
-      cloudSessions.acknowledge(sid, result)
-      sessionCtl.invalidateResumeSessionCache()
-      if (sid === st.sessionId) void sessionCtl.refreshForkTrail(sid).then(() => renderer.requestRender())
-    },
-    cloudForgotten: sid => {
-      cloudSessions.forget(sid)
-      sessionCtl.invalidateResumeSessionCache()
-      if (sid === st.sessionId) void sessionCtl.refreshForkTrail(sid).then(() => renderer.requestRender())
-    },
-    resumeSession: async session => { await sessionCtl.resumeSession(session) },
     getSessionId: () => st.sessionId,
     getCompactLines: () => compactLines,
     getConfigInfo: () => st.configInfo ?? null,
@@ -544,7 +547,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   const suggestions = new PromptSuggestion({
     // Only session/mode/composer changes invalidate explicit input assistance;
     // foreground run ownership and progress are deliberately not part of it.
-    key: () => `${st.suggestionContextId}:${!!st.logMode}`,
+    key: () => `${st.suggestionContextId}`,
     eligible: suggest.suggestionInputReady,
     automaticEligible: suggest.automaticSuggestionEligible,
     context: () => suggestionContext.snapshot(suggest.liveWorkflowRuntime()),
@@ -657,7 +660,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     sessionCtl.invalidateResumeSessionCache()
   }
   const sessionSync = new SessionTranscriptSync({
-    isBusy: () => st.isLoading || manualCompaction.active || st.logMode !== null,
+    isBusy: () => st.isLoading || manualCompaction.active,
     onBatch: applyExternalTranscriptBatch,
   })
   resources.add(() => sessionSync.dispose())
@@ -666,7 +669,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       try { return privateSocketDirectory(remoteHome()) } catch { return null }
     },
     selfTerminalId: () => st.terminalBus?.id ?? null,
-    isLocalBusy: () => st.isLoading || manualCompaction.active || st.logMode !== null,
+    isLocalBusy: () => st.isLoading || manualCompaction.active,
     onUpdate: (live, peerFinished) => {
       if (st.destroyed) return
       const prev = st.peerLive
@@ -687,7 +690,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       renderer.requestRender()
     },
     onSuggestion: suggestion => {
-      if (st.destroyed || st.isLoading || manualCompaction.active || st.logMode !== null) return
+      if (st.destroyed || st.isLoading || manualCompaction.active) return
       suggestions.adoptPlaceholder(suggestion)
     },
   })
@@ -1042,6 +1045,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     terminal.stop()
     st.inputBuffer = null
     setTerminalTitle()
+    btw.dismiss()
+    progressBar.clear()
     renderer.destroy()
     rendererTrace.close()
     // Every exit path ends in fastExit, which skips Rust Drop impls and async

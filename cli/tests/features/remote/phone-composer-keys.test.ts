@@ -135,23 +135,23 @@ function menuHarness(view: object, pickers: unknown = null) {
 test('the command panel opens while the first word or one argument is typed; prose stays inline', () => {
   const view = {slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
   const {panel, draft, commands, type, press, labels} = menuHarness(view)
-  type('/sha')
-  expect(panel.hidden).toBe(false); expect(labels()).toEqual(['share']) // the slash is already in the draft
-  type('/share pu')
-  expect(panel.hidden).toBe(false); expect(commands.hint).toBe(''); expect(labels()).toEqual(['public'])
+  type('/rem')
+  expect(panel.hidden).toBe(false); expect(labels()).toEqual(['remote']) // the slash is already in the draft
+  type('/remote de')
+  expect(panel.hidden).toBe(false); expect(commands.hint).toBe(''); expect(labels()).toEqual(['devices'])
   expect(press('Enter')).toBe(true)
-  expect(draft.value).toBe('/share public '); expect(panel.hidden).toBe(true)
-  type('/share public')
+  expect(draft.value).toBe('/remote devices '); expect(panel.hidden).toBe(true)
+  type('/remote devices')
   expect(press('Enter')).toBe(false) // a fully typed choice runs as typed
-  type('/share ')
-  expect(labels()).toEqual(['public','team','private','off','list'])
+  type('/remote ')
+  expect(labels()).toEqual(['on','off','devices'])
   expect(press('ArrowDown')).toBe(true); expect(press('Enter')).toBe(true)
-  expect(draft.value).toBe('/share team '); expect(panel.hidden).toBe(true)
-  type('/share pr'); expect(commands.dismiss()).toBe(true); expect(panel.hidden).toBe(true)
-  expect(draft.value).toBe('/share pr')
-  type('/share p'); expect(panel.hidden).toBe(false) // editing reopens it
-  type('/share pu with more words'); expect(panel.hidden).toBe(true)
-  type('note\n/share pu'); expect(panel.hidden).toBe(true)
+  expect(draft.value).toBe('/remote off '); expect(panel.hidden).toBe(true)
+  type('/remote o'); expect(commands.dismiss()).toBe(true); expect(panel.hidden).toBe(true)
+  expect(draft.value).toBe('/remote o')
+  type('/remote of'); expect(panel.hidden).toBe(false) // editing reopens it
+  type('/remote on with more words'); expect(panel.hidden).toBe(true)
+  type('note\n/remote on'); expect(panel.hidden).toBe(true)
 })
 
 test('picker commands list their choices in the same panel, and a row runs its action', () => {

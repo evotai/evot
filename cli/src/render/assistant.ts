@@ -1,5 +1,6 @@
 import { buildAssistantLines, buildThinkingLines, buildToolCard, type OutputLine } from './output.js'
-import type { UIAssistantBlock } from './message-types.js'
+import { buildExploreGroupCard, isExploreToolName } from './tool-group.js'
+import type { UIAssistantBlock, UIToolCall } from './message-types.js'
 
 function isProgressMetaToolName(name: string): boolean {
   const n = name.toLowerCase()
@@ -76,14 +77,42 @@ export function assistantContentToOutputLines(
     )
   }
 
-  // Hide internal progress meta-tools (`update_steps`, `update_focus`) in
-  // compact mode because their live state already renders in the stepTray and
-  // spinner. Regular tool calls keep their individual evot tool cards.
-  return ordered.flatMap((block, index) => {
+  // Compact mode: hide internal progress meta-tools (`update_steps`, `update_focus`)
+  // and group 2+ consecutive read-only explore calls into one scannable card while
+  // keeping commands (`bash`) and mutations (`edit`, `write`) as independent cards.
+  const out: OutputLine[] = []
+  let i = 0
+  while (i < ordered.length) {
+    const block = ordered[i]!
     if (block.type === 'tool_call' && isProgressMetaToolName(block.toolCall.name)) {
-      return []
+      i++
+      continue
     }
-    return renderBlockCached(block, false, streaming && index === last)
-  })
+    if (block.type === 'tool_call' && isExploreToolName(block.toolCall.name)) {
+      const group: UIToolCall[] = [block.toolCall]
+      let j = i + 1
+      while (j < ordered.length) {
+        const next = ordered[j]!
+        if (next.type === 'tool_call' && isProgressMetaToolName(next.toolCall.name)) {
+          j++
+          continue
+        }
+        if (next.type === 'tool_call' && isExploreToolName(next.toolCall.name)) {
+          group.push(next.toolCall)
+          j++
+          continue
+        }
+        break
+      }
+      if (group.length >= 2) {
+        out.push(...buildExploreGroupCard(group))
+        i = j
+        continue
+      }
+    }
+    out.push(...renderBlockCached(block, false, streaming && i === last))
+    i++
+  }
+  return out
 }
 

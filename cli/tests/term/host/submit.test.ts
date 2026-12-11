@@ -185,7 +185,7 @@ for (const kind of ['text', 'mixed-image', 'image-only']) {
 }
 
 for (const busy of [false, true]) {
-  test.each(['/log', '/version', '/_mem', '/help'])('inspection command %s preserves suggestions (busy=' + busy + ')', text => {
+  test.each(['/version', '/help', '/btw what port?'])('inspection command %s preserves suggestions (busy=' + busy + ')', text => {
     const h = harness(text)
     h.st.isLoading = busy
     if (busy) h.ctl.handleLoadingEnter()
@@ -195,7 +195,7 @@ for (const busy of [false, true]) {
   })
 }
 
-test.each(['/model', '/resume', '/skill list', '/typo', '/new', '/log analyze this'])('local command %s owns its own suggestion lifecycle', text => {
+test.each(['/model', '/resume', '/skill list', '/typo', '/new'])('local command %s owns its own suggestion lifecycle', text => {
   const h = harness(text)
   h.st.isLoading = false
   h.ctl.submitDraft()
@@ -204,10 +204,10 @@ test.each(['/model', '/resume', '/skill list', '/typo', '/new', '/log analyze th
 })
 
 test('a blocked command does not cancel the running turn’s suggestions', () => {
-  const h = harness('/clear')
+  const h = harness('/compact')
   h.ctl.handleLoadingEnter()
   expect(h.notices[0]).toContain("Commands don't queue")
-  expect(getEditorText(h.st.editor)).toBe('/clear')
+  expect(getEditorText(h.st.editor)).toBe('/compact')
   expect(h.calls).not.toContain('cancel suggestion')
 })
 
@@ -216,25 +216,6 @@ test('suggestions are invalidated after steering is accepted, not just attempted
   h.ctl.handleLoadingEnter()
   expect(h.native.calls).toEqual(['steering'])
   expect(h.calls).toContain('cancel suggestion')
-})
-
-test('idle Enter in log mode preserves structured attachments like queued follow-ups', () => {
-  const h = harness('inspect [Image #1]')
-  h.st.isLoading = false; h.st.streamRef = null
-  h.st.logMode = {} as NonNullable<ReplState['logMode']>
-  h.ready()
-  h.ctl.submitDraft()
-  expect(h.logQueries).toEqual([{ text: '', contentJson: JSON.stringify(h.blocks) }])
-  expect(h.history).toEqual(['inspect [Image #1]'])
-  expect(getEditorText(h.st.editor)).toBe('')
-})
-
-test('Remote follow-up submission in log mode routes to runLogQuery instead of the main session', () => {
-  const h = harness('')
-  h.st.isLoading = false; h.st.streamRef = null
-  h.st.logMode = {} as NonNullable<ReplState['logMode']>
-  h.ctl.submitConversationText('why did it stall?', 'send')
-  expect(h.logQueries).toEqual([{ text: 'why did it stall?', contentJson: undefined }])
 })
 
 test('busy Enter remains steering and foreground reclaim, never a follow-up', () => {

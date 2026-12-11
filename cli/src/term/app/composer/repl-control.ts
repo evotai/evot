@@ -12,7 +12,6 @@ export type ReplControlInput = {
   hasStream: boolean
   editor: EditorState
   exitHint: boolean
-  logMode: boolean
   hasQueuedPrompt: boolean
   isCompacting?: boolean
   /**
@@ -40,7 +39,6 @@ export type ReplControlAction =
   | { kind: 'close-overlay' }
   | { kind: 'help-page'; delta: -1 | 1 }
   | { kind: 'scroll-transcript'; move: number | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'top' | 'bottom' }
-  | { kind: 'exit-log-mode' }
   | { kind: 'selector-key' }
   | { kind: 'ask-key' }
   | { kind: 'toggle-expanded' }
@@ -50,7 +48,7 @@ export type ReplControlAction =
   | { kind: 'normal-key' }
 
 export function decideReplControl(input: ReplControlInput): ReplControlAction[] {
-  const { event, overlay, isLoading, hasStream, editor, exitHint, logMode, hasQueuedPrompt, isCompacting, canReclaimTurn } = input
+  const { event, overlay, isLoading, hasStream, editor, exitHint, hasQueuedPrompt, isCompacting, canReclaimTurn } = input
   const actions: ReplControlAction[] = []
   const interaction = input.interaction ?? resolveRunInteraction({
     active: isLoading || Boolean(isCompacting), owner: hasStream || isCompacting ? input : null,
@@ -84,7 +82,6 @@ export function decideReplControl(input: ReplControlInput): ReplControlAction[] 
     const kind = composerEscape({pending:hasQueuedPrompt, running:isLoading, draft:!isEditorEmpty(editor),
       interrupt:interaction.interruptTarget, stopping:interaction.backgroundStopping})
     if (kind) return actions.concat({ kind })
-    if (logMode && !interaction.backgroundStopping) return actions.concat({ kind: 'exit-log-mode' })
     return actions
   }
 

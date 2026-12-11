@@ -463,6 +463,19 @@ html.remote-shell[data-theme="light"] .remote-dialog::backdrop { background:#0f1
 .step-tray-row[data-status="pending"] .step-tray-glyph { color:var(--muted); }
 .step-tray-row[data-status="meta"] .step-tray-title { color:var(--muted); }
 .run-line[data-has-steps] #status { color:var(--accent); }
+/* Ephemeral `/btw` side-question card matching TUI left-rail card grammar. */
+.btw-card { display:grid; gap:4px; max-width:var(--composer-width); width:100%; margin:0 auto 6px; padding:6px 10px 6px 12px; border-left:3px solid var(--accent); border-radius:0 8px 8px 0; background:var(--surface-subtle); font-size:12.5px; line-height:1.45; }
+.btw-card[data-status="error"] { border-left-color:var(--red); }
+.btw-card-head { display:flex; align-items:center; gap:6px; min-width:0; }
+.btw-card-label { flex:none; font-weight:600; color:var(--accent); }
+.btw-card[data-status="error"] .btw-card-label { color:var(--red); }
+.btw-card-sep { flex:none; color:var(--faint); }
+.btw-card-question { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
+.btw-card-dismiss { flex:none; padding:2px 8px; border:1px solid var(--border-subtle); border-radius:6px; background:transparent; color:var(--muted); font:inherit; font-size:11.5px; cursor:pointer; }
+.btw-card-dismiss:is(:hover,:focus-visible) { background:var(--surface-hover); color:var(--ink); }
+.btw-card-body { max-height:30dvh; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ink); }
+.btw-card-body[data-tone="muted"] { color:var(--muted); }
+.btw-card-body[data-tone="error"] { color:var(--red); }
 .remote-page .composer-row { gap:4px; } .remote-page .composer-tools { flex:1 1 auto; gap:2px; min-width:0; } .remote-page .composer-trailing { flex:none; gap:4px; }
 /* Model and thinking level read as one pill: "Fable 5.2 · High ⌄".
    Reset app.css's global label margin/weight so button and label share one baseline. */

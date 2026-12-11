@@ -6,7 +6,6 @@ import { busySubmissionAction } from '../app/queue/busy-submission.js'
 import type { createQueueEdit } from '../app/queue/queue-edit.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { PromptSuggestion } from '../app/suggestion/index.js'
-import { formatLogPaths } from '../command-handlers.js'
 import type { RendererTrace } from '../diagnostics/renderer-trace.js'
 import type { ScreenLog } from '../diagnostics/screen-log.js'
 import type { RunController } from './run.js'
@@ -147,10 +146,6 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       ...images.map(image => ({ type: 'image', mimeType: image.mimeType, source: { type: 'base64', data: image.data } })),
     ]) : undefined
     if (mode === 'send') {
-      if (st.logMode) {
-        void deps.slashCtl.runLogQuery(st.logMode, contentJson ? '' : (modelText || label), contentJson, display, images.length ? phoneDraftId : undefined)
-        return
-      }
       startTurn(display, modelText || label, contentJson, images.length ? phoneDraftId : undefined)
       return
     }
@@ -294,17 +289,6 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       deps.queueEdit.saveQueueEdit(expandedText)
       return
     }
-    if (action === 'show_log') {
-      deps.clearAll()
-      const logPath = deps.screenLog.filePath
-      if (logPath) {
-        const text = formatLogPaths(logPath, deps.rendererTrace.filePath, deps.renderDiagnostics.summary())
-        deps.scrollback.commitSystem('sys-log', text ?? `  Log: ${logPath}`)
-      }
-      else deps.scrollback.commitSystem('sys-log', '  No active screen log.')
-      deps.renderer.requestRender()
-      return
-    }
 
     if (action === 'run_local_command') {
       if (historyText) deps.saveInputHistory(historyText)
@@ -355,7 +339,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     }
     if (modelText === null) {
       deps.slashCtl.handleSlashInput(input)
-    } else if (!st.logMode && !imageBlocks && input.startsWith('!') && input.slice(1).trim().length > 0) {
+    } else if (!imageBlocks && input.startsWith('!') && input.slice(1).trim().length > 0) {
       // User-initiated `!command` runs locally in the background without burning
       // an LLM turn, appearing in the inline active items tray & `/tasks` as `Type: User`.
       const cmd = input.slice(1).trim()
@@ -371,9 +355,6 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
           deps.renderer.requestRender()
         }
       })
-    } else if (st.logMode) {
-      // Preserve structured content on the initial fork query as on follow-ups.
-      deps.slashCtl.runLogQuery(st.logMode, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)
     } else {
       startTurn(historyText, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)
     }

@@ -12,13 +12,15 @@ import type { SessionTranscriptSync } from '../app/session/session-sync.js'
 import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { ShareNotices } from '../../session/share-notices.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
-import { advanceLiveProgress, isStepTrayOpen, type LiveProgressTracker } from '../app/progress/step-tray.js'
+import type { BtwController } from '../app/btw/session.js'
+import { advanceLiveProgress, type LiveProgressTracker } from '../app/progress/step-tray.js'
 import { assistantToolCalls } from '../app/run/assistant-content.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { RunInteraction, RunInteractionInput } from '../app/run/run-interaction.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
 import { createStreamMachineState, finishStreaming, reduceRunEvent } from '../app/run/stream.js'
+import { createDripScheduler } from '../app/run/text-drip.js'
 import type { SuggestionContext } from '../app/suggestion/context.js'
 import type { PromptSuggestion, TaskWaitSuggestion } from '../app/suggestion/index.js'
 import type { RendererTrace } from '../diagnostics/renderer-trace.js'
@@ -45,6 +47,7 @@ export interface RunDeps {
   readonly agent: Agent
   readonly asks: AskController
   readonly backgroundTerminals: BackgroundTerminals
+  readonly btw?: BtwController
   readonly cloudCtl: CloudController
   readonly cloudSessions: CloudSessionSync
   readonly committer: Committer
@@ -185,7 +188,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
   }
 
   function requestModelHandoff(spec: string, effort?: string): boolean {
-    if (!st.isLoading || st.logMode) return false
+    if (!st.isLoading) return false
     const stream = st.streamRef
     if (!stream) {
       // Starting the query is asynchronous. Bind the choice to the stream
@@ -234,10 +237,13 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // newly completed background work when the engine reads the result.
     const newPrompt = Boolean(text || contentJson || prebuiltStream)
     if (newPrompt) {
-      if (!isStepTrayOpen(st.liveSteps, true)) {
-        st.liveSteps = []
-      }
+      // Match agy's `latestChecklist`: a fresh user message always starts a
+      // clean step slate instead of resurrecting an old/unfinished checklist
+      // from an earlier request. Notification-only wakeups (`newPrompt === false`)
+      // continue the same request and keep its checklist intact.
+      st.liveSteps = []
       st.liveFocus = null
+      deps.btw?.dismissIfSettled()
       deps.backgroundTerminals.beginRun()
     }
     let progressTracker: LiveProgressTracker = {
@@ -308,12 +314,49 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       deps.screenLog.bind(stream.sessionId)
       deps.rendererTrace.bind(stream.sessionId)
 
-      for await (const event of stream) {
-        if (st.destroyed || !ownsRun(generation)) break
-        if (!st.streamMachine) break
-        if (!st.logMode) st.conversationTail.updatedAt = Date.now()
+      // Smooth bursty assistant text deltas across frames while flushing
+      // synchronously on every tool call, phase change, or turn boundary.
+      let dripTemplate: Record<string, unknown> | null = null
+      const textDrip = createDripScheduler((chunk) => {
+        if (st.destroyed || !ownsRun(generation) || !st.streamMachine || !dripTemplate) return
+        const synthetic = {
+          ...dripTemplate,
+          payload: { ...(dripTemplate.payload as Record<string, unknown>), delta: chunk },
+        } as unknown as Parameters<typeof reduceRunEvent>[1]
+        const update = reduceRunEvent(st.streamMachine, synthetic, {
+          termRows: deps.renderer.termRows,
+          cloudProvider: deps.cloudCtl.activeProviderIsCloud(),
+          privacyDetail: () => deps.privacyFeed.lastBlocked(st.sessionId),
+        })
+        st.streamMachine = update.state
+        st.appState = update.state.appState
+        st.spinnerState = update.state.spinnerState
+        deps.renderer.requestRender()
+      })
 
-        if (isHostToolEvent(event)) {
+      try {
+        for await (const event of stream) {
+          if (st.destroyed || !ownsRun(generation)) break
+          if (!st.streamMachine) break
+          st.conversationTail.updatedAt = Date.now()
+
+          if (
+            !isHostToolEvent(event)
+            && event.kind === 'assistant_delta'
+            && event.payload?.content_type === 'text'
+            && typeof event.payload?.delta === 'string'
+          ) {
+            const prevIdx = (dripTemplate?.payload as Record<string, unknown> | undefined)?.content_index
+            if (dripTemplate && prevIdx !== event.payload.content_index) textDrip.flush()
+            dripTemplate = event as unknown as Record<string, unknown>
+            deps.runThinking.observe(event)
+            deps.suggestionContext.observe(event)
+            textDrip.enqueue(event.payload.delta)
+            continue
+          }
+          textDrip.flush()
+
+          if (isHostToolEvent(event)) {
           deps.suggestions.cancelAutomatic()
           showHostStep(generation, event.payload.tool_name)
           const response = await dispatchHostToolCall(
@@ -452,7 +495,11 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
           deps.screenLog.logLines(rendered)
         }
 
-        if (update.rerenderStatus) deps.renderer.requestRender()
+          if (update.rerenderStatus) deps.renderer.requestRender()
+        }
+        textDrip.flush()
+      } finally {
+        textDrip.dispose()
       }
 
       if (!ownsRun(generation)) return false

@@ -3,6 +3,7 @@ import { questionPanel } from './phone-ask.js';
 import { inlineCommandGhost, installTouchDraft } from './phone-draft.js';
 import { backgroundPanel } from './phone-background.js';
 import { stepTray } from './phone-steps.js';
+import { btwCard } from './phone-btw.js';
 import { runInterrupt } from './phone-interrupt.js';
 import { turnStartFeedback } from './phone-turn-start.js';
 import { registerActivityMarks } from './phone-activity.js';
@@ -88,6 +89,10 @@ function selectTarget(id, session) {
   terminal = nav.target?.terminal ?? null;
 }
 const steps = stepTray($('stepTray'));
+const btw = btwCard($('btwCard'), () => {
+  if (!view || !token) return;
+  void action({ kind: 'dismiss-btw' });
+});
 const background = backgroundPanel(
   document,
   () => {
@@ -262,6 +267,7 @@ function paired(yes) {
     clearOutbox(); photos.clear();
     background.render(null);
     steps.render(null);
+    btw.render(null);
     place(null);
     $('threadTitle').textContent = 'evot remote';
     $('history').replaceChildren();
@@ -280,6 +286,7 @@ function paired(yes) {
     $('welcome').hidden = true;
     background.render(null);
     steps.render(null);
+    btw.render(null);
     place(null);
     $('threadTitle').textContent = 'Session';
     $('chatLoading').hidden = false;
@@ -393,6 +400,7 @@ function render(s) {
     $('draft').value = ''; $('draft').rows = 1; clearOutbox(); photos.clear(); askPanel.render(null, null, true);
     background.render(null);
     steps.render(null);
+    btw.render(null);
     transcript.latest();
   }
   recovery.reset();
@@ -415,6 +423,7 @@ function render(s) {
   place(s.place);
   background.render(s.background);
   steps.render(s.steps);
+  btw.render(s.btw);
   overview.observe(s, terminal, !s.ask && !stopping.pending);
   settleOutbox(s);
   const offset = s.messageOffset ?? 0;
@@ -924,6 +933,16 @@ function submitMessage(kind, suggested) {
   const command = phoneLocalCommand(text, view.slashHints);
   if (command) {
     if (photos.count) { notice('Remove the photos before running this command.'); return; }
+    if (command === '/btw') {
+      if (kind === 'queue') { notice('Send /btw directly instead of queuing it.'); return; }
+      const target = terminal, session = view.sessionId;
+      void action({ kind, text: text.trim() }, () => {
+        if (terminal === target && view?.sessionId === session && $('draft').value === text) {
+          $('draft').value = ''; resize();
+        }
+      }, undefined, true);
+      return;
+    }
     if (kind !== 'send') { notice(`Wait for the current run to finish before running ${command}.`); return; }
     const target = terminal, session = view.sessionId;
     const cmdRun = { label: `Running ${command}…`, session, seenTotal: (view.messageOffset ?? 0) + view.messages.length, sawBusy: false, until: Date.now() + 15000 };

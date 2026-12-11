@@ -751,3 +751,49 @@ async fn incomplete_steps_guard_nudges_once_when_idle_and_skips_when_background_
     ]);
     assert_eq!(run_case(closed, false).await, 0);
 }
+
+#[test]
+fn latest_active_steps_stops_at_fresh_user_prompt_but_spans_runtime_notifications() {
+    let make_steps_call = || {
+        AgentMessage::Llm(Message::Assistant {
+            content: vec![Content::ToolCall {
+                id: "call-1".into(),
+                name: "update_steps".into(),
+                arguments: serde_json::json!({
+                    "steps": [
+                        { "title": "Inspect code", "status": "done" },
+                        { "title": "Finish deploy", "status": "in_progress" }
+                    ]
+                }),
+                metadata: None,
+            }],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+            timestamp: 1,
+            response_id: None,
+            model: String::new(),
+            provider: String::new(),
+            error_message: None,
+        })
+    };
+
+    // Runtime notification (e.g. `<task-notification>`) continues the active request.
+    let with_runtime = vec![
+        AgentMessage::Llm(Message::user("Deploy release")),
+        make_steps_call(),
+        AgentMessage::Llm(Message::runtime_user(
+            "<task-notification><status>completed</status></task-notification>",
+            "task_notification",
+            None,
+        )),
+    ];
+    assert!(evotengine::tools::has_active_steps(&with_runtime));
+
+    // A fresh external user message bounds the checklist so old unfinished steps never resurface.
+    let with_new_user = vec![
+        AgentMessage::Llm(Message::user("Deploy release")),
+        make_steps_call(),
+        AgentMessage::Llm(Message::user("Push to main now")),
+    ];
+    assert!(!evotengine::tools::has_active_steps(&with_new_user));
+}

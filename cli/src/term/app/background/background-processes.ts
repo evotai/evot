@@ -179,7 +179,7 @@ export function backgroundProcessFingerprint(processes: BackgroundProcess[]): st
 }
 
 /** Commands that leave the current session behind. */
-const SESSION_SWITCH_COMMANDS = new Set(['/new', '/clear', '/resume'])
+const SESSION_SWITCH_COMMANDS = new Set(['/new', '/resume'])
 
 export type SessionSwitchDecision =
   | { kind: 'proceed' }
