@@ -52,6 +52,9 @@ pub enum ThinkingMetadata {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         details: Option<Vec<serde_json::Value>>,
     },
+    GoogleInteractions {
+        signature: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +90,7 @@ impl ThinkingMetadata {
             Self::OpenAiCompletions { details, .. } => {
                 details.as_ref().is_some_and(|items| !items.is_empty())
             }
+            Self::GoogleInteractions { signature } => !signature.is_empty(),
         }
     }
 
@@ -102,6 +106,9 @@ impl ThinkingMetadata {
             ) | (
                 Self::OpenAiCompletions { .. },
                 super::protocol::ApiProtocol::OpenAiCompletions
+            ) | (
+                Self::GoogleInteractions { .. },
+                super::protocol::ApiProtocol::GoogleInteractions
             )
         )
     }

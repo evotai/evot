@@ -14,6 +14,8 @@ test('provider failure vocabulary is reusable without terminal-specific output',
     ['DNS lookup failed', 'Unable to resolve service address'],
     ['HTTP 529 overloaded', 'Model provider overloaded'], ['HTTP 429', 'Rate limited'],
     ['invalid API key', 'Authentication failed'], ['Auth error: session_revoked', 'Authentication failed'], ['insufficient_quota', 'Quota unavailable'],
+    ['HTTP 429 You\'ve reached your monthly Google AI Ultra allowance in third-party apps. Resets in 5h 18m.', 'Quota unavailable'],
+    ['Your Google AI Ultra plan sign-in is no longer valid. Run /login google-ai-ultra to sign in again.', 'Authentication failed'],
   ]) {
     const copy = providerFailurePresentation({ error })
     expect(copy.label).toBe(label)

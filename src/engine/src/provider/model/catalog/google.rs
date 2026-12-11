@@ -55,6 +55,7 @@ const PROFILES: &[(&str, ModelProfile)] = &[
     ("gemini-4-argon", GEMINI_4_ARGON),
     // models.dev `google`: same window, output cap and effort ladder as Argon.
     ("gemini-4-carbon", GEMINI_4_ARGON),
+    ("gemini-4-hydrogen", GEMINI_4_NEON),
     ("gemini-4-neon", GEMINI_4_NEON),
 ];
 

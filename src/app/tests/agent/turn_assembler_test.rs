@@ -384,3 +384,64 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn google_interactions_turn_uses_pi_system_prompt_starting_with_pi() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let cwd = workspace.path().to_str().ok_or("non-UTF8 workspace")?;
+    let mut config = Config::new(workspace.path().join("state"));
+    config
+        .providers
+        .insert("google-ai-ultra".into(), ProviderProfile {
+            protocol: Protocol::GoogleInteractions,
+            api_key: "oauth-access-token".into(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            models: vec!["gemini-4-neon".into()],
+            compat_caps: Default::default(),
+            route_capabilities: Default::default(),
+            thinking_level: None,
+            context_window: None,
+            max_tokens: Some(65_536),
+            supports_image: Some(true),
+        });
+    let llm = config.build_llm("google-ai-ultra", Some("gemini-4-neon".into()))?;
+    let locator = SessionLocator::new("test", "gemini-pi-prompt");
+    let session = Session::open_or_create_with_provider(
+        &locator,
+        cwd,
+        &llm.provider,
+        &llm.model,
+        Arc::new(MemoryStorage::new()),
+    )
+    .await?;
+    let assembler = TurnAssembler::new(&config)?;
+    let turn = assembler
+        .build_turn(
+            &llm,
+            ToolMode::Interactive,
+            session,
+            &locator.session_id(),
+            TurnBuildRequest {
+                input: vec![evot_engine::Content::Text { text: "hi".into() }],
+                scratch_dir: None,
+                host_tools: None,
+                extra_tools: Vec::new(),
+                approver: None,
+                previous_llm: None,
+            },
+        )
+        .await?;
+
+    let prompt = &turn.options.system_prompt;
+    assert!(
+        prompt.starts_with(
+            "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code."
+        ),
+        "expected pi preamble, got: {prompt}"
+    );
+    assert!(prompt.contains("<tools>"));
+    assert!(prompt.contains("<rules>"));
+    assert!(prompt.contains(&format!("<cwd>\n{}\n</cwd>", cwd.replace('\\', "/"))));
+    assert!(!prompt.contains("running in evot"));
+    Ok(())
+}

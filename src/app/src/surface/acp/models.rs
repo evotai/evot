@@ -42,7 +42,7 @@ pub(super) fn model_options(config: &Config) -> Vec<acp::SessionConfigSelectOpti
                 None => match config.protocol_for(provider, profile, model) {
                     Protocol::Anthropic => format!("{provider}-anthropic"),
                     Protocol::OpenAi => format!("{provider}-openai"),
-                    Protocol::OpenAiResponses => continue,
+                    Protocol::OpenAiResponses | Protocol::GoogleInteractions => continue,
                 },
             };
             // A configured provider owns its name, including BYOK profiles.

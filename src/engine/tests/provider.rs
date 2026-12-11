@@ -2,6 +2,8 @@
 mod anthropic;
 #[path = "provider/error.rs"]
 mod error;
+#[path = "provider/google_interactions/mod.rs"]
+mod google_interactions;
 #[path = "provider/json_repair.rs"]
 mod json_repair;
 #[path = "provider/model.rs"]

@@ -32,8 +32,8 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/sandbox', description: 'Personal sandboxes: n creates, s suspends, d deletes', usage: '/sandbox [request]', handler: 'builtin', minPrefixLength: 3, runSafe: true },
   { name: '/loop', description: 'Keep the current work moving, or repeat a prompt, on an interval or self-paced until done', usage: '/loop [interval] [prompt] | stop | status', handler: 'builtin' },
   { name: '/share', description: 'List shared sessions; public/team/private shares this session; a share URL imports it', usage: '/share [public | team | private | off | list] [session-id | url]', arguments: ['public', 'team', 'private', 'off', 'list'], handler: 'builtin' },
-  { name: '/login', description: 'Log in to evot cloud', handler: 'builtin' },
-  { name: '/logout', description: 'Log out of evot cloud', handler: 'builtin' },
+  { name: '/login', description: 'Log in to evot cloud or a subscription (e.g. google-ai-ultra)', usage: '/login [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
+  { name: '/logout', description: 'Log out of evot cloud or a subscription', usage: '/logout [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
 ]
 
 /** Hidden commands — recognised but not shown in the bare `/` ghost hint */

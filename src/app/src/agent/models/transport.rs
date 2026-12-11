@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use evot_engine::provider::AnthropicProvider;
 use evot_engine::provider::ApiProtocol;
+use evot_engine::provider::GoogleInteractionsProvider;
 use evot_engine::provider::OpenAiCompatProvider;
 use evot_engine::provider::OpenAiResponsesProvider;
 use evot_engine::provider::StreamProvider;
@@ -15,6 +16,7 @@ fn raw_for_protocol(protocol: &Protocol) -> Arc<dyn StreamProvider> {
         Protocol::Anthropic => Arc::new(AnthropicProvider),
         Protocol::OpenAiResponses => Arc::new(OpenAiResponsesProvider),
         Protocol::OpenAi => Arc::new(OpenAiCompatProvider),
+        Protocol::GoogleInteractions => Arc::new(GoogleInteractionsProvider),
     }
 }
 
@@ -34,6 +36,7 @@ pub fn for_api(protocol: ApiProtocol) -> Arc<dyn StreamProvider> {
         ApiProtocol::AnthropicMessages => Arc::new(AnthropicProvider),
         ApiProtocol::OpenAiCompletions => Arc::new(OpenAiCompatProvider),
         ApiProtocol::OpenAiResponses => Arc::new(OpenAiResponsesProvider),
+        ApiProtocol::GoogleInteractions => Arc::new(GoogleInteractionsProvider),
     };
     crate::privacy::wrap(raw)
 }

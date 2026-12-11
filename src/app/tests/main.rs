@@ -83,6 +83,8 @@ mod feishu_sink_test;
 mod feishu_state_test;
 #[path = "agent/fork_prompt_test.rs"]
 mod fork_prompt_test;
+#[path = "auth/google_ai_ultra_oauth_test.rs"]
+mod google_ai_ultra_oauth_test;
 #[path = "types/id_validation_test.rs"]
 mod id_validation_test;
 #[path = "session/input_provenance_test.rs"]

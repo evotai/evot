@@ -58,6 +58,12 @@ pub fn model_catalog(
                         "message": availability.message,
                     });
                 }
+            } else if config.oauth_providers.contains(provider) {
+                if let Some(display_name) = crate::auth::oauth::model_display_name(model) {
+                    entry["free"] = json!({
+                        "display_name": display_name,
+                    });
+                }
             }
             models.push(entry);
         }

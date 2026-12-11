@@ -28,6 +28,7 @@ export interface AskController {
   answerRequest(id: string, answers: string[]): boolean
   readonly presentAskQuestions: (questions: AskQuestion[], resumeState?: "idle" | "working", transient?: boolean, owner?: symbol | undefined) => Promise<AskUserAnswer[] | null>
   readonly presentTaskModelPicker: (request: TaskModelPickerRequest) => Promise<TaskModelSelection | null>
+  dismissAskByOwner(owner: symbol): void
   resolvePendingAsk(): void
   resolvePendingTaskModel(selection?: TaskModelSelection | null): void
 }
@@ -173,5 +174,13 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
     }
   }
 
-  return { answerRequest, collectAskUserAnswers, handleAskKey, presentAskQuestions, presentTaskModelPicker, resolvePendingAsk, resolvePendingTaskModel }
+  function dismissAskByOwner(owner: symbol) {
+    if (st.overlay.kind !== 'ask-user' || st.overlay.state.owner !== owner) return
+    resolvePendingAsk()
+    st.overlay = { kind: 'none' }
+    deps.unfreezeTerminalTitle()
+    deps.renderer.requestRender()
+  }
+
+  return { answerRequest, collectAskUserAnswers, dismissAskByOwner, handleAskKey, presentAskQuestions, presentTaskModelPicker, resolvePendingAsk, resolvePendingTaskModel }
 }

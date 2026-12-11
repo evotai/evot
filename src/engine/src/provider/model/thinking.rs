@@ -46,7 +46,9 @@ impl ModelConfig {
     /// reasoning effort for this model.
     pub fn honors_reasoning_effort(&self) -> bool {
         match self.protocol() {
-            ApiProtocol::AnthropicMessages | ApiProtocol::OpenAiResponses => true,
+            ApiProtocol::AnthropicMessages
+            | ApiProtocol::OpenAiResponses
+            | ApiProtocol::GoogleInteractions => true,
             ApiProtocol::OpenAiCompletions => self.compat().is_some_and(|compat| {
                 let format_carries_effort = match compat.thinking_format {
                     ThinkingFormat::OpenRouter => true,
@@ -196,4 +198,32 @@ pub(crate) fn anthropic_thinking_wire(
     model: Option<&ModelConfig>,
 ) -> Option<super::AnthropicThinkingWire> {
     model.and_then(ModelConfig::anthropic_thinking_wire)
+}
+
+/// Map a thinking level to a Google Interactions `thinking_level` wire value
+/// (`minimal`, `low`, `medium`, `high`, `xhigh`). Returns `None` when the
+/// effective level is `Off`.
+pub(crate) fn google_thinking_level(
+    requested: ThinkingLevel,
+    model: Option<&ModelConfig>,
+) -> Option<String> {
+    let effective = effective_thinking_level(requested, model);
+    if effective == ThinkingLevel::Off {
+        return None;
+    }
+    if let Some(model) = model {
+        match model.thinking_level_policy(effective) {
+            ThinkingLevelPolicy::WireValue(value) => return Some(value.to_ascii_lowercase()),
+            ThinkingLevelPolicy::Unsupported => return None,
+            ThinkingLevelPolicy::ProtocolDefault => {}
+        }
+    }
+    match effective {
+        ThinkingLevel::Off => None,
+        ThinkingLevel::Minimal => Some("minimal".into()),
+        ThinkingLevel::Low => Some("low".into()),
+        ThinkingLevel::Medium => Some("medium".into()),
+        ThinkingLevel::High => Some("high".into()),
+        ThinkingLevel::Xhigh | ThinkingLevel::Max => Some("xhigh".into()),
+    }
 }

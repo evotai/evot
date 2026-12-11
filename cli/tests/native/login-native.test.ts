@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
-import { authPoll } from '../../src/native/index.js'
+import { authPoll, oauthLoginStart } from '../../src/native/index.js'
 import { object, oneOf } from '../../src/native/contracts/schema.js'
 import deniedLegacy from '../../../src/app/tests/fixtures/schema/auth-poll-denied-v0.json'
 import deniedCurrent from '../../../src/app/tests/fixtures/schema/auth-poll-denied-v1.json'
@@ -66,4 +66,8 @@ test('standalone evot login reports the denial details or an explicit legacy fal
       server.stop(true)
     }
   }
+})
+
+test('native oauthLoginStart surfaces the real Rust error instead of a schema error', async () => {
+  await expect(oauthLoginStart('unknown-provider')).rejects.toThrow('unsupported OAuth provider')
 })

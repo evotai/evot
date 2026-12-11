@@ -73,7 +73,7 @@ async function main() {
 
     case 'login': {
       const { runLogin } = await import('./commands/login.js')
-      const loggedIn = await runLogin()
+      const loggedIn = await runLogin(opts.loginTarget)
       // Login completed → drop straight into the REPL so the user lands in
       // the product instead of back at the shell. Failures exit inside runLogin.
       if (!loggedIn) { process.exitCode = 1; break }
@@ -94,7 +94,7 @@ async function main() {
 
     case 'logout': {
       const { runLogout } = await import('./commands/login.js')
-      await runLogout()
+      await runLogout(opts.loginTarget)
       break
     }
 

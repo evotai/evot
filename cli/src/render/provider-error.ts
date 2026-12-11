@@ -42,8 +42,8 @@ export function classifyProviderFailure(error: string): ProviderFailureKind {
   if (/configuration error:/.test(text)) return 'configuration'
   // Preserve the engine's overflow diagnosis before the generic HTTP 400 branch.
   if (/context overflow|context_length_exceeded|prompt is too long|request exceeds the model context window|maximum context length/.test(text)) return 'context-overflow'
-  if (/quota|insufficient_quota|credit balance/.test(text)) return 'quota'
-  if (status === 401 || status === 403 || /unauthorized|invalid.api.key|authentication|auth error|session_revoked/.test(text)) return 'authentication'
+  if (/quota|insufficient_quota|credit balance|monthly google ai ultra allowance reached|reached (?:your monthly|today's) .*?(?:allowance|limit)|is not available on the google ai ultra plan/.test(text)) return 'quota'
+  if (status === 401 || status === 403 || /unauthorized|invalid.api.key|authentication|auth error|session_revoked|google ai ultra plan sign-in is no longer valid/.test(text)) return 'authentication'
   if (status === 429 || /rate.limit|too many requests/.test(text)) return 'rate-limit'
   // Standard provider overload semantics, independent of gateway/vendor.
   // Do not label every transport failure or unknown 5xx as overload.

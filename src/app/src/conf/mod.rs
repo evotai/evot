@@ -9,5 +9,6 @@ mod update;
 
 pub use channels::*;
 pub use config::*;
+pub(crate) use load::is_cloud_base_url;
 pub use settings::*;
 pub use update::update_config;

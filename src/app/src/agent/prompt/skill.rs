@@ -201,6 +201,39 @@ pub fn format_skills_for_prompt(skills: &[SkillSpec]) -> String {
     lines.join("\n")
 }
 
+/// Pi-aligned `<skills>` section for Gemini prompts. Empty when there are no skills.
+pub fn format_skills_for_pi_prompt(skills: &[SkillSpec]) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+
+    let mut lines = vec![
+        "<skills>".to_string(),
+        "The following skills provide specialized instructions for specific tasks.".to_string(),
+        "Use the read tool to load a skill's file when the task matches its description."
+            .to_string(),
+        "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.".to_string(),
+        String::new(),
+        "<available_skills>".to_string(),
+    ];
+    for skill in skills {
+        lines.push("  <skill>".into());
+        lines.push(format!("    <name>{}</name>", escape_xml(&skill.name)));
+        lines.push(format!(
+            "    <description>{}</description>",
+            escape_xml(&skill.description)
+        ));
+        lines.push(format!(
+            "    <location>{}</location>",
+            escape_xml(&skill.file_path.display().to_string())
+        ));
+        lines.push("  </skill>".into());
+    }
+    lines.push("</available_skills>".into());
+    lines.push("</skills>".into());
+    lines.join("\n")
+}
+
 /// Materialize the builtin skills under `<state_root>/builtin-skills` and
 /// return that directory. `state_root` is the evot state dir (`~/.evotai` in
 /// production, the config's storage root in general), passed in so the loader

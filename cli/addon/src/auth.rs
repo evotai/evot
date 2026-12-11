@@ -174,3 +174,41 @@ pub fn auth_notices() -> Option<String> {
     let cache = evot::api::auth::load_models_cache().ok()??;
     serde_json::to_string(&cache.response.notices).ok()
 }
+
+#[napi]
+pub async fn oauth_login_start(provider: String) -> NapiResult<String> {
+    let info = auth::oauth::start_login(&provider).await.map_err(to_napi)?;
+    to_json(&info)
+}
+
+#[napi]
+pub async fn oauth_login_wait(session_id: String) -> NapiResult<String> {
+    let result = auth::oauth::wait_login(&session_id)
+        .await
+        .map_err(to_napi)?;
+    to_json(&result)
+}
+
+#[napi]
+pub async fn oauth_login_submit_url(session_id: String, url: String) -> NapiResult<()> {
+    auth::oauth::submit_manual_url(&session_id, url)
+        .await
+        .map_err(to_napi)
+}
+
+#[napi]
+pub async fn oauth_login_cancel(session_id: String) -> NapiResult<()> {
+    auth::oauth::cancel_login(&session_id).await;
+    Ok(())
+}
+
+#[napi]
+pub fn oauth_logout(provider: String) -> NapiResult<bool> {
+    auth::oauth::remove_oauth_credential(&provider).map_err(to_napi)
+}
+
+#[napi]
+pub fn oauth_status() -> NapiResult<String> {
+    let statuses = auth::oauth::oauth_status().map_err(to_napi)?;
+    to_json(&statuses)
+}

@@ -61,6 +61,27 @@ export const authRefresh = object({
 })
 const cloudNotice = object({ id: text, kind: text, priority: optional(integer), title: text, body_md: optional(text) })
 export const cloudNotices = array(cloudNotice)
+export const oauthStartInfo = object({
+  session_id: text,
+  provider: text,
+  provider_name: text,
+  auth_url: text,
+  redirect_uri: text,
+  notice: optional(nullable(text)),
+  notice_url: optional(nullable(text)),
+})
+export const oauthLoginResult = object({
+  provider: text,
+  label: text,
+  email: optional(nullable(text)),
+})
+export const oauthProviderStatus = object({
+  provider: text,
+  label: text,
+  email: optional(nullable(text)),
+  expires: integer,
+})
+export const oauthProviderStatuses = array(oauthProviderStatus)
 
 export type CloudSync = Infer<typeof cloudSync>
 export type CloudVisibility = CloudSync['visibility']
@@ -80,6 +101,9 @@ export type AuthPollResult = Infer<typeof authPoll>
 export type AuthRefreshResult = Infer<typeof authRefresh>
 export type AuthRefreshStatus = AuthRefreshResult['status']
 export type CloudNotice = Infer<typeof cloudNotice>
+export type OAuthStartInfo = Infer<typeof oauthStartInfo>
+export type OAuthLoginResult = Infer<typeof oauthLoginResult>
+export type OAuthProviderStatus = Infer<typeof oauthProviderStatus>
 
 /** Do not include JSON parser messages: they can quote private payload bytes. */
 export function decodeResult<T>(raw: string, schema: Schema<T>): T {

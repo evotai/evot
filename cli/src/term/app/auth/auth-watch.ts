@@ -11,7 +11,7 @@ import { readFileSync, watch, type FSWatcher } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 
-const WATCHED = ['auth.json', 'models.cache.json'] as const
+const WATCHED = ['auth.json', 'models.cache.json', 'provider-auth.json'] as const
 const DEBOUNCE_MS = 120
 const RETRY_MS = 5_000
 

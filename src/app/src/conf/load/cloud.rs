@@ -25,7 +25,7 @@ fn url_host(url: &str) -> &str {
         .trim_matches('.')
 }
 
-fn is_cloud_base_url(base_url: &str) -> bool {
+pub(crate) fn is_cloud_base_url(base_url: &str) -> bool {
     let host = url_host(base_url);
     if host.is_empty() {
         return false;

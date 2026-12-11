@@ -1,4 +1,4 @@
-import { version, type Agent, type ConfigInfo } from '../native/index.js'
+import { version, type Agent, type ConfigInfo, type OAuthLoginResult, type OAuthStartInfo } from '../native/index.js'
 import { findLastAssistantMarkdown, findLastAssistantTurn } from '../session/assistant-markdown.js'
 import { runShareCommand, type ShareContext } from '../commands/share.js'
 import type { OutputLine } from '../render/output.js'
@@ -73,6 +73,23 @@ async function defaultLoginCommandDeps(): Promise<LoginCommandDeps> {
 async function defaultLogoutCommandDeps(): Promise<LogoutCommandDeps> {
   const { authLogout, authWhoami } = await import('../native/index.js')
   return { whoami: authWhoami, logout: authLogout }
+}
+
+async function defaultOAuthLoginCommandDeps(): Promise<OAuthLoginCommandDeps> {
+  const { openLoginBrowser } = await import('../commands/login.js')
+  const { oauthLoginStart, oauthLoginWait, oauthLoginSubmitUrl, oauthLoginCancel } = await import('../native/index.js')
+  return {
+    start: oauthLoginStart,
+    wait: oauthLoginWait,
+    submitUrl: oauthLoginSubmitUrl,
+    cancel: oauthLoginCancel,
+    openBrowser: openLoginBrowser,
+  }
+}
+
+async function defaultOAuthLogoutCommandDeps(): Promise<OAuthLogoutCommandDeps> {
+  const { oauthLogout } = await import('../native/index.js')
+  return { logout: oauthLogout }
 }
 
 export async function handleCopyCommand(ctx: ReplCommandContext): Promise<void> {
@@ -265,6 +282,107 @@ export async function handleLoginCommand(
     }
   } catch (err) {
     ctx.commitSystem('sys-login-err', failureText('login failed', err))
+    return false
+  }
+}
+
+export interface OAuthLoginCommandDeps {
+  start: (provider: string) => Promise<OAuthStartInfo>
+  wait: (sessionId: string) => Promise<OAuthLoginResult>
+  submitUrl: (sessionId: string, url: string) => Promise<void>
+  cancel: (sessionId: string) => Promise<void>
+  openBrowser: (url: string) => void
+  promptManualUrl?: (question: string) => Promise<string | null>
+  dismissPrompt?: () => void
+}
+
+/** In-REPL OAuth subscription login (e.g. `/login google-ai-ultra`). */
+export async function handleOAuthLoginCommand(
+  ctx: ReplCommandContext,
+  provider: string,
+  injected?: Partial<OAuthLoginCommandDeps>,
+): Promise<boolean> {
+  ctx.commitSystem('sys-login', `  starting ${provider} login...`)
+  ctx.requestRender()
+
+  let sessionId: string | null = null
+  let waitSettled = false
+  let deps: OAuthLoginCommandDeps | null = null
+
+  try {
+    const baseDeps = injected?.start && injected?.wait && injected?.submitUrl && injected?.cancel && injected?.openBrowser
+      ? injected as OAuthLoginCommandDeps
+      : { ...(await defaultOAuthLoginCommandDeps()), ...injected }
+    deps = baseDeps
+
+    const started = await deps.start(provider)
+    sessionId = started.session_id
+    deps.openBrowser(started.auth_url)
+
+    const noticeLines = [`  Open this URL to sign in to ${started.provider_name}:\n\n  ${started.auth_url}`]
+    if (started.notice) {
+      const link = started.notice_url ? ` (${started.notice_url})` : ''
+      noticeLines.push(`\n  ${started.notice}${link}`)
+    }
+    ctx.commitSystem('sys-login-url', noticeLines.join('\n'))
+    ctx.requestRender()
+
+    if (deps.promptManualUrl) {
+      const activeDeps = deps
+      const activeSessionId = started.session_id
+      void deps.promptManualUrl(
+        `Continue with ${started.provider_name} in your browser. If the browser is on another machine, paste the final URL from its address bar here (Esc to cancel):`,
+      ).then((input) => {
+        if (waitSettled) return
+        if (input === null) {
+          void activeDeps.cancel(activeSessionId)
+          return
+        }
+        const trimmed = input.trim()
+        if (trimmed) {
+          void activeDeps.submitUrl(activeSessionId, trimmed)
+        }
+      }).catch(() => {
+        if (!waitSettled) void activeDeps.cancel(activeSessionId)
+      })
+    }
+
+    const result = await deps.wait(started.session_id)
+    waitSettled = true
+    deps.dismissPrompt?.()
+    const suffix = result.email ? ` (${result.email})` : ''
+    ctx.commitSystem('sys-login-ok', `  ✓ ${result.label}${suffix}. Pick a Gemini 4 model with /model.`)
+    return true
+  } catch (err) {
+    waitSettled = true
+    deps?.dismissPrompt?.()
+    if (sessionId && deps) await deps.cancel(sessionId).catch(() => {})
+    ctx.commitSystem('sys-login-err', failureText('login failed', err))
+    return false
+  }
+}
+
+export interface OAuthLogoutCommandDeps {
+  logout: (provider: string) => Promise<boolean>
+}
+
+/** In-REPL OAuth subscription logout (e.g. `/logout google-ai-ultra`). */
+export async function handleOAuthLogoutCommand(
+  ctx: ReplCommandContext,
+  provider: string,
+  injected?: OAuthLogoutCommandDeps,
+): Promise<boolean> {
+  try {
+    const deps = injected ?? await defaultOAuthLogoutCommandDeps()
+    const removed = await deps.logout(provider)
+    if (!removed) {
+      ctx.commitSystem('sys-logout', `  not signed in to ${provider}`)
+      return false
+    }
+    ctx.commitSystem('sys-logout-ok', `  ✓ logged out of ${provider}`)
+    return true
+  } catch (err) {
+    ctx.commitSystem('sys-logout-err', failureText('logout failed', err))
     return false
   }
 }

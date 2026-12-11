@@ -1,6 +1,6 @@
 import { array, boolean, decode, nullable, number, object, oneOf, optional, text, type Infer } from './schema.js'
 
-const protocol = oneOf('anthropic', 'openai', 'openai_responses')
+const protocol = oneOf('anthropic', 'openai', 'openai_responses', 'google_interactions')
 const modelAvailability = object({ state: text, message: optional(text) })
 // JSON numbers must be finite; `uint` would reject legitimate negative orders.
 const modelOption = object({

@@ -2,6 +2,8 @@ import type { Agent } from './native/index.js'
 
 export interface CliOptions {
   command: 'repl' | 'serve' | 'prompt' | 'update' | 'login' | 'logout' | 'whoami' | 'acp' | 'restart' | 'sandbox'
+  /** Optional provider target for `evot login [provider]` / `evot logout [provider]`. */
+  loginTarget?: string
   sandbox?: string[]
   host?: boolean
   /** `evot restart [session] [--cancel] [--list]`: ask an open window to restart in place. */
@@ -105,8 +107,18 @@ export async function parseArgs(argv: string[]): Promise<CliOptions> {
     }
     if (arg === '--host') { opts.host = true; continue }
     if (arg === '--ephemeral') { opts.ephemeral = true; continue }
-    if (arg === 'login') { opts.command = 'login'; continue }
-    if (arg === 'logout') { opts.command = 'logout'; continue }
+    if (arg === 'login') {
+      opts.command = 'login'
+      const next = argv[i + 1]
+      if (next && !next.startsWith('-')) opts.loginTarget = argv[++i]
+      continue
+    }
+    if (arg === 'logout') {
+      opts.command = 'logout'
+      const next = argv[i + 1]
+      if (next && !next.startsWith('-')) opts.loginTarget = argv[++i]
+      continue
+    }
     if (arg === 'whoami') { opts.command = 'whoami'; continue }
 
     if ((arg === '-p' || arg === '--prompt') && argv[i + 1]) {

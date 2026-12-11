@@ -10,7 +10,7 @@ export type { CloudPushProgress, CloudPushResult, CloudPullResult, RemoteSession
 export type { CloudSync, CloudVisibility } from './contracts/results.js'
 export type { PrivacyAction, PrivacyEvent, PrivacyKind, PrivacyLive, PrivacyLiveNotice, PrivacySettings, PrivacyStatus } from './contracts/privacy.js'
 // @ts-ignore — binding.js is generated
-import { NapiAgent as RawAgent, version as rawVersion, startServer as rawStartServer, runAcp as rawRunAcp, startServerBackground as rawStartServerBackground, fastExit as rawFastExit, reapExitedChildren as rawReapExitedChildren, authBegin as rawAuthBegin, authPoll as rawAuthPoll, authLogout as rawAuthLogout, authSyncModels as rawAuthSyncModels, authSyncNotices as rawAuthSyncNotices, authWhoami as rawAuthWhoami, authRefreshSession as rawAuthRefreshSession, authNotices as rawAuthNotices, privacyStatus as rawPrivacyStatus, privacySave as rawPrivacySave, privacyLive as rawPrivacyLive, privacySessionTags as rawPrivacySessionTags, taskList as rawTaskList, taskDeliveryDefaults as rawTaskDeliveryDefaults, taskGet as rawTaskGet, taskCreate as rawTaskCreate, taskUpdate as rawTaskUpdate, taskDelete as rawTaskDelete, taskRun as rawTaskRun, taskShare as rawTaskShare, taskShareFetch as rawTaskShareFetch, taskShareId as rawTaskShareId } from './binding.js'
+import { NapiAgent as RawAgent, version as rawVersion, startServer as rawStartServer, runAcp as rawRunAcp, startServerBackground as rawStartServerBackground, fastExit as rawFastExit, reapExitedChildren as rawReapExitedChildren, authBegin as rawAuthBegin, authPoll as rawAuthPoll, authLogout as rawAuthLogout, authSyncModels as rawAuthSyncModels, authSyncNotices as rawAuthSyncNotices, authWhoami as rawAuthWhoami, authRefreshSession as rawAuthRefreshSession, authNotices as rawAuthNotices, oauthLoginStart as rawOauthLoginStart, oauthLoginWait as rawOauthLoginWait, oauthLoginSubmitUrl as rawOauthLoginSubmitUrl, oauthLoginCancel as rawOauthLoginCancel, oauthLogout as rawOauthLogout, oauthStatus as rawOauthStatus, privacyStatus as rawPrivacyStatus, privacySave as rawPrivacySave, privacyLive as rawPrivacyLive, privacySessionTags as rawPrivacySessionTags, taskList as rawTaskList, taskDeliveryDefaults as rawTaskDeliveryDefaults, taskGet as rawTaskGet, taskCreate as rawTaskCreate, taskUpdate as rawTaskUpdate, taskDelete as rawTaskDelete, taskRun as rawTaskRun, taskShare as rawTaskShare, taskShareFetch as rawTaskShareFetch, taskShareId as rawTaskShareId } from './binding.js'
 
 import { QueryStream } from './query-stream.js'
 export { QueryStream } from './query-stream.js'
@@ -27,6 +27,7 @@ import type { NativeAgent, NativeCompaction, NativeForkedAgent } from './contrac
 
 import * as results from './contracts/results.js'
 import { decodeResult } from './contracts/results.js'
+import { read as readSchema } from './contracts/schema.js'
 import * as privacy from './contracts/privacy.js'
 import type { PrivacyLive, PrivacySettings, PrivacyStatus } from './contracts/privacy.js'
 import type { SessionMeta, SessionWithText, TranscriptItem, VariableInfo, BackgroundProcess, ManualCompactionOutcome, CompactionPhase } from './contracts/results.js'
@@ -515,8 +516,8 @@ export async function runAcp(opts: { model?: string; thinkingLevel?: string; env
   return rawRunAcp(opts.model ?? null, opts.thinkingLevel ?? null, opts.envFile ?? null, opts.tools, opts.permission, opts.ephemeral)
 }
 
-import type { ServerInfo, LoginCodeResponse, AuthPollResult, CloudUser, AuthRefreshResult, CloudNotice } from './contracts/results.js'
-export type { ServerInfo, LoginCodeResponse, AuthPollResult, CloudUser, AuthRefreshStatus, AuthRefreshResult, CloudNotice } from './contracts/results.js'
+import type { ServerInfo, LoginCodeResponse, AuthPollResult, CloudUser, AuthRefreshResult, CloudNotice, OAuthStartInfo, OAuthLoginResult, OAuthProviderStatus } from './contracts/results.js'
+export type { ServerInfo, LoginCodeResponse, AuthPollResult, CloudUser, AuthRefreshStatus, AuthRefreshResult, CloudNotice, OAuthStartInfo, OAuthLoginResult, OAuthProviderStatus } from './contracts/results.js'
 
 // @ts-ignore — generated native bindings
 export { consolePort, drainServerBackground } from './binding.js'
@@ -559,7 +560,16 @@ export function reapExitedChildren(timeoutMs: number): number {
 // Cloud auth (evot login)
 // ---------------------------------------------------------------------------
 
+/** Bun's N-API async bridge can resolve a rejected napi `Err` as an Error value
+ *  instead of rejecting the promise. Re-throw so callers always receive the
+ *  real Rust error instead of failing schema validation on the Error object. */
+function unwrapNative<T>(raw: T): T {
+  if (raw instanceof Error) throw raw
+  return raw
+}
+
 function parseJsonOrThrow(raw: unknown, context: string): unknown {
+  unwrapNative(raw)
   if (typeof raw !== 'string') return raw
   try {
     return JSON.parse(raw)
@@ -570,28 +580,28 @@ function parseJsonOrThrow(raw: unknown, context: string): unknown {
 }
 
 export async function authBegin(serverUrl: string, fingerprintId: string): Promise<LoginCodeResponse> {
-  return results.loginCode.read(parseJsonOrThrow(await rawAuthBegin(serverUrl, fingerprintId), 'login failed'), '$')
+  return readSchema(parseJsonOrThrow(await rawAuthBegin(serverUrl, fingerprintId), 'login failed'), results.loginCode, 'login response')
 }
 
 export async function authPoll(serverUrl: string, code: string, expiresAt: number): Promise<AuthPollResult> {
-  return results.authPoll.read(parseJsonOrThrow(await rawAuthPoll(serverUrl, code, expiresAt), 'login polling failed'), '$')
+  return readSchema(parseJsonOrThrow(await rawAuthPoll(serverUrl, code, expiresAt), 'login polling failed'), results.authPoll, 'login poll response')
 }
 
 export async function authSyncModels(): Promise<void> {
-  await rawAuthSyncModels()
+  unwrapNative(await rawAuthSyncModels())
 }
 
 export async function authSyncNotices(): Promise<CloudNotice[]> {
-  return results.cloudNotices.read(parseJsonOrThrow(await rawAuthSyncNotices(), 'notice sync failed'), '$')
+  return readSchema(parseJsonOrThrow(await rawAuthSyncNotices(), 'notice sync failed'), results.cloudNotices, 'notices response')
 }
 
 export async function authLogout(): Promise<void> {
-  await rawAuthLogout()
+  unwrapNative(await rawAuthLogout())
 }
 
 export async function authWhoami(): Promise<CloudUser | null> {
   const raw = await rawAuthWhoami()
-  if (!raw) return null
+  if (!raw || raw instanceof Error) return null
   try {
     return decodeResult(raw, results.cloudUser)
   } catch {
@@ -601,7 +611,7 @@ export async function authWhoami(): Promise<CloudUser | null> {
 
 /** Re-mint the scoped LLM key after the gateway reported `session_revoked`. */
 export async function authRefreshSession(): Promise<AuthRefreshResult> {
-  return results.authRefresh.read(parseJsonOrThrow(await rawAuthRefreshSession(), 'session refresh failed'), '$')
+  return readSchema(parseJsonOrThrow(await rawAuthRefreshSession(), 'session refresh failed'), results.authRefresh, 'session refresh response')
 }
 
 export function authNotices(): CloudNotice[] {
@@ -609,6 +619,39 @@ export function authNotices(): CloudNotice[] {
   if (!raw) return []
   try {
     return decodeResult(raw, results.cloudNotices)
+  } catch {
+    return []
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Third-party OAuth subscriptions (e.g. google-ai-ultra)
+// ---------------------------------------------------------------------------
+
+export async function oauthLoginStart(provider: string): Promise<OAuthStartInfo> {
+  return readSchema(parseJsonOrThrow(await rawOauthLoginStart(provider), 'oauth login failed'), results.oauthStartInfo, 'oauth login')
+}
+
+export async function oauthLoginWait(sessionId: string): Promise<OAuthLoginResult> {
+  return readSchema(parseJsonOrThrow(await rawOauthLoginWait(sessionId), 'oauth login failed'), results.oauthLoginResult, 'oauth login')
+}
+
+export async function oauthLoginSubmitUrl(sessionId: string, url: string): Promise<void> {
+  unwrapNative(await rawOauthLoginSubmitUrl(sessionId, url))
+}
+
+export async function oauthLoginCancel(sessionId: string): Promise<void> {
+  unwrapNative(await rawOauthLoginCancel(sessionId))
+}
+
+export async function oauthLogout(provider: string): Promise<boolean> {
+  return unwrapNative(await rawOauthLogout(provider))
+}
+
+export function oauthStatus(): OAuthProviderStatus[] {
+  if (typeof rawOauthStatus !== 'function') return []
+  try {
+    return decodeResult(rawOauthStatus(), results.oauthProviderStatuses)
   } catch {
     return []
   }

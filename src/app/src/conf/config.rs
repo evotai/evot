@@ -29,6 +29,9 @@ pub enum Protocol {
     /// Native OpenAI Responses API.
     #[serde(rename = "openai_responses")]
     OpenAiResponses,
+    /// Google Interactions API (Google AI Ultra plan).
+    #[serde(rename = "google_interactions")]
+    GoogleInteractions,
 }
 
 impl std::fmt::Display for Protocol {
@@ -37,6 +40,7 @@ impl std::fmt::Display for Protocol {
             Self::Anthropic => write!(f, "anthropic"),
             Self::OpenAi => write!(f, "openai"),
             Self::OpenAiResponses => write!(f, "openai_responses"),
+            Self::GoogleInteractions => write!(f, "google_interactions"),
         }
     }
 }
@@ -47,6 +51,8 @@ impl std::fmt::Display for Protocol {
 pub fn infer_protocol(name: &str) -> Protocol {
     if name.starts_with("anthropic") {
         Protocol::Anthropic
+    } else if name == crate::auth::oauth::GOOGLE_AI_ULTRA_PROVIDER_ID {
+        Protocol::GoogleInteractions
     } else {
         Protocol::OpenAi
     }
@@ -57,8 +63,9 @@ pub fn parse_protocol(value: &str) -> Result<Protocol> {
         "anthropic" => Ok(Protocol::Anthropic),
         "openai" => Ok(Protocol::OpenAi),
         "openai_responses" => Ok(Protocol::OpenAiResponses),
+        "google_interactions" | "google-interactions" => Ok(Protocol::GoogleInteractions),
         other => Err(EvotError::Conf(format!(
-            "unknown protocol: {other} (valid: anthropic, openai, openai_responses)"
+            "unknown protocol: {other} (valid: anthropic, openai, openai_responses, google_interactions)"
         ))),
     }
 }
@@ -113,13 +120,14 @@ fn resolve_model_config_with_capabilities(
         Protocol::Anthropic => ApiProtocol::AnthropicMessages,
         Protocol::OpenAi => ApiProtocol::OpenAiCompletions,
         Protocol::OpenAiResponses => ApiProtocol::OpenAiResponses,
+        Protocol::GoogleInteractions => ApiProtocol::GoogleInteractions,
     };
     let resolved_base = base_url
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| default_base_url(api, provider))
         .to_string();
     let mut compat = match protocol {
-        Protocol::Anthropic => None,
+        Protocol::Anthropic | Protocol::GoogleInteractions => None,
         Protocol::OpenAi | Protocol::OpenAiResponses => Some(OpenAiCompat::for_provider(provider)),
     };
     if let Some(compat) = &mut compat {
@@ -284,6 +292,11 @@ pub struct Config {
     /// the model is currently served by a cloud provider.
     pub cloud_default_model: Option<String>,
     pub cloud_providers: HashSet<String>,
+    /// Third-party OAuth subscription providers managed via `provider-auth.json`
+    /// (for example `google-ai-ultra`). Kept separate from `cloud_providers` so
+    /// Evot Cloud catalog rules never apply to them, while remaining read-only
+    /// for `.env` persistence.
+    pub oauth_providers: HashSet<String>,
 }
 
 /// Server-owned alias metadata, separate from user provider overrides.
@@ -316,6 +329,7 @@ impl Config {
             cloud_model_protocols: HashMap::new(),
             cloud_default_model: None,
             cloud_providers: HashSet::new(),
+            oauth_providers: HashSet::new(),
         }
     }
 
@@ -370,7 +384,7 @@ impl Config {
         if profile.api_key.trim().is_empty() {
             return false;
         }
-        if self.cloud_providers.contains(provider) {
+        if self.cloud_providers.contains(provider) || self.oauth_providers.contains(provider) {
             return profile.models.iter().any(|m| m == model);
         }
         true

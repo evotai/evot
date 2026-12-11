@@ -36,6 +36,26 @@ const CHAT_IDENTITY: &str =
 const IDENTITY_OUTRO: &str =
     "In addition to the tools above, you may have access to other custom tools depending on the project.";
 
+/// Pi 1.9-aligned system prompt constants used when talking to Gemini models.
+const PI_IDENTITY_PREAMBLE: &str =
+    "You are a coding assistant running inside pi, a coding agent harness. \
+     Help users inspect files, run commands, and modify code.";
+const PI_SIDE_SESSION_PREAMBLE: &str =
+    "You are a coding assistant running inside pi, a coding agent harness. \
+     This is a read-only side session: follow the instructions below and do not modify any files.";
+const PI_CHAT_PREAMBLE: &str =
+    "You are pi, an AI assistant. \
+     This session has no tools: you cannot read files, run commands, browse, or call functions. \
+     Answer directly from the conversation, and say what is missing when it does not contain enough information.";
+const PI_TOOLS_OUTRO: &str = "Additional tools may be available.";
+
+/// Whether `model` names a Gemini model (with or without a `google/` prefix).
+pub fn is_gemini_model(model: &str) -> bool {
+    let normalized = model.trim().to_ascii_lowercase();
+    let stripped = normalized.strip_prefix("google/").unwrap_or(&normalized);
+    stripped.starts_with("gemini-")
+}
+
 /// A named section of the system prompt.
 ///
 /// Sections can be bound to the workspace and extended before their text is joined.
@@ -271,6 +291,177 @@ impl SystemPrompt {
         Some(context)
     }
 
+    /// Pi-aligned `<project_context>` XML block.
+    pub fn pi_project_context_text(cwd: &str) -> Option<String> {
+        let mut files = Vec::new();
+        for name in PROJECT_CONTEXT_FILES {
+            let path = Path::new(cwd).join(name);
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                let content = content.trim();
+                if !content.is_empty() {
+                    files.push((path, content.to_string()));
+                }
+            }
+        }
+        if files.is_empty() {
+            return None;
+        }
+        let mut parts = vec!["Project-specific instructions and guidelines:".to_string()];
+        for (path, content) in files {
+            parts.push(format!(
+                "<project_instructions path=\"{}\">\n{}\n</project_instructions>",
+                path.display(),
+                content
+            ));
+        }
+        Some(format!(
+            "<project_context>\n{}\n</project_context>",
+            parts.join("\n\n")
+        ))
+    }
+
+    /// Build a Pi-aligned system prompt (starting with `"You are a coding
+    /// assistant running inside pi..."` and structured with `<tools>`,
+    /// `<rules>`, `<project_context>`, `<skills>`, `<cwd>` XML sections) for
+    /// Gemini models.
+    pub fn pi_sections(
+        cwd: &str,
+        tools: &[Box<dyn evot_engine::AgentTool>],
+        model: &str,
+        base_sections: &[Section],
+        is_chat: bool,
+        skills: &[super::SkillSpec],
+        dynamic: &[Section],
+    ) -> Vec<Section> {
+        let mut sections = Vec::new();
+        let side_instructions: Option<&str> = base_sections
+            .iter()
+            .find(|s| s.name == "instructions")
+            .map(|s| s.text.as_str());
+
+        if is_chat {
+            sections.push(Section {
+                name: "identity",
+                text: PI_CHAT_PREAMBLE.to_string(),
+            });
+        } else if let Some(instructions) = side_instructions {
+            sections.push(Section {
+                name: "identity",
+                text: PI_SIDE_SESSION_PREAMBLE.to_string(),
+            });
+            sections.push(Section {
+                name: "instructions",
+                text: wrap_xml_section("instructions", instructions),
+            });
+        } else {
+            sections.push(Section {
+                name: "identity",
+                text: PI_IDENTITY_PREAMBLE.to_string(),
+            });
+
+            let listed: Vec<(String, &str)> = tools
+                .iter()
+                .filter_map(|tool| {
+                    tool.prompt_snippet()
+                        .filter(|snippet| !snippet.is_empty())
+                        .map(|snippet| (tool.resolve_name(model), snippet))
+                })
+                .collect();
+            let tools_list = if listed.is_empty() {
+                "(none)".to_string()
+            } else {
+                listed
+                    .iter()
+                    .map(|(name, snippet)| format!("- {name}: {snippet}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            sections.push(Section {
+                name: "tools",
+                text: wrap_xml_section("tools", &format!("{tools_list}\n\n{PI_TOOLS_OUTRO}")),
+            });
+
+            let has_bash = tools.iter().any(|t| t.name() == "bash");
+            let has_dedicated_search = tools.iter().any(|tool| {
+                matches!(
+                    tool.name(),
+                    "grep" | "glob" | "find" | "ls" | "semantic_code_search"
+                )
+            });
+            let mut seen = std::collections::HashSet::new();
+            let mut rules = Vec::new();
+            let mut add_rule = |s: &str| {
+                let s = s.trim();
+                if !s.is_empty() && seen.insert(s.to_string()) {
+                    rules.push(format!("- {s}"));
+                }
+            };
+            if has_bash && !has_dedicated_search {
+                add_rule(BASH_EXPLORE_GUIDELINE);
+            }
+            for tool in tools {
+                for guideline in tool.prompt_guidelines() {
+                    let resolved = evot_engine::tools::resolve_tool_refs(guideline, tools, model);
+                    add_rule(&resolved);
+                }
+            }
+            for guideline in GUIDELINES_TRAILER {
+                add_rule(guideline);
+            }
+            sections.push(Section {
+                name: "guidelines",
+                text: wrap_xml_section("rules", &rules.join("\n")),
+            });
+
+            let addenda: Vec<&str> = base_sections
+                .iter()
+                .filter(|s| s.name == "append" && !s.text.trim().is_empty())
+                .map(|s| s.text.as_str())
+                .collect();
+            if !addenda.is_empty() {
+                sections.push(Section {
+                    name: "append",
+                    text: wrap_xml_section("addendum", &addenda.join("\n\n")),
+                });
+            }
+
+            if let Some(project_context) = Self::pi_project_context_text(cwd) {
+                sections.push(Section {
+                    name: "project_context",
+                    text: project_context,
+                });
+            }
+
+            let skills_text = super::format_skills_for_pi_prompt(skills);
+            if !skills_text.is_empty() {
+                sections.push(Section {
+                    name: "skills",
+                    text: skills_text,
+                });
+            }
+        }
+
+        sections.push(Section {
+            name: "environment",
+            text: wrap_xml_section("cwd", &cwd.replace('\\', "/")),
+        });
+        sections.push(Section {
+            name: "dynamic_boundary",
+            text: SYSTEM_PROMPT_DYNAMIC_BOUNDARY.into(),
+        });
+
+        for section in dynamic {
+            if !section.text.trim().is_empty() {
+                sections.push(Section {
+                    name: section.name,
+                    text: wrap_xml_section(section.name, &section.text),
+                });
+            }
+        }
+
+        sections
+    }
+
     /// Consume the builder and produce the final prompt string.
     pub fn build(self) -> String {
         self.build_with_sections().0
@@ -333,4 +524,8 @@ pub(crate) fn bind_workspace_sections(sections: &mut Vec<Section>, cwd: &str) {
         }
     }
     sections.retain(|section| !(section.name == "project_context" && section.text.is_empty()));
+}
+
+fn wrap_xml_section(name: &str, content: &str) -> String {
+    format!("<{name}>\n{content}\n</{name}>")
 }

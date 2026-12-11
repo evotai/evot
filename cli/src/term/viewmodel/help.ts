@@ -49,8 +49,8 @@ const COMMANDS: Entry[] = [
   ['/skill', 'Manage skills'],
   ['/clip [all|copy]', 'Clip last reply to vault; all = distill; copy = clipboard'],
   ['/share [public|team|private|off]', 'List shared sessions; public/team/private shares this session'],
-  ['/login', 'Log in to evot cloud'],
-  ['/logout', 'Log out of evot cloud'],
+  ['/login [google-ai-ultra]', 'Log in to evot cloud or Google AI Ultra'],
+  ['/logout [google-ai-ultra]', 'Log out of evot cloud or Google AI Ultra'],
   ['/version', 'Show current version'],
   ['/exit', 'Exit'],
 ]

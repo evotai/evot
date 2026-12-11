@@ -14,7 +14,7 @@ let selectedCustom = null;
 let pendingCloudModel = null;
 const newKeys = new Map();
 
-const isCloud = (provider) => provider.cloud === true;
+const isCloud = (provider) => provider.cloud === true || provider.oauth === true;
 const customProviders = () => state.providers.filter((provider) => !isCloud(provider));
 const providerByName = (name) => state.providers.find((provider) => provider.name === name) || null;
 const defaultName = () => state.active_provider || "";

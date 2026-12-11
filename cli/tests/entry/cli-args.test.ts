@@ -102,6 +102,17 @@ describe('parseArgs', () => {
     expect(opts.files).toEqual(['src/cli.ts', 'src/prompt.ts'])
     expect(opts.resume).toBe('task-1')
   })
+
+  test('login and logout accept an optional subscription target', async () => {
+    const bare = await parseArgs(['login'])
+    expect(bare.command).toBe('login')
+    expect(bare.loginTarget).toBeUndefined()
+    expect(await parseArgs(['login', 'google-ai-ultra'])).toMatchObject({ command: 'login', loginTarget: 'google-ai-ultra' })
+    expect(await parseArgs(['logout', 'google-ai-ultra'])).toMatchObject({ command: 'logout', loginTarget: 'google-ai-ultra' })
+    const withFlag = await parseArgs(['login', '--env-file', 'custom.env'])
+    expect(withFlag).toMatchObject({ command: 'login', envFile: 'custom.env' })
+    expect(withFlag.loginTarget).toBeUndefined()
+  })
 })
 
 describe('argvForRestart', () => {

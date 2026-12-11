@@ -44,13 +44,16 @@ function protocolLabel(protocol: ModelOption['protocol']): string {
       ? 'OpenAI Chat Completions'
       : protocol === 'openai_responses'
         ? 'OpenAI Responses'
-        : protocol ?? ''
+        : protocol === 'google_interactions'
+          ? 'Google Interactions'
+          : protocol ?? ''
 }
 
 /** Heading for a model's group. Cloud groups use the label the server pushed;
  *  BYOK providers are grouped by provider and wire protocol. */
 export function modelGroupLabel(option: ModelOption): string {
   if (isCloudModel(option)) return option.group_label?.trim() || option.provider
+  if (option.provider === 'google-ai-ultra') return 'Google AI Ultra'
   return [option.provider, protocolLabel(option.protocol)].filter(Boolean).join(' · ')
 }
 

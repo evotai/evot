@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { AuthPollResult, AuthRefreshResult, LoginCodeResponse } from '../../src/native/index.js'
 import { decideLoginGate, planAfterRevocation } from '../../src/commands/login-flow.js'
-import { handleLoginCommand, handleLogoutCommand, type ReplCommandContext } from '../../src/term/command-handlers.js'
+import { handleLoginCommand, handleLogoutCommand, handleOAuthLoginCommand, handleOAuthLogoutCommand, type ReplCommandContext } from '../../src/term/command-handlers.js'
 
 function createContext(): { ctx: ReplCommandContext; lines: { id: string; text: string }[] } {
   const lines: { id: string; text: string }[] = []
@@ -206,5 +206,104 @@ describe('handleLogoutCommand', () => {
     expect(ok).toBe(false)
     expect(lines.at(-1)?.id).toBe('sys-logout-err')
     expect(lines.at(-1)?.text).toContain('disk full')
+  })
+})
+
+describe('handleOAuthLoginCommand', () => {
+  test('opens auth url, shows unpaid services notice, and completes on callback', async () => {
+    const { ctx, lines } = createContext()
+    const opened: string[] = []
+    let dismissed = false
+
+    const ok = await handleOAuthLoginCommand(ctx, 'google-ai-ultra', {
+      start: async (provider) => ({
+        session_id: 'sess-1',
+        provider,
+        provider_name: 'Google AI Ultra',
+        auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
+        redirect_uri: 'http://127.0.0.1:43210/oauth2callback',
+        notice: 'Requests follow Unpaid Services terms.',
+        notice_url: 'https://ai.google.dev/gemini-api/terms#unpaid-services',
+      }),
+      wait: async () => ({
+        provider: 'google-ai-ultra',
+        label: 'Google AI Ultra plan connected',
+        email: 'ultra@example.com',
+      }),
+      submitUrl: async () => {},
+      cancel: async () => {},
+      openBrowser: (url) => opened.push(url),
+      dismissPrompt: () => { dismissed = true },
+    })
+
+    expect(ok).toBe(true)
+    expect(dismissed).toBe(true)
+    expect(opened).toEqual(['https://accounts.google.com/o/oauth2/v2/auth?state=abc'])
+    expect(lines.find(l => l.id === 'sys-login-url')?.text).toContain('Unpaid Services terms')
+    expect(lines.at(-1)?.id).toBe('sys-login-ok')
+    expect(lines.at(-1)?.text).toContain('Google AI Ultra plan connected (ultra@example.com)')
+  })
+
+  test('submits pasted manual URL and cancels on Esc', async () => {
+    const { ctx } = createContext()
+    let submitted: [string, string] | null = null
+    let resolveWait!: (value: { provider: string; label: string; email?: string | null }) => void
+
+    const ok = await handleOAuthLoginCommand(ctx, 'google-ai-ultra', {
+      start: async () => ({
+        session_id: 'sess-ssh',
+        provider: 'google-ai-ultra',
+        provider_name: 'Google AI Ultra',
+        auth_url: 'https://accounts.google.com/auth',
+        redirect_uri: 'http://127.0.0.1:1234/oauth2callback',
+      }),
+      wait: () => new Promise(resolve => { resolveWait = resolve }),
+      submitUrl: async (sid, url) => {
+        submitted = [sid, url]
+        resolveWait({ provider: 'google-ai-ultra', label: 'Google AI Ultra plan connected', email: 'ssh@example.com' })
+      },
+      cancel: async () => {},
+      openBrowser: () => {},
+      promptManualUrl: async () => 'http://127.0.0.1:1234/oauth2callback?code=c&state=s',
+    })
+
+    expect(ok).toBe(true)
+    expect(submitted).toEqual(['sess-ssh', 'http://127.0.0.1:1234/oauth2callback?code=c&state=s'])
+
+    const cancelled = createContext()
+    let cancelledSession: string | null = null
+    let rejectWait!: (err: Error) => void
+    const cancelOk = await handleOAuthLoginCommand(cancelled.ctx, 'google-ai-ultra', {
+      start: async () => ({
+        session_id: 'sess-cancel',
+        provider: 'google-ai-ultra',
+        provider_name: 'Google AI Ultra',
+        auth_url: 'https://accounts.google.com/auth',
+        redirect_uri: 'http://127.0.0.1:1234/oauth2callback',
+      }),
+      wait: () => new Promise((_, reject) => { rejectWait = reject }),
+      submitUrl: async () => {},
+      cancel: async (sid) => {
+        cancelledSession = sid
+        rejectWait(new Error('Login cancelled'))
+      },
+      openBrowser: () => {},
+      promptManualUrl: async () => null,
+    })
+    expect(cancelOk).toBe(false)
+    expect(cancelledSession).toBe('sess-cancel')
+    expect(cancelled.lines.at(-1)?.text).toContain('Login cancelled')
+  })
+})
+
+describe('handleOAuthLogoutCommand', () => {
+  test('reports logged out or not signed in', async () => {
+    const first = createContext()
+    expect(await handleOAuthLogoutCommand(first.ctx, 'google-ai-ultra', { logout: async () => true })).toBe(true)
+    expect(first.lines.at(-1)?.text).toContain('logged out of google-ai-ultra')
+
+    const second = createContext()
+    expect(await handleOAuthLogoutCommand(second.ctx, 'google-ai-ultra', { logout: async () => false })).toBe(false)
+    expect(second.lines.at(-1)?.text).toContain('not signed in to google-ai-ultra')
   })
 })

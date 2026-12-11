@@ -142,6 +142,26 @@ describe('ConfigInfo model availability', () => {
     expect(decodeConfigInfo(JSON.stringify(future)).availableModels[0]?.availability?.state).toBe('maintenance')
   })
 
+  test('accepts google_interactions protocol on top-level and model entries', () => {
+    const payload = {
+      ...current,
+      provider: 'google-ai-ultra',
+      protocol: 'google_interactions',
+      availableModels: [{
+        provider: 'google-ai-ultra',
+        protocol: 'google_interactions',
+        model: 'gemini-4-neon',
+        spec: 'google-ai-ultra:gemini-4-neon',
+        thinking_levels: ['low', 'medium', 'high', 'xhigh'],
+        thinking_level: 'medium',
+        free: { display_name: 'Gemini 4 Neon' },
+      }],
+    }
+    const decoded = decodeConfigInfo(JSON.stringify(payload))
+    expect(decoded.protocol).toBe('google_interactions')
+    expect(decoded.availableModels[0]?.protocol).toBe('google_interactions')
+  })
+
   test('malformed availability fails with a path', () => {
     const model = current.availableModels[0]
     for (const [availability, path] of [

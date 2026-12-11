@@ -401,9 +401,9 @@ pub(super) async fn stream_assistant_response(
                             matches!(
                                 block,
                                 Content::Thinking {
-                                    metadata: Some(ThinkingMetadata::Anthropic { signature }),
+                                    metadata: Some(metadata),
                                     ..
-                                } if !signature.is_empty()
+                                } if metadata.has_replay_payload()
                             )
                         }) && stop_reason != &StopReason::Error
                     }

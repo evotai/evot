@@ -1,6 +1,7 @@
 pub mod anthropic;
 pub mod error;
 mod error_semantics;
+pub mod google_interactions;
 pub mod json_repair;
 pub mod mock;
 mod model;
@@ -15,6 +16,7 @@ pub use anthropic::AnthropicProvider;
 pub use error::client_builder as http_client_builder;
 pub use error::new_client as http_client;
 pub use error::ProviderError;
+pub use google_interactions::GoogleInteractionsProvider;
 pub use mock::MockProvider;
 pub use mock::MockResponse;
 pub use mock::MockToolCall;

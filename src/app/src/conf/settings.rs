@@ -93,7 +93,7 @@ pub fn config_to_env_groups(config: &Config) -> Vec<EnvGroup> {
     groups.push(global);
 
     for (name, p) in &config.providers {
-        if config.cloud_providers.contains(name) {
+        if config.cloud_providers.contains(name) || config.oauth_providers.contains(name) {
             continue;
         }
         let seg = provider_to_env_name(name);
@@ -207,7 +207,7 @@ pub fn apply_model_settings(config: &mut Config, update: &ModelSettings) -> Resu
                 "provider name '{name}' must not contain ':'"
             )));
         }
-        if config.cloud_providers.contains(&name) {
+        if config.cloud_providers.contains(&name) || config.oauth_providers.contains(&name) {
             continue;
         }
         let protocol = parse_protocol(&p.protocol)?;
@@ -256,7 +256,7 @@ pub fn apply_model_settings(config: &mut Config, update: &ModelSettings) -> Resu
     }
 
     for (name, profile) in &config.providers {
-        if config.cloud_providers.contains(name) {
+        if config.cloud_providers.contains(name) || config.oauth_providers.contains(name) {
             providers.insert(name.clone(), profile.clone());
         }
     }
@@ -401,6 +401,7 @@ pub fn models_snapshot(config: &Config) -> serde_json::Value {
             serde_json::json!({
                 "name": name,
                 "cloud": config.cloud_providers.contains(name),
+                "oauth": config.oauth_providers.contains(name),
                 "protocol": p.protocol.to_string(),
                 "api_key_set": !p.api_key.trim().is_empty(),
                 "api_key_hint": mask_secret(&p.api_key),

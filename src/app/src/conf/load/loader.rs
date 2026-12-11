@@ -4,6 +4,7 @@ use super::cloud::reconcile_cloud_env;
 use super::env_file::ensure_env_file;
 use super::env_file::load_env_file;
 use super::env_file::load_process_env;
+use super::oauth::apply_oauth_providers;
 use super::source::load_file_source;
 use crate::base::error::Result;
 use crate::base::paths;
@@ -51,11 +52,25 @@ pub(in crate::conf) fn load_config_inner(env_file: Option<&str>) -> Result<Confi
 
     apply_cloud_provider(&mut config)?;
     reconcile_cloud_env(&mut config, &env_file_vars, &transaction);
+    apply_oauth_providers(&mut config)?;
     config.env_revision = Some(transaction.revision()?);
 
     if !config.providers.contains_key(&config.llm.provider) {
         if let Some(first) = config.providers.keys().next() {
             config.llm.provider = first.clone();
+        }
+    } else if !config.cloud_providers.contains(&config.llm.provider)
+        && !config.oauth_providers.contains(&config.llm.provider)
+        && config
+            .providers
+            .get(&config.llm.provider)
+            .is_some_and(|profile| profile.api_key.trim().is_empty())
+    {
+        // When a default stub provider has no API key configured yet, land on
+        // a connected OAuth subscription provider automatically.
+        if let Some(oauth_provider) = config.oauth_providers.iter().next() {
+            config.llm.provider = oauth_provider.clone();
+            config.llm.model_override = None;
         }
     }
 

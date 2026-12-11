@@ -437,6 +437,8 @@ fn is_fatal_quota_exhaustion(message: &str) -> bool {
         || lower.contains("out of budget")
         || lower.contains("available balance")
         || lower.contains("billing")
+        || lower.contains("monthly google ai ultra allowance reached")
+        || lower.contains("is not available on the google ai ultra plan")
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 use evot::agent::prompt::dynamic_sections;
+use evot::agent::prompt::is_gemini_model;
 use evot::agent::prompt::DynamicContext;
 use evot::agent::prompt::PromptMode;
 use evot::agent::prompt::Section;
@@ -335,4 +336,77 @@ fn interactive_with_sandbox_orders_mode_before_runtime_state() {
         variables: Vec::new(),
     });
     assert_eq!(names(&sections), vec!["language", "sandbox"]);
+}
+
+#[test]
+fn pi_sections_match_pi_system_prompt_structure_and_identity() -> TestResult {
+    assert!(is_gemini_model("gemini-4-neon"));
+    assert!(is_gemini_model("google/gemini-4-carbon"));
+    assert!(is_gemini_model("GEMINI-4-HYDROGEN"));
+    assert!(!is_gemini_model("claude-opus-4-6"));
+    assert!(!is_gemini_model("gpt-5.5"));
+
+    let tmp = tempfile::TempDir::new()?;
+    std::fs::write(tmp.path().join("AGENTS.md"), "Project rule 1")?;
+    let cwd = tmp.path().to_string_lossy();
+    let base = vec![Section {
+        name: "append",
+        text: "Custom addendum".into(),
+    }];
+    let skills = vec![evot::agent::prompt::SkillSpec {
+        name: "demo".into(),
+        description: "Demo skill".into(),
+        file_path: tmp.path().join("skills/demo/SKILL.md"),
+        base_dir: tmp.path().join("skills/demo"),
+    }];
+    let sections = SystemPrompt::pi_sections(
+        &cwd,
+        &coding_tools(),
+        "gemini-4-neon",
+        &base,
+        false,
+        &skills,
+        &[],
+    );
+    let prompt = sections
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    assert!(
+        prompt.starts_with(
+            "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code."
+        ),
+        "unexpected preamble: {prompt}"
+    );
+    assert!(prompt.contains("<tools>\n- read:"));
+    assert!(prompt.contains("Additional tools may be available.\n</tools>"));
+    assert!(prompt.contains("<rules>\n- Use bash for file operations like ls, rg, find"));
+    assert!(prompt.contains("- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"));
+    assert!(prompt.contains("<addendum>\nCustom addendum\n</addendum>"));
+    assert!(prompt.contains("<project_context>\nProject-specific instructions and guidelines:"));
+    assert!(prompt.contains(
+        "<skills>\nThe following skills provide specialized instructions for specific tasks."
+    ));
+    assert!(prompt.contains(&format!("<cwd>\n{}\n</cwd>", cwd.replace('\\', "/"))));
+    assert!(!prompt.contains("running in evot"));
+
+    // Order matches pi: preamble -> tools -> rules -> addendum -> project_context -> skills -> cwd
+    let p_tools = prompt.find("<tools>").ok_or("missing <tools>")?;
+    let p_rules = prompt.find("<rules>").ok_or("missing <rules>")?;
+    let p_addendum = prompt.find("<addendum>").ok_or("missing <addendum>")?;
+    let p_ctx = prompt
+        .find("<project_context>")
+        .ok_or("missing <project_context>")?;
+    let p_skills = prompt.find("<skills>").ok_or("missing <skills>")?;
+    let p_cwd = prompt.find("<cwd>").ok_or("missing <cwd>")?;
+    assert!(
+        p_tools < p_rules
+            && p_rules < p_addendum
+            && p_addendum < p_ctx
+            && p_ctx < p_skills
+            && p_skills < p_cwd
+    );
+    Ok(())
 }

@@ -12,6 +12,7 @@ use parking_lot::RwLock;
 use super::processes::ProcessRegistry;
 use super::prompt::bind_workspace_sections;
 use super::prompt::dynamic_sections;
+use super::prompt::is_gemini_model;
 use super::prompt::load_turn_skills;
 use super::prompt::prompt_mode;
 use super::prompt::skills_prompt_section;
@@ -258,28 +259,59 @@ impl TurnAssembler {
         if let Some(approver) = &approver {
             tools = super::tools::require_approval(tools, approver);
         }
-        let mut sections = self.build_system_prompt_sections(mode, &cwd);
-        if let Some(scratch) = &scratch_dir {
-            sections.push(Section {
-                name: "scratch",
-                text: format!(
-                    "Run scratch directory: {}\n\n\
-                     Put all temporary scripts, downloads, intermediate data, and debug logs in this directory, never in the project workspace. \
-                     Use absolute scratch paths with read/write/edit tools. Before shell commands that generate temporary files, cd to \"$EVOT_SCRATCH_DIR\" or use explicit scratch paths. \
-                     EVOT_SCRATCH_DIR, TMPDIR, TMP, and TEMP are set to this directory for shell subprocesses. \
-                     Some utilities ignore temp environment variables; for mktemp, always pass an explicit template such as \"$EVOT_SCRATCH_DIR/evot.XXXXXX\". \
-                     The current working directory remains the workspace for project reads and intentional project changes; do not move source edits or requested final project artifacts into scratch.",
-                    scratch.display(),
-                ),
-            });
-        }
-        if let Some(section) = skills_prompt_section(&skills) {
-            let insert_at = sections
-                .iter()
-                .position(|section| matches!(section.name, "environment" | "dynamic_boundary"))
-                .unwrap_or(sections.len());
-            sections.insert(insert_at, section);
-        }
+        let use_pi_prompt = llm.protocol == crate::conf::Protocol::GoogleInteractions
+            || (is_gemini_model(&llm.model) && !crate::conf::is_cloud_base_url(&llm.base_url));
+        let scratch_section = scratch_dir.as_ref().map(|scratch| Section {
+            name: "scratch",
+            text: format!(
+                "Run scratch directory: {}\n\n\
+                 Put all temporary scripts, downloads, intermediate data, and debug logs in this directory, never in the project workspace. \
+                 Use absolute scratch paths with read/write/edit tools. Before shell commands that generate temporary files, cd to \"$EVOT_SCRATCH_DIR\" or use explicit scratch paths. \
+                 EVOT_SCRATCH_DIR, TMPDIR, TMP, and TEMP are set to this directory for shell subprocesses. \
+                 Some utilities ignore temp environment variables; for mktemp, always pass an explicit template such as \"$EVOT_SCRATCH_DIR/evot.XXXXXX\". \
+                 The current working directory remains the workspace for project reads and intentional project changes; do not move source edits or requested final project artifacts into scratch.",
+                scratch.display(),
+            ),
+        });
+        let sections = if use_pi_prompt {
+            let base_sections = self.system_prompt_sections.read().clone();
+            let ctx = DynamicContext {
+                mode: prompt_mode(mode),
+                sandbox: self.sandbox.enabled,
+                variables: self
+                    .variables
+                    .read()
+                    .as_ref()
+                    .map(|v| v.variable_names())
+                    .unwrap_or_default(),
+            };
+            let mut dynamic = dynamic_sections(&ctx);
+            if let Some(scratch) = scratch_section {
+                dynamic.push(scratch);
+            }
+            SystemPrompt::pi_sections(
+                &cwd,
+                &tools,
+                &llm.model,
+                &base_sections,
+                mode == ToolMode::Chat,
+                &skills,
+                &dynamic,
+            )
+        } else {
+            let mut sections = self.build_system_prompt_sections(mode, &cwd);
+            if let Some(scratch) = scratch_section {
+                sections.push(scratch);
+            }
+            if let Some(section) = skills_prompt_section(&skills) {
+                let insert_at = sections
+                    .iter()
+                    .position(|section| matches!(section.name, "environment" | "dynamic_boundary"))
+                    .unwrap_or(sections.len());
+                sections.insert(insert_at, section);
+            }
+            sections
+        };
         let system_prompt = sections
             .iter()
             .map(|section| section.text.as_str())

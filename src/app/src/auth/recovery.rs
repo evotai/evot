@@ -32,6 +32,9 @@ pub fn with_recovery(
     provider: &str,
     model: &evot_engine::provider::ModelConfig,
 ) -> Arc<dyn StreamProvider> {
+    if provider == super::oauth::GOOGLE_AI_ULTRA_PROVIDER_ID {
+        return super::oauth::with_oauth_refresh(inner, provider);
+    }
     let known = load_models_cache().ok().flatten().is_some_and(|cache| {
         cache.response.providers.iter().any(|entry| {
             entry.name == provider
