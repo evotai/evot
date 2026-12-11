@@ -4,6 +4,19 @@ use super::agent::Agent;
 use crate::base::error::Result;
 
 impl Agent {
+    /// Launch a user-initiated `!command` in the background for a session.
+    pub async fn start_user_background_process(
+        &self,
+        session_id: &str,
+        command: String,
+    ) -> Result<evot_engine::tools::ProcessSummary> {
+        let cwd = std::path::PathBuf::from(self.cwd());
+        self.assembler
+            .processes
+            .start_user_background(session_id, command, cwd)
+            .await
+    }
+
     /// Listing view of a session's background tasks. Uses the summary form so a
     /// polling caller never copies captured output.
     pub fn background_processes(
@@ -11,6 +24,19 @@ impl Agent {
         session_id: &str,
     ) -> Vec<evot_engine::tools::ProcessSummary> {
         self.assembler.processes.summaries(session_id)
+    }
+
+    pub async fn send_background_process_input(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        input: &str,
+        close_stdin: bool,
+    ) -> Result<evot_engine::tools::ProcessSummary> {
+        self.assembler
+            .processes
+            .send_input(session_id, task_id, input, close_stdin)
+            .await
     }
 
     pub async fn stop_background_process(
@@ -69,6 +95,22 @@ impl Agent {
         self.assembler
             .processes
             .pending_wake_notifications(session_id)
+    }
+
+    pub async fn wait_for_process_wake(
+        &self,
+        session_id: &str,
+        coalesce_ms: u64,
+        timeout_ms: u64,
+    ) -> bool {
+        self.assembler
+            .processes
+            .wait_for_wake_notification(
+                session_id,
+                std::time::Duration::from_millis(coalesce_ms),
+                std::time::Duration::from_millis(timeout_ms),
+            )
+            .await
     }
 
     pub async fn stop_all_background_processes(

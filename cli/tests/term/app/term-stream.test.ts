@@ -1679,6 +1679,28 @@ describe('term stream machine', () => {
     expect(terminal.writeLines.some(l => l.text.includes(msg))).toBe(true)
   })
 
+  test('direct/OAuth providers surface the raw upstream error on terminal LLM failure cards', () => {
+    const raw = 'Invalid request: HTTP 400 This API is not available in your current location. See https://ai.google.dev/gemini-api/docs/available-regions.'
+    const state = createStreamMachineState(createInitialState('gemini-4-neon', '/tmp'), createSpinnerState())
+    const failed = reduceRunEvent(state, {
+      kind: 'llm_call_completed',
+      payload: { model: 'gemini-4-neon', turn: 1, error: raw, metrics: { duration_ms: 2000 } },
+    }, { termRows: 24, cloudProvider: false })
+    const terminal = reduceRunEvent(failed.state, { kind: 'error', payload: { message: raw } }, { termRows: 24, cloudProvider: false })
+    const tui = [...failed.commitLines, ...terminal.commitLines].map(l => l.text).join('\n')
+    expect(tui).toContain(raw)
+    expect(tui.split(raw).length - 1).toBe(1)
+
+    // Hosted cloud gateway keeps the concise classified label without raw detail.
+    const cloudFailed = reduceRunEvent(state, {
+      kind: 'llm_call_completed',
+      payload: { model: 'gemini-4-neon', turn: 1, error: raw, metrics: { duration_ms: 2000 } },
+    }, { termRows: 24, cloudProvider: true })
+    const cloudTui = cloudFailed.commitLines.map(l => l.text).join('\n')
+    expect(cloudTui).toContain('API not available in your current location')
+    expect(cloudTui).not.toContain('available-regions')
+  })
+
   test('revoked cloud session reports a signal and keeps the raw error out of the TUI', () => {
     const raw = 'Auth error: session_revoked: this session was signed out; run evot login again'
     let state = createStreamMachineState(createInitialState('cloud-model', '/tmp'), createSpinnerState())
@@ -1719,10 +1741,9 @@ describe('term stream machine', () => {
       }, { termRows: 24, cloudProvider: false })
       const terminal = update.commitLines.map(line => stripAnsi(line.text)).join('\n')
       // BYOK keys are user-managed: evot has nothing to re-mint, so these stay
-      // visible errors instead of entering the cloud recovery path.
+      // visible raw errors instead of entering the cloud recovery path.
       expect(update.sessionRevoked).toBe(false)
-      expect(terminal).toContain('Authentication failed')
-      expect(terminal).not.toContain('custom gateway session ended')
+      expect(terminal).toContain(raw)
     }
   })
 

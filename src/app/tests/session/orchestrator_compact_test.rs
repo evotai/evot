@@ -185,6 +185,7 @@ async fn failed_llm_compaction_reports_deterministic_fallback() -> TestResult {
             }),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -223,6 +224,7 @@ async fn timed_out_llm_compaction_uses_deterministic_fallback() -> TestResult {
             }),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -266,6 +268,7 @@ async fn cancelled_llm_compaction_does_not_write_a_marker() -> TestResult {
                 }),
                 settings: settings(),
                 observer: None,
+                auxiliary_snapshot: None,
             },
             compact_cancel,
         )
@@ -338,6 +341,7 @@ async fn manual_compaction_uses_shared_pi_style_serialization() -> TestResult {
             summarizer: Some(summarizer(provider)),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -382,6 +386,7 @@ async fn manual_llm_compaction_bounds_multi_megabyte_input_and_output() -> TestR
             summarizer: Some(summarizer(provider)),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -452,6 +457,7 @@ async fn llm_compaction_injects_custom_instructions() -> TestResult {
             summarizer: Some(summarizer(provider)),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -502,6 +508,7 @@ async fn second_compaction_passes_previous_summary() -> TestResult {
             summarizer: Some(summarizer(provider1)),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )
@@ -532,6 +539,7 @@ async fn second_compaction_passes_previous_summary() -> TestResult {
             summarizer: Some(summarizer(provider2)),
             settings: settings(),
             observer: None,
+            auxiliary_snapshot: None,
         },
         CancellationToken::new(),
     )

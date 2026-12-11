@@ -16,6 +16,7 @@ import { lastAssistantText, parseSessionSearchResults } from '../../session/sess
 import { reloadResumeModel, resumeElidedLine, selectResumeMessages, type StartupSelection } from '../../session/session-view.js'
 import type { SuggestionTrigger } from '../app/composer/composer-guidance.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
+import { latestChecklistFromMessages } from '../app/progress/step-tray.js'
 import { createModelWindow } from '../app/selector/selector-windows.js'
 import { backNotice, forkNotice, resolveBackTarget } from '../app/session/fork-nav.js'
 import { prepareResume } from '../app/session/prepare-resume.js'
@@ -188,6 +189,8 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
         return 'selection_rejected'
       }
       const messages = transcriptToMessages(transcript)
+      st.liveSteps = latestChecklistFromMessages(messages)
+      st.liveFocus = null
       // Reject phone input based on the pre-resume snapshot.
       deps.remoteCtl.sessionChanged()
       st.conversationTail.replace(messages, Date.parse(session.updated_at) || 0)

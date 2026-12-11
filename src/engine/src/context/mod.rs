@@ -9,6 +9,8 @@ pub mod tokens;
 pub mod tool_availability;
 pub mod window;
 
+pub use compaction::append_auxiliary_context;
+pub use compaction::combine_auxiliary_sections;
 pub use compaction::compact_summary_text;
 pub use compaction::plan_compaction;
 pub use compaction::plan_messages;
@@ -16,6 +18,7 @@ pub use compaction::plan_messages_from_boundary;
 pub use compaction::truncate_summary;
 pub use compaction::types::CompactReason;
 pub use compaction::AfterResponseAction;
+pub use compaction::AuxiliarySnapshotFn;
 pub use compaction::CompactEntry;
 pub use compaction::CompactionConfig;
 pub use compaction::CompactionController;

@@ -50,6 +50,10 @@ impl AgentTool for EditFileTool {
         "Edit File"
     }
 
+    fn can_run_concurrently(&self) -> bool {
+        false
+    }
+
     fn description(&self) -> &str {
         "Edit a single file using exact text replacement. \
          Every edits[].oldText must match a unique, non-overlapping region of the original file. \

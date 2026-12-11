@@ -30,6 +30,9 @@ export interface IdleController {
   awaitedTaskSummary(calls: UIToolCall[]): AwaitedTasks | undefined
   readonly idleWaitTitle: () => string
   refreshBackgroundProcesses(): void
+  /** Synchronous, non-waking background refresh to keep active items & wait state
+   *  in lockstep with tool settlement and turn end (zero 500ms pop-in flash). */
+  syncBackgroundNow(): void
   readonly startIdleWaitTimer: () => () => void
   readonly unfreezeTerminalTitle: () => void
 }
@@ -65,6 +68,25 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
     }
   }
 
+  function syncBackgroundWaitFlag(): boolean {
+    const waiting = deps.backgroundTerminals.runningCount() > 0
+    if (waiting && st.backgroundWaitSince === null) {
+      st.backgroundWaitSince = Date.now()
+      return true
+    }
+    if (!waiting && st.backgroundWaitSince !== null) {
+      st.backgroundWaitSince = null
+      if (!st.isLoading) deps.setTerminalTitle(idleWaitTitle())
+      return true
+    }
+    return false
+  }
+
+  function syncBackgroundNow(): void {
+    deps.backgroundTerminals.refresh(false)
+    syncBackgroundWaitFlag()
+  }
+
   function refreshBackgroundProcesses(): void {
     deps.backgroundTerminals.refresh()
     // A request that was already streaming can start a blocking tool after
@@ -79,13 +101,7 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
     // Track the idle wait alongside the poll that discovers it. A live
     // background task will wake the agent when it finishes, so while one is
     // running the agent is genuinely parked rather than done.
-    const waiting = deps.backgroundTerminals.runningCount() > 0
-    if (waiting && st.backgroundWaitSince === null) {
-      st.backgroundWaitSince = Date.now()
-      deps.renderer.requestRender()
-    } else if (!waiting && st.backgroundWaitSince !== null) {
-      st.backgroundWaitSince = null
-      if (!st.isLoading) deps.setTerminalTitle(idleWaitTitle())
+    if (syncBackgroundWaitFlag()) {
       deps.renderer.requestRender()
     }
   }
@@ -111,11 +127,15 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
           deps.setTerminalTitle(`${['⠂', '⠐'][frame % 2]} bg ${deps.backgroundTerminals.runningCount()}`)
         }
       }
-      deps.renderer.requestRender()
+      // Keep the idle TUI calm (matching agy): only tick at 1 Hz for clocks/title
+      // while parked on background tasks instead of repainting at 10fps.
+      if (loopWaiting || st.backgroundWaitSpinner.frame % 10 === 0) {
+        deps.renderer.requestRender()
+      }
     }, SPINNER_INTERVAL_MS)
     ;(timer as unknown as { unref?: () => void }).unref?.()
     return () => clearInterval(timer)
   }
 
-  return { awaitedTaskSummary, idleWaitTitle, refreshBackgroundProcesses, startIdleWaitTimer, unfreezeTerminalTitle }
+  return { awaitedTaskSummary, idleWaitTitle, refreshBackgroundProcesses, syncBackgroundNow, startIdleWaitTimer, unfreezeTerminalTitle }
 }

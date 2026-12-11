@@ -24,6 +24,7 @@ fn request() -> ManualCompactRequest {
             context_window: 8192,
         },
         observer: None,
+        auxiliary_snapshot: None,
     }
 }
 

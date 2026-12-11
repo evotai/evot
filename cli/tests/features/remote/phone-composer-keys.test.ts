@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { enterIntent } from '../../../src/features/remote/phone-editor.js'
 import { commandMenu, helpEntries, phoneCompletion } from '../../../src/features/remote/phone-commands.js'
+import { createPickers } from '../../../src/features/remote/phone-picker.js'
 import { composerTab, draftHintText, inlineSuggestion, tabIntent } from '../../../src/features/remote/phone-composer-keys.js'
 import { phoneCommandHints, phoneCommands } from '../../../src/term/app/remote/commands.js'
 import old from '../../fixtures/contracts/remote-composer-legacy.json'
@@ -199,6 +200,71 @@ test('the model panel shows thinking levels as one row that applies a level and 
   expect(labels()).toEqual(['One']) // the level row is not a list row
   row.children.filter(c => c.tag === 'button')[0]!.onclick!()
   expect(levels).toEqual(['low']); expect(panel.hidden).toBe(true)
+})
+
+test('selecting a thinking-capable model steps into its thinking level picker, and effort opens directly', () => {
+  const view = {
+    commands: phoneCommands([]),
+    slashHints: { catalog: phoneCommandHints([]), forked: false, inventory: { models: [], sessions: [] } },
+    models: {
+      active: 'p:fast',
+      effort: 'medium',
+      revision: 'r1',
+      pending: null,
+      options: [
+        { spec: 'p:fast', label: 'Fast', group: 'Cloud', levels: [], warning: '' },
+        { spec: 'p:opus', label: 'Opus', group: 'Cloud', levels: ['low', 'medium', 'high'], defaultEffort: 'high', warning: '' },
+      ],
+    },
+  }
+  const calls: Array<unknown[]> = []
+  const pickers = createPickers({
+    api: async () => ({ json: async () => ({}) }),
+    changed() {},
+    choose() {},
+    selectModel: (spec: string, fromButton: boolean, effort?: string) => calls.push(['model', spec, fromButton, effort]),
+    selectEffort: (effort: string) => calls.push(['effort', effort]),
+    selection: () => ({ terminal: null, session: null }),
+  })
+  const { panel, commands, labels, type } = menuHarness(view, pickers)
+
+  // Step 1: open model picker -> choose Opus -> transitions to Step 2 (Thinking · Opus) with ‹ Models back button.
+  type(''); commands.open('model')
+  expect(labels()).toEqual(['Fast', 'Opus'])
+  const modelButtons = panel.querySelectorAll('button').filter(b => b.id?.startsWith('completion-'))
+  modelButtons[1]!.onclick!()
+  expect(panel.hidden).toBe(false)
+  expect(calls).toEqual([]) // not committed until thinking level is picked
+  const head = panel.children.find(c => c.className === 'menu-picker-head')!
+  expect(head.children.find(c => c.className === 'menu-back')?.textContent).toBe('‹ Models')
+  expect(head.children.find(c => c.className === 'menu-picker-title')?.textContent).toBe('Thinking · Opus')
+  expect(labels()).toEqual(['Low', 'Medium', 'High'])
+
+  // Clicking ‹ Models goes back to the model list.
+  head.children.find(c => c.className === 'menu-back')!.onclick!()
+  expect(labels()).toEqual(['Fast', 'Opus'])
+
+  // Picking Fast (no thinking levels) applies immediately in 1 step and closes.
+  panel.querySelectorAll('button').filter(b => b.id?.startsWith('completion-'))[0]!.onclick!()
+  expect(calls).toEqual([['model', 'p:fast', true, undefined]])
+  expect(panel.hidden).toBe(true)
+
+  // Picking Opus -> Medium commits both spec and effort atomically in 1 call and closes.
+  commands.open('model')
+  panel.querySelectorAll('button').filter(b => b.id?.startsWith('completion-'))[1]!.onclick!()
+  panel.querySelectorAll('button').filter(b => b.id?.startsWith('completion-'))[1]!.onclick!()
+  expect(calls.at(-1)).toEqual(['model', 'p:opus', true, 'medium'])
+  expect(panel.hidden).toBe(true)
+
+  // Direct effort picker opens straight to the active model's levels without a back button.
+  view.models.active = 'p:opus'
+  commands.open('effort')
+  const directHead = panel.children.find(c => c.className === 'menu-picker-head')!
+  expect(directHead.children.find(c => c.className === 'menu-back')).toBeUndefined()
+  expect(labels()).toEqual(['Low', 'Medium', 'High'])
+  panel.querySelectorAll('button').filter(b => b.id?.startsWith('completion-'))[2]!.onclick!()
+  expect(calls.at(-1)).toEqual(['effort', 'high'])
+  expect(panel.hidden).toBe(true)
 })
 
 test('selected text and unavailable views suppress inline completion; old windows still work', () => {

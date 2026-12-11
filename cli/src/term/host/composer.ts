@@ -2,6 +2,7 @@ import { extractAtPrefix } from '../../commands/file-completion.js'
 import type { Agent } from '../../native/index.js'
 import type { HistoryManager } from '../../session/history.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import { focusActiveItems } from '../app/background/active-items.js'
 import type { FileCompletion } from '../app/composer/file-completion-controller.js'
 import type { PastedImage } from '../app/composer/paste-input.js'
 import type { ComposerSnapshot } from '../app/composer/snapshot.js'
@@ -461,9 +462,14 @@ export function createComposerController(st: ReplState, deps: ComposerDeps): Com
           deps.renderer.requestRender()
           break
         }
-        // Nothing left for ↓ to do here, so it opens the background panel the
-        // prompt hint is advertising. Cursor movement and history both had
-        // their chance first, so no existing gesture is taken away.
+        // Nothing left for ↓ to do in the composer: step focus down into the
+        // inline active items strip directly underneath (preserving any draft).
+        const items = deps.backgroundTerminals.activeItems?.() ?? []
+        if (items.length > 0) {
+          st.activeItemsNav = focusActiveItems(items, deps.renderer.termRows)
+          deps.renderer.requestRender()
+          break
+        }
         deps.backgroundTerminals.handlePromptDown(isEditorEmpty(st.editor))
         break
       }

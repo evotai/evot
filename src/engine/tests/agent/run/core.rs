@@ -268,11 +268,12 @@ async fn test_no_convergence_reminder_with_steering() {
         context_messages: context.messages,
     };
 
-    assert_eq!(system_reminder_count(&output.messages), 1);
+    assert_eq!(system_reminder_count(&output.messages), 0);
     assert!(output.messages.iter().any(|message| matches!(
         message,
-        AgentMessage::Llm(Message::User { provenance: Some(provenance), .. })
+        AgentMessage::Llm(Message::User { content, provenance: Some(provenance), .. })
             if matches!(&provenance.sources[..], [InputSource::Runtime { kind, .. }] if kind == "steer_notice")
+                && content.iter().any(|part| matches!(part, Content::Text { text } if text.contains("<SYSTEM_MESSAGE>")))
     )));
     assert!(output.messages.iter().any(|message| matches!(
         message,

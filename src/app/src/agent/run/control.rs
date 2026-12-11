@@ -20,6 +20,7 @@ pub struct RunControl {
     cancel: CancellationToken,
     engine: Arc<Mutex<Option<evot_engine::RunHandle>>>,
     queues: RunQueues,
+    steering_open: Arc<Mutex<bool>>,
     pub(super) user_handoffs: Option<Arc<UserHandoffs>>,
 }
 
@@ -29,6 +30,7 @@ impl RunControl {
             cancel: CancellationToken::new(),
             engine: Arc::new(Mutex::new(None)),
             queues: RunQueues::new(),
+            steering_open: Arc::new(Mutex::new(true)),
             user_handoffs: None,
         }
     }
@@ -72,6 +74,7 @@ impl RunControl {
     }
 
     pub fn abort(&self) {
+        *self.steering_open.lock() = false;
         self.cancel.cancel();
         if let Some(handoffs) = &self.user_handoffs {
             handoffs.close();
@@ -83,6 +86,30 @@ impl RunControl {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// Close steering admission atomically before checking for trailing
+    /// messages at run shutdown, preventing `try_steer` from accepting a
+    /// message after the final engine drain.
+    pub(in crate::agent) fn close_steering_admission(&self) {
+        *self.steering_open.lock() = false;
+    }
+
+    pub(in crate::agent) fn reopen_steering_admission(&self) {
+        if !self.cancel.is_cancelled() {
+            *self.steering_open.lock() = true;
+        }
+    }
+
+    /// Atomically admit a steering message if this run is still open and not
+    /// cancelled. Returns `false` once run shutdown has closed admission.
+    pub(in crate::agent) fn try_steer(&self, msg: evot_engine::AgentMessage) -> bool {
+        let open = self.steering_open.lock();
+        if !*open || self.cancel.is_cancelled() {
+            return false;
+        }
+        self.queues.enqueue_steering(msg);
+        true
     }
 
     pub(super) fn segment_cancellation(&self) -> CancellationToken {

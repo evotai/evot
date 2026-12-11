@@ -22,6 +22,7 @@ mod turn_factory;
 pub(crate) mod variables;
 
 pub use agent::Agent;
+pub use agent::BackgroundWakeHandler;
 pub use evot_engine::tools::BackgroundReason;
 pub use fork::ForkRequest;
 pub use fork::ForkedAgent;

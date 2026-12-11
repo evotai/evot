@@ -65,6 +65,11 @@ pub struct CompactionUpdate {
 
 pub type CompactionObserver = Arc<dyn Fn(CompactionUpdate) + Send + Sync>;
 
+/// Builds optional deterministic runtime sections (such as running background
+/// tasks or an active step checklist) appended to a freshly produced compaction
+/// summary from the pre-compaction message list.
+pub type AuxiliarySnapshotFn = Arc<dyn Fn(&[AgentMessage]) -> Option<String> + Send + Sync>;
+
 pub fn notify_compaction_phase(observer: &Option<CompactionObserver>, phase: CompactionPhase) {
     if let Some(observer) = observer {
         observer(CompactionUpdate {

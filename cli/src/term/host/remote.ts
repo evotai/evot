@@ -41,6 +41,7 @@ import { resolveModelLabel } from '../../features/models/options.js'
 import { assistantRow } from '../app/remote/conversation.js'
 import { PARKED_CHECK_MS, canParkWindow, tmuxAttached, type ParkReason } from '../app/remote/parked-exit.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import { formatStepProgressLabel, isStepTrayOpen, stepTrayWindowRange } from '../app/progress/step-tray.js'
 import type { ComposerController } from './composer.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
@@ -237,6 +238,17 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         : undefined),
       expanded: st.expanded,
       ...(st.remoteSessionSearch ? { sessionSearch: st.remoteSessionSearch } : {}),
+      ...(isStepTrayOpen(st.liveSteps, !!activity) ? (() => {
+        const win = stepTrayWindowRange(st.liveSteps)
+        return {
+          steps: {
+            progress: formatStepProgressLabel(st.liveSteps),
+            items: st.liveSteps.slice(win.start, win.end).map(step => ({ title: step.title, status: step.status })),
+            ...(win.earlier > 0 ? { earlier: win.earlier } : {}),
+            ...(win.more > 0 ? { more: win.more } : {}),
+          },
+        }
+      })() : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
       promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.version === 1 && e.phoneDraftId ? {draftId:e.phoneDraftId} : {}) })),
       pendingDrafts: pending.map(e => e.phoneDraftId!),
@@ -303,6 +315,16 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const target = backgroundTarget(inputState().input, deps.activity.current())
       if (!target || targetRevision(target) !== action.target) throw new RemoteConflict('The background tasks changed. Check again.')
       deps.backgroundTerminals.stopAll(target)
+      return
+    }
+    if (action.kind === 'stop-task') {
+      deps.backgroundTerminals.refresh(false)
+      deps.backgroundTerminals.stopTask(action.taskId)
+      return
+    }
+    if (action.kind === 'send-task-input') {
+      deps.backgroundTerminals.refresh(false)
+      deps.backgroundTerminals.sendTaskInput(action.taskId, action.input, action.closeStdin === true)
       return
     }
     const s = snapshot()
@@ -557,7 +579,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     // Do not trust only the badge's cached shell count when deciding to exit.
     if (st.sessionId) {
       try {
-        if (deps.agent.backgroundProcesses(st.sessionId).some(task => task.status === 'running') || deps.agent.pendingProcessWakeNotifications(st.sessionId)) return false
+        if (deps.agent.backgroundProcesses(st.sessionId).some(task => task.status === 'running' && !task.is_daemon) || deps.agent.pendingProcessWakeNotifications(st.sessionId)) return false
       } catch { return false }
     }
     return true

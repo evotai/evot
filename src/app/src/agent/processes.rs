@@ -29,6 +29,30 @@ pub struct ProcessRegistry {
     /// previous process. Announcing once is enough; the notice stays in the
     /// context the model reads.
     orphans_announced: Mutex<HashSet<String>>,
+    /// Signals waiters watching a session that did not yet have a manager when
+    /// the watch started (and wakes them on retire/teardown).
+    registry_notify: Arc<tokio::sync::Notify>,
+    /// Refcount of interactive external surfaces (e.g. TUI REPL) actively
+    /// awaiting `wait_for_wake_notification` per session, so backend idle wake
+    /// scheduling defers cleanly instead of stealing live streamed runs.
+    external_wake_watchers: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+struct ExternalWakeWatcherGuard {
+    watchers: Arc<Mutex<HashMap<String, usize>>>,
+    session_id: String,
+}
+
+impl Drop for ExternalWakeWatcherGuard {
+    fn drop(&mut self) {
+        let mut guard = self.watchers.lock();
+        if let Some(count) = guard.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.remove(&self.session_id);
+            }
+        }
+    }
 }
 
 impl Drop for ProcessRegistry {
@@ -42,7 +66,7 @@ impl ProcessRegistry {
         Self::default()
     }
 
-    fn get(&self, session_id: &str) -> Option<Arc<ProcessManager>> {
+    pub fn get(&self, session_id: &str) -> Option<Arc<ProcessManager>> {
         self.managers.lock().get(session_id).cloned()
     }
 
@@ -78,6 +102,8 @@ impl ProcessRegistry {
         }
         let manager = Arc::new(ProcessManager::new());
         managers.insert(session_id.to_string(), manager.clone());
+        drop(managers);
+        self.registry_notify.notify_waiters();
         Ok(manager)
     }
 
@@ -100,12 +126,46 @@ impl ProcessRegistry {
         }
     }
 
+    /// Launch a user-initiated `!command` in the background (origin = User).
+    pub async fn start_user_background(
+        &self,
+        session_id: &str,
+        command: String,
+        cwd: std::path::PathBuf,
+    ) -> Result<ProcessSummary> {
+        let manager = self.acquire(session_id)?;
+        let output_dir = std::env::temp_dir().join("evot-tasks");
+        manager
+            .start_user_command(command, cwd, output_dir)
+            .await
+            .map_err(|e| EvotError::Run(e.to_string()))
+    }
+
     /// Listing view of a session's background tasks. Uses the summary form so a
     /// polling caller never copies captured output.
     pub fn summaries(&self, session_id: &str) -> Vec<ProcessSummary> {
         self.get(session_id)
             .map(|manager| manager.summaries())
             .unwrap_or_default()
+    }
+
+    /// Deliver stdin input (and optional EOF) to a running background shell task.
+    pub async fn send_input(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        input: &str,
+        close_stdin: bool,
+    ) -> Result<ProcessSummary> {
+        let Some(manager) = self.get(session_id) else {
+            return Err(EvotError::Run(format!(
+                "No background task found with ID: {task_id}"
+            )));
+        };
+        manager
+            .send_input(task_id, input, close_stdin)
+            .await
+            .map_err(|e| EvotError::Run(e.to_string()))
     }
 
     /// Stop one background task by id or unique id prefix.
@@ -176,6 +236,99 @@ impl ProcessRegistry {
         self.get(session_id)
             .map(|manager| manager.pending_wake_notifications())
             .unwrap_or_default()
+    }
+
+    pub fn has_running_agent_tasks(&self, session_id: &str) -> bool {
+        self.get(session_id)
+            .is_some_and(|manager| manager.has_running_agent_tasks())
+    }
+
+    pub fn has_external_wake_watcher(&self, session_id: &str) -> bool {
+        self.external_wake_watchers
+            .lock()
+            .get(session_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Wait asynchronously on behalf of an external interactive host (such as
+    /// the TUI REPL) for an agent-waking process notification on `session_id`,
+    /// coalescing burst completions within `coalesce`.
+    pub async fn wait_for_wake_notification(
+        &self,
+        session_id: &str,
+        coalesce: Duration,
+        timeout: Duration,
+    ) -> bool {
+        {
+            let mut guard = self.external_wake_watchers.lock();
+            *guard.entry(session_id.to_string()).or_insert(0) += 1;
+        }
+        let _guard = ExternalWakeWatcherGuard {
+            watchers: Arc::clone(&self.external_wake_watchers),
+            session_id: session_id.to_string(),
+        };
+        self.wait_for_wake_notification_internal(session_id, coalesce, timeout)
+            .await
+    }
+
+    /// Internal wake waiter used by backend idle auto-wake scheduling without
+    /// registering as an external UI watcher.
+    pub(crate) async fn wait_for_wake_notification_internal(
+        &self,
+        session_id: &str,
+        coalesce: Duration,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let reg_waiter = self.registry_notify.notified();
+            tokio::pin!(reg_waiter);
+            reg_waiter.as_mut().enable();
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            if let Some(manager) = self.get(session_id) {
+                if manager
+                    .wait_for_wake_notification(coalesce, remaining)
+                    .await
+                {
+                    return true;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                // Manager closed before deadline (e.g. session cleared); yield
+                // briefly to see whether a replacement manager was installed.
+                let new_manager = self
+                    .get(session_id)
+                    .is_some_and(|current| !Arc::ptr_eq(&current, &manager));
+                if new_manager {
+                    continue;
+                }
+                if tokio::time::timeout_at(deadline, reg_waiter).await.is_err() {
+                    return false;
+                }
+                continue;
+            }
+            if tokio::time::timeout_at(deadline, reg_waiter).await.is_err() {
+                return false;
+            }
+        }
+    }
+
+    pub fn stop_idle_nudge(&self, session_id: &str) {
+        if let Some(manager) = self.get(session_id) {
+            manager.stop_idle_nudge();
+        }
+    }
+
+    pub fn maybe_start_idle_nudge(&self, session_id: &str) {
+        if let Some(manager) = self.get(session_id) {
+            manager.maybe_start_idle_nudge();
+        }
     }
 
     pub async fn stop_all_background(&self, session_id: &str) -> Vec<ProcessSummary> {

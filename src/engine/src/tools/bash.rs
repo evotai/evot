@@ -13,6 +13,7 @@ use super::process::ProcessManager;
 use super::process::ProcessSnapshot;
 use super::process::ProcessStatus;
 use super::process::StartProcess;
+use super::process::TaskOrigin;
 use super::process::PROGRESS_INTERVAL;
 use super::process::UPDATE_INTERVAL;
 use crate::types::*;
@@ -56,7 +57,6 @@ pub struct BashTool {
     /// Directories the OS sandbox allows the child process to access.
     pub sandbox_dirs: Option<Vec<PathBuf>>,
     process_manager: Arc<ProcessManager>,
-    explicit_bg_start_lock: tokio::sync::Mutex<()>,
     background_enabled: bool,
     foreground_wait: Option<Duration>,
 }
@@ -78,7 +78,6 @@ impl Default for BashTool {
             envs: Vec::new(),
             sandbox_dirs: None,
             process_manager: Arc::new(ProcessManager::new()),
-            explicit_bg_start_lock: tokio::sync::Mutex::new(()),
             background_enabled: false,
             foreground_wait: NO_FOREGROUND_WAIT,
         }
@@ -222,7 +221,28 @@ impl AgentTool for BashTool {
                     "run_in_background".into(),
                     serde_json::json!({
                         "type": "boolean",
-                        "description": "Start the command and return a background task ID immediately. Only one background task may run at a time: wait for the current one with task_output, or end it with task_stop, before starting another."
+                        "description": "Start the command and return a background task ID immediately. Multiple independent background commands may run concurrently; use task_list, task_output, task_send_input, or task_stop to inspect or manage them."
+                    }),
+                );
+                properties.insert(
+                    "wait_ms_before_async".into(),
+                    serde_json::json!({
+                        "type": "number",
+                        "description": "Optional foreground wait window in milliseconds (0 to 10000) before automatically moving a still-running command to the background. 0 moves to background immediately; omitted uses the host default (10000ms in interactive mode)."
+                    }),
+                );
+                properties.insert(
+                    "notification_timeout_seconds".into(),
+                    serde_json::json!({
+                        "type": "number",
+                        "description": "Optional. If the backgrounded command is still running after this many seconds (1 to 3600), the system sends a still-running notification with recent output so you do not need a manual timer. Recommended for long finite builds/tests; ignored when is_daemon is true."
+                    }),
+                );
+                properties.insert(
+                    "is_daemon".into(),
+                    serde_json::json!({
+                        "type": "boolean",
+                        "description": "Set to true for long-lived daemons (dev servers, watchers, tunnels) that are expected to stay running indefinitely. Daemons stay alive in the background without holding turns open or triggering idle nudges."
                     }),
                 );
             }
@@ -247,9 +267,24 @@ impl AgentTool for BashTool {
             .as_str()
             .ok_or_else(|| ToolError::InvalidArgs("missing 'command' parameter".into()))?;
         let timeout = requested_timeout(&params, self.timeout, self.max_timeout);
-        let run_in_background =
-            self.background_enabled && params["run_in_background"].as_bool().unwrap_or(false);
-        let yield_time = self.foreground_wait.filter(|_| self.background_enabled);
+        let is_daemon = self.background_enabled && params["is_daemon"].as_bool().unwrap_or(false);
+        let notification_timeout = if self.background_enabled && !is_daemon {
+            requested_notification_timeout(&params)
+        } else {
+            None
+        };
+        let requested_wait = self
+            .background_enabled
+            .then(|| requested_wait_ms_before_async(&params))
+            .flatten();
+        let run_in_background = self.background_enabled
+            && (params["run_in_background"].as_bool().unwrap_or(false)
+                || requested_wait == Some(Duration::ZERO));
+        let yield_time = if self.background_enabled {
+            requested_wait.or(self.foreground_wait)
+        } else {
+            None
+        };
 
         for pattern in &self.deny_patterns {
             if command_text.contains(pattern.as_str()) {
@@ -260,37 +295,6 @@ impl AgentTool for BashTool {
         }
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
-        }
-
-        // One deliberate background task at a time.
-        //
-        // Enforced here rather than in the manager because this is a policy about
-        // *this entry point*, not an invariant of the task table. The manager
-        // legitimately holds many live tasks: ctrl+b detaches every foreground
-        // shell at once, and a yield or an elapsed deadline hands back a command
-        // that is already running. Refusing those would kill live work or strand
-        // the caller, so only an explicit request is capped.
-        let _explicit_bg_guard = if run_in_background {
-            Some(self.explicit_bg_start_lock.lock().await)
-        } else {
-            None
-        };
-        if run_in_background {
-            let already_backgrounded = self.process_manager.summaries().iter().any(|summary| {
-                matches!(
-                    summary.status,
-                    ProcessStatus::RunningBackground(BackgroundReason::Explicit)
-                )
-            });
-            if already_backgrounded {
-                return Err(ToolError::Failed(
-                    "A background task is already running. Only one at a time is allowed: \
-                     wait for it with task_output, or end it with task_stop, before starting \
-                     another. To run this command now without backgrounding it, call bash \
-                     without run_in_background."
-                        .into(),
-                ));
-            }
         }
 
         let cwd = match self.cwd.as_ref() {
@@ -320,6 +324,7 @@ impl AgentTool for BashTool {
                 command,
                 command_text: command_text.to_string(),
                 description: params["description"].as_str().map(str::to_string),
+                origin: TaskOrigin::Agent,
                 tool_call_id: ctx.tool_call_id.clone(),
                 cwd,
                 timeout,
@@ -331,9 +336,11 @@ impl AgentTool for BashTool {
                 // backgrounded command would be orphaned with nothing to collect
                 // it — the deadline has to stay a kill.
                 background_on_timeout: self.background_enabled,
+                is_daemon,
+                notification_timeout,
             })
             .await?;
-        drop(_explicit_bg_guard);
+        // Background processes live in the shared manager; nothing to drop here.
 
         if run_in_background {
             // No wait elapsed: backgrounding was the request, not an outcome.
@@ -349,7 +356,12 @@ impl AgentTool for BashTool {
         let mut last_progress = Instant::now();
         let mut last_update = Instant::now();
         let mut last_background_countdown = None;
+        let initial_wake_seq = self.process_manager.mid_turn_wake_seq();
+        let wake_notify = self.process_manager.wake_notify();
         loop {
+            let waiter = wake_notify.notified();
+            tokio::pin!(waiter);
+            waiter.as_mut().enable();
             if ctx.cancel.is_cancelled() {
                 if let Some(snapshot) = self.process_manager.stop(&task_id).await {
                     remove_output_file(&snapshot.output_path);
@@ -373,6 +385,25 @@ impl AgentTool for BashTool {
             // the only thing that ends here is the waiting.
             if let ProcessStatus::RunningBackground(reason) = snapshot.status {
                 return background_result(&self.process_manager, &task_id, reason, yield_time);
+            }
+            // If a sibling waking background task finishes while this command
+            // holds the foreground, hand this command smoothly to the
+            // background (without interrupting it) so the model receives the
+            // completion immediately instead of waiting behind a long shell.
+            if self.process_manager.mid_turn_wake_seq() != initial_wake_seq
+                && self
+                    .process_manager
+                    .has_other_mid_turn_wake_notification(&task_id)
+                && self
+                    .process_manager
+                    .background(&task_id, BackgroundReason::TaskNotification)
+            {
+                return background_result(
+                    &self.process_manager,
+                    &task_id,
+                    BackgroundReason::TaskNotification,
+                    yield_time,
+                );
             }
 
             let elapsed = started.elapsed();
@@ -425,7 +456,11 @@ impl AgentTool for BashTool {
                 }
                 last_update = Instant::now();
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::select! {
+                () = waiter => {}
+                () = ctx.cancel.cancelled() => {}
+                () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
         }
     }
 }
@@ -444,6 +479,24 @@ fn requested_timeout(
         }
         _ => default_timeout,
     }
+}
+
+fn requested_wait_ms_before_async(params: &serde_json::Value) -> Option<Duration> {
+    let ms = params["wait_ms_before_async"].as_f64()?;
+    if !ms.is_finite() || ms < 0.0 {
+        return None;
+    }
+    let clamped = ms.min(10_000.0) as u64;
+    Some(Duration::from_millis(clamped))
+}
+
+fn requested_notification_timeout(params: &serde_json::Value) -> Option<Duration> {
+    let secs = params["notification_timeout_seconds"].as_f64()?;
+    if !secs.is_finite() || secs <= 0.0 {
+        return None;
+    }
+    let clamped = secs.min(3600.0);
+    Duration::try_from_secs_f64(clamped).ok()
 }
 
 fn process_output_dir(ctx: &ToolContext) -> PathBuf {
@@ -470,10 +523,26 @@ fn background_result(
         .as_deref()
         .map(|description| format!("Task: {description}\n"))
         .unwrap_or_default();
+    let daemon_note = if snapshot.is_daemon {
+        "Mode: daemon (stays running in the background; stop explicitly with task_stop when no longer needed).\n"
+    } else {
+        ""
+    };
+    let watchdog_note = snapshot
+        .notification_timeout
+        .map(|d| {
+            format!(
+                "Watchdog: will notify if still running after {}s.\n",
+                d.as_secs().max(1)
+            )
+        })
+        .unwrap_or_default();
     let text = format!(
-        "{}\n{}Task ID: {}\nOutput: {}\n{}",
+        "{}\n{}{}{}Task ID: {}\nOutput: {}\n{}",
         background_lede(reason, waited),
         purpose,
+        daemon_note,
+        watchdog_note,
         snapshot.task_id,
         snapshot.output_path.display(),
         BACKGROUND_GUIDANCE,
@@ -485,6 +554,8 @@ fn background_result(
             "status": "running",
             "backgrounded": true,
             "background_reason": reason,
+            "is_daemon": snapshot.is_daemon,
+            "notification_timeout_seconds": snapshot.notification_timeout.map(|d| d.as_secs()),
             "output_path": snapshot.output_path,
         }),
         retention: Retention::Normal,
@@ -531,6 +602,12 @@ fn background_lede(reason: BackgroundReason, waited: Option<Duration>) -> String
             "This command was moved to the background so a queued user message could reach you; ",
             "it was not interrupted and its result is still wanted. ",
             "Read the new message first, then continue.",
+        )
+        .to_string(),
+        BackgroundReason::TaskNotification => concat!(
+            "This command was moved to the background because another background task finished and its <task-notification> is ready; ",
+            "it was not interrupted and its result is still wanted. ",
+            "Handle the finished task notification first, then wait on or continue with this command if needed.",
         )
         .to_string(),
         BackgroundReason::Explicit => "Command is running in the background.".to_string(),

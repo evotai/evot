@@ -223,6 +223,26 @@ impl Agent {
                     messages
                 }))
             },
+            get_background_notifications: self.process_manager.clone().map(|manager| {
+                Box::new(move || {
+                    manager
+                        .take_mid_turn_notifications()
+                        .into_iter()
+                        .map(|text| {
+                            AgentMessage::Llm(Message::runtime_user(text, "background_task", None))
+                        })
+                        .collect()
+                }) as crate::runner::GetMessagesFn
+            }),
+            has_running_background_tasks: self.process_manager.clone().map(|manager| {
+                std::sync::Arc::new(move || manager.has_running_agent_tasks())
+                    as crate::runner::HasRunningTasksFn
+            }),
+            compaction_auxiliary_snapshot: self.process_manager.clone().map(|manager| {
+                std::sync::Arc::new(move |_: &[AgentMessage]| {
+                    manager.format_running_tasks_snapshot()
+                }) as crate::context::AuxiliarySnapshotFn
+            }),
             before_turn: self.before_turn.clone(),
             after_turn: self.after_turn.clone(),
             spill: self.spill.clone(),

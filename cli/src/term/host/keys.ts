@@ -4,6 +4,7 @@ import type { PendingImages } from '../app/composer/pending-images.js'
 import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { isBackgroundPanelShortcut } from '../app/background/background-panel.js'
+import { blurActiveItems, decideActiveItemsKey, reconcileActiveItemsNav } from '../app/background/active-items.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import { type ReplControlAction, decideReplControl } from '../app/composer/repl-control.js'
 import type { createQueueEdit } from '../app/queue/queue-edit.js'
@@ -80,7 +81,8 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
       deps.remoteCtl.command(st.remoteListener ? 'hide' : '')
       return
     }
-    const ordinary = st.overlay.kind === 'none' && !st.commandWindowPreview
+    const stripFocused = Boolean(st.activeItemsNav?.focused)
+    const ordinary = st.overlay.kind === 'none' && !st.commandWindowPreview && !stripFocused
     const editing = deps.queueEdit.editingEntry() !== null
     if (ordinary && !st.editor.completion) {
       if ((st.pendingEnqueue || deps.pendingImages.awaiting) && (event.type === 'tab' || event.type === 'enter')) return
@@ -100,7 +102,7 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         return
       }
     }
-    if (!editing && !st.pendingEnqueue && deps.suggestionInput.handle(event)) return
+    if (!editing && !st.pendingEnqueue && !stripFocused && deps.suggestionInput.handle(event)) return
     if (event.type !== 'escape' || st.overlay.kind !== 'none' || st.editor.completion || deps.queueEdit.editingEntry()) {
       deps.runInteraction.clear()
     }
@@ -132,10 +134,15 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         || event.type === 'shift-char'
         || event.type === 'backspace'
         || event.type === 'delete')
+    const backgroundTaskInteraction = Boolean(backgroundPanel(st.overlay))
+      || isBackgroundPanelShortcut(event)
+      || (event.type === 'ctrl' && event.key === 'b')
+      || (st.overlay.kind === 'none' && Boolean(st.activeItemsNav?.focused))
+      || (st.overlay.kind === 'none' && event.type === 'down' && (deps.backgroundTerminals.activeItems?.().length ?? 0) > 0)
     const scrollNavigation = st.overlay.kind === 'transcript-scroll'
       || event.type === 'scroll-up'
       || event.type === 'scroll-down'
-    if (!commandSelectorNavigation && !commandWindowEditing && !scrollNavigation) {
+    if (!commandSelectorNavigation && !commandWindowEditing && !backgroundTaskInteraction && !scrollNavigation) {
       deps.renderer.invalidateRowsFrom(st.liveRegionStartRow)
     }
 
@@ -160,8 +167,43 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
     }
 
     if (isBackgroundPanelShortcut(event)) {
+      if (st.activeItemsNav) st.activeItemsNav = blurActiveItems(st.activeItemsNav)
       deps.backgroundTerminals.togglePanel()
       return
+    }
+    // Inline active items strip beneath the composer owns navigation, enter
+    // (1-hop to detail), x/X (stop), and esc (back to composer) while focused.
+    if (st.overlay.kind === 'none' && st.activeItemsNav?.focused) {
+      const items = deps.backgroundTerminals.activeItems?.() ?? []
+      st.activeItemsNav = reconcileActiveItemsNav(st.activeItemsNav, items, deps.renderer.termRows)
+      if (st.activeItemsNav.focused) {
+        const action = decideActiveItemsKey(event, st.activeItemsNav, items, deps.renderer.termRows)
+        if (action.kind === 'move' || action.kind === 'blur') {
+          st.activeItemsNav = action.nav
+          deps.renderer.requestRender()
+          return
+        }
+        if (action.kind === 'view') {
+          st.activeItemsNav = blurActiveItems(st.activeItemsNav)
+          deps.backgroundTerminals.openTaskDetail(action.taskId, true)
+          return
+        }
+        if (action.kind === 'stop') {
+          deps.backgroundTerminals.stopTask(action.taskId)
+          deps.renderer.requestRender()
+          return
+        }
+        if (action.kind === 'stop-all') {
+          st.activeItemsNav = blurActiveItems(st.activeItemsNav)
+          deps.backgroundTerminals.stopAll()
+          deps.renderer.requestRender()
+          return
+        }
+        // Any other non-control input seamlessly returns focus to the composer.
+        if (event.type !== 'ctrl') {
+          st.activeItemsNav = blurActiveItems(st.activeItemsNav)
+        }
+      }
     }
     // The panel claims its own gestures (enter / x / X / esc) before the
     // generic selector handling, which would otherwise treat them as filter
@@ -210,6 +252,9 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
           deps.renderer.requestRender()
           return true
         }
+        // Pull the newly backgrounded task into the inline active items strip
+        // synchronously in the same frame (no 500ms delayed pop-in flash).
+        deps.backgroundTerminals.refresh(false)
         if (wasForeground) {
           deps.scrollback.commitSystem('sys-reclaim-turn', '  ● Shell moved to background; it keeps running.')
         }

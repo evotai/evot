@@ -15,6 +15,8 @@ pub type ConvertToLlmFn = Box<dyn Fn(&[AgentMessage]) -> Vec<Message> + Send + S
 pub type TransformContextFn = Box<dyn Fn(Vec<AgentMessage>) -> Vec<AgentMessage> + Send + Sync>;
 /// Type alias for steering/follow-up message callbacks.
 pub type GetMessagesFn = Box<dyn Fn() -> Vec<AgentMessage> + Send + Sync>;
+/// Returns whether agent-tracked background tasks or timers are still running.
+pub type HasRunningTasksFn = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Supplies the effort to snapshot for each new provider request.
 pub type ThinkingLevelFn = Arc<dyn Fn() -> ThinkingLevel + Send + Sync>;
 /// Called before each LLM turn. Return `false` to abort the loop.
@@ -47,6 +49,19 @@ pub struct AgentLoopConfig {
 
     /// Get follow-up messages (queued work after agent finishes).
     pub get_follow_up_messages: Option<GetMessagesFn>,
+
+    /// Drain asynchronous background task / timer notifications at turn
+    /// boundaries before the next LLM request, without cancelling unfinished
+    /// sibling tool calls inside an active tool batch.
+    pub get_background_notifications: Option<GetMessagesFn>,
+
+    /// Reports whether any agent-tracked background shell or scheduled timer is
+    /// still active so end-of-turn checklist guards let async turns park calmly.
+    pub has_running_background_tasks: Option<HasRunningTasksFn>,
+
+    /// Optional callback generating live runtime sections (such as running
+    /// background tasks) appended verbatim to compaction summaries.
+    pub compaction_auxiliary_snapshot: Option<crate::context::AuxiliarySnapshotFn>,
 
     /// Context window configuration (auto-compaction).
     pub context_config: Option<ContextConfig>,

@@ -213,6 +213,15 @@ pub trait AgentTool: Send + Sync {
         false
     }
 
+    /// Whether this tool may execute concurrently alongside sibling concurrent
+    /// tool calls in the same assistant response (matching agy's
+    /// `CanRunConcurrently`). Tools that mutate workspace files (`edit`,
+    /// `write`) or prompt the user interactively (`HostTool`) return `false` so
+    /// they run exclusively in order without racing each other.
+    fn can_run_concurrently(&self) -> bool {
+        true
+    }
+
     /// Resolve the tool name to present to a given model.
     fn resolve_name(&self, model: &str) -> String {
         let model_lower = model.to_lowercase();

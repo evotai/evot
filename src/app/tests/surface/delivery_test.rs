@@ -524,3 +524,146 @@ async fn edit_limit_does_not_send_empty_message() {
         assert!(has_content, "Send #{i} has no meaningful content: {s:?}");
     }
 }
+
+fn llm_call_started(turn: usize, injected_count: usize) -> RunEvent {
+    event(RunEventPayload::LlmCallStarted {
+        turn,
+        attempt: 0,
+        injected_count,
+        model: "fixture".into(),
+        provider: None,
+        thinking_level: None,
+        message_count: 1,
+        message_bytes: 16,
+        estimated_context_tokens: 10,
+        system_prompt_tokens: 10,
+        tool_definition_tokens: 0,
+        tool_count: 1,
+        message_stats: None,
+        budget_tokens: 1000,
+        context_window: 1000,
+    })
+}
+
+fn assistant_completed(text: &str, with_tool: bool) -> RunEvent {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(evot::types::AssistantBlock::Text {
+            text: text.to_string(),
+        });
+    }
+    if with_tool {
+        content.push(evot::types::AssistantBlock::ToolCall {
+            id: "tc-2".into(),
+            name: "bash".into(),
+            input: serde_json::json!({}),
+            metadata: None,
+        });
+    }
+    event(RunEventPayload::AssistantCompleted {
+        content,
+        usage: None,
+        stop_reason: if with_tool { "toolUse" } else { "stop" }.into(),
+        error_message: None,
+    })
+}
+
+#[tokio::test]
+async fn editable_sink_separates_steered_reply_from_original_task_final_answer() {
+    let sink = MockSink::editable();
+    let full = DeliveryHarness::new()
+        .min_initial_chars(1)
+        .events(vec![
+            llm_call_started(1, 0),
+            delta("Starting original task."),
+            assistant_completed("Starting original task.", true),
+            tool_started("bash"),
+            tool_finished("bash", true),
+            // User steered mid-turn; Turn 2 replies to the steer AND calls a tool
+            // to continue the original task.
+            llm_call_started(2, 2),
+            delta("Port is 8080, continuing the build."),
+            assistant_completed("Port is 8080, continuing the build.", true),
+            tool_started("bash"),
+            tool_finished("bash", true),
+            // Turn 3 finishes the original task.
+            llm_call_started(3, 0),
+            delta("Original build succeeded."),
+            assistant_completed("Original build succeeded.", false),
+        ])
+        .deliver(&sink)
+        .await;
+
+    assert_eq!(
+        full,
+        "Starting original task.Port is 8080, continuing the build.Original build succeeded."
+    );
+    assert_eq!(sink.send_count().await, 3);
+
+    // Collect the final text of each distinct message ID in order.
+    let mut final_by_msg: Vec<(String, String)> = Vec::new();
+    let mut next_id = 0usize;
+    for call in sink.calls().await {
+        match call {
+            SinkCall::Send { text, .. } => {
+                next_id += 1;
+                final_by_msg.push((format!("msg_{next_id}"), text));
+            }
+            SinkCall::Edit { msg_id, text, .. } => {
+                if let Some(entry) = final_by_msg.iter_mut().find(|(id, _)| id == &msg_id) {
+                    entry.1 = text;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        final_by_msg
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "Starting original task.",
+            "Port is 8080, continuing the build.",
+            "Original build succeeded.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn non_editable_sink_separates_steered_reply_from_original_task_final_answer() {
+    let sink = MockSink::non_editable();
+    let full = DeliveryHarness::new()
+        .events(vec![
+            llm_call_started(1, 0),
+            tool_started("bash"),
+            tool_finished("bash", true),
+            llm_call_started(2, 2),
+            delta("Port is 8080, continuing the build."),
+            assistant_completed("Port is 8080, continuing the build.", true),
+            tool_started("bash"),
+            tool_finished("bash", true),
+            llm_call_started(3, 0),
+            delta("Original build succeeded."),
+            assistant_completed("Original build succeeded.", false),
+        ])
+        .deliver(&sink)
+        .await;
+
+    assert_eq!(
+        full,
+        "Port is 8080, continuing the build.Original build succeeded."
+    );
+    let sends: Vec<String> = sink
+        .calls()
+        .await
+        .into_iter()
+        .filter_map(|call| match call {
+            SinkCall::Send { text, .. } => Some(text),
+            SinkCall::Edit { .. } => None,
+        })
+        .collect();
+    assert_eq!(sends, vec![
+        "Port is 8080, continuing the build.",
+        "Original build succeeded.",
+    ]);
+}

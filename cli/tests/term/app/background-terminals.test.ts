@@ -258,21 +258,26 @@ describe('BackgroundTerminals.handlePromptDown', () => {
 })
 
 describe('BackgroundTerminals.togglePanel', () => {
-  test('one task opens directly in detail and Esc returns to the prompt', () => {
+  test('togglePanel opens the Tasks list and openTaskDetail jumps 1-hop straight to detail', () => {
     const h = harness({ processes: [proc()] })
     h.controller.togglePanel()
+    expect(h.panel()?.presentation).toBe('background-list')
+    h.controller.handlePanelKey({ type: 'escape' })
+    expect(h.panel()).toBeNull()
+
+    expect(h.controller.openTaskDetail(proc().task_id, true)).toBe(true)
     expect(h.kind()).toBe('background-output')
     expect(h.output()?.taskId).toBe(proc().task_id)
     h.controller.handlePanelKey({ type: 'escape' })
     expect(h.panel()).toBeNull()
   })
 
-  test('finished history never opens a panel', () => {
+  test('finished history remains inspectable in /tasks under Recent', () => {
     for (const status of ['completed', 'failed', 'killed'] as const) {
       const h = harness({ processes: [proc({ status })] })
       h.controller.togglePanel()
-      expect(h.panel()).toBeNull()
-      expect(h.texts()[0]).toContain('No tasks currently running')
+      expect(h.panel()?.presentation).toBe('background-list')
+      expect(h.panel()?.subtitle).toBe('1 recent')
     }
   })
 
@@ -298,50 +303,48 @@ describe('BackgroundTerminals.togglePanel', () => {
   })
 
   test('an empty list stays at the prompt with a one-line answer', () => {
-    // "Nothing running" is a fact, not something to manage: an overlay for it
-    // would only cost an Esc.
     const h = harness({ processes: [] })
     h.controller.togglePanel()
     expect(h.panel()).toBeNull()
-    expect(h.texts()).toEqual(['  No tasks currently running.'])
+    expect(h.texts()).toEqual(['  No background tasks.'])
   })
 
-  test('the list closes itself when the last task finishes', () => {
+  test('tasks finishing move from Running into Recent without kicking the user out of /tasks', () => {
     const h = harness({ processes: [proc(), proc({ task_id: 'bbbbbbbb-2222' })] })
     h.controller.togglePanel()
     expect(h.panel()?.presentation).toBe('background-list')
     h.setProcesses([proc({ status: 'completed' }), proc({ task_id: 'bbbbbbbb-2222' })])
     h.controller.refresh()
-    expect(h.panel()!.items).toHaveLength(1)
+    expect(h.panel()?.subtitle).toBe('1 running · 1 recent')
     h.setProcesses([proc({ status: 'completed' }), proc({ task_id: 'bbbbbbbb-2222', status: 'completed' })])
     h.controller.refresh()
-    expect(h.panel()).toBeNull()
+    expect(h.panel()?.subtitle).toBe('2 recent')
   })
 })
 
 describe('BackgroundTerminals panel refresh', () => {
-  test('a poll updates the open panel in place', () => {
+  test('a poll updates the open detail view in place', () => {
     const h = harness({ processes: [proc()] })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     h.setProcesses([proc({ elapsed_ms: 61_000 })])
     h.controller.refresh()
     expect(h.output()?.statusDetail).toBe('running · 1m 1s')
     expect(h.kind()).toBe('background-output')
   })
 
-  test('the management list drops settled tasks while retaining their records', () => {
+  test('the management list moves settled tasks into Recent while retaining their records', () => {
     const a = proc({ task_id: 'a' })
     const b = proc({ task_id: 'b' })
     const h = harness({ processes: [a, b] })
     h.controller.togglePanel()
     h.setProcesses([{ ...a, status: 'completed' }, b])
     h.controller.refresh()
-    expect(h.panel()?.items.map(item => item.id)).toEqual(['b'])
-    expect(h.panel()?.subtitle).toBe('1 active shell')
+    expect(h.panel()?.items.filter(item => !item.header).map(item => item.id)).toEqual(['b', 'a'])
+    expect(h.panel()?.subtitle).toBe('1 running · 1 recent')
     h.setProcesses([{ ...a, status: 'completed' }, { ...b, status: 'failed' }])
     h.controller.refresh()
-    // Nothing left to manage: the list hands the screen back on its own.
-    expect(h.panel()).toBeNull()
+    expect(h.panel()?.subtitle).toBe('2 recent')
   })
 
   test('a closed panel is not reopened by a poll', () => {
@@ -411,34 +414,37 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     expect(h.outputLines()).toContain('done')
   })
 
-  test('the live view closes by itself when the watched task finishes', () => {
-    // Watching a build to the end must not cost an extra esc for every task:
-    // the prompt comes back, and what was on screen goes into the transcript.
+  test('the live view stays open and flips status in place when the watched task finishes', () => {
+    // Watching output to completion should never yank the screen away mid-read:
+    // status flips in place, final output is shown, and the user exits with esc.
     const h = harness({ processes: [proc()], output: 'building…\ndone\n' })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     expect(h.kind()).toBe('background-output')
     h.setProcesses([proc({ status: 'completed', exit_code: 0, elapsed_ms: 2500 })])
     h.controller.refresh()
 
-    expect(h.panel()).toBeNull()
+    expect(h.kind()).toBe('background-output')
+    expect(h.output()?.status).toBe('completed')
+    expect(h.output()?.statusDetail).toContain('exit 0')
+    expect(h.output()?.hints.some(hint => hint.keys === 'x')).toBe(false)
+    expect(h.outputLines()).toContain('done')
     const settled = h.commits.filter(entry => entry.slot === 'settled')
     expect(settled).toHaveLength(1)
-    const text = settled[0]!.text
-    expect(text).toContain('✓ completed in background · exit 0 · aaaaaaaa  sleep 30')
-    expect(text).toContain('    building…')
-    expect(text).toContain('    done')
-    expect(text).toContain('    /tmp/out.txt')
-    // Further polls do not re-announce or re-open anything.
+    expect(settled[0]!.text).toContain('✓ completed in background · exit 0 · aaaaaaaa  sleep 30')
+    // Further polls do not re-announce.
     h.controller.refresh()
-    expect(h.panel()).toBeNull()
     expect(h.commits.filter(entry => entry.slot === 'settled')).toHaveLength(1)
-    // Output-file events after the close are ignored.
+    // Output-file watcher was disposed on completion.
     const reads = h.outputReads()
     h.outputChanged()
     expect(h.outputReads()).toBe(reads)
+    // User exits cleanly with esc.
+    expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
+    expect(h.panel()).toBeNull()
   })
 
-  test('a finished task viewed from the list returns to the list while others run', () => {
+  test('a finished task viewed from the list stays open in place and Esc returns to the updated list', () => {
     const h = harness({ processes: [proc(), proc({ task_id: 'bbbbbbbb-2222', command: 'make check' })] })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'enter' })
@@ -446,29 +452,35 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     h.setProcesses([proc({ status: 'failed', exit_code: 2 }), proc({ task_id: 'bbbbbbbb-2222', command: 'make check' })])
     h.controller.refresh()
 
-    expect(h.panel()?.presentation).toBe('background-list')
-    expect(h.panel()?.items.map(item => item.id)).toEqual(['bbbbbbbb-2222'])
-    expect(h.commits.at(-1)?.card).toEqual({state:'error',summary:'  ✗ failed in background · exit 2 · aaaaaaaa'})
+    expect(h.kind()).toBe('background-output')
+    expect(h.output()?.status).toBe('failed')
+    expect(h.commits.at(-1)?.card).toEqual({ state: 'error', summary: '  ✗ failed in background · exit 2 · aaaaaaaa' })
     expect(h.texts().join('\n')).toContain('✗ failed in background · exit 2')
+
+    expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
+    expect(h.panel()?.presentation).toBe('background-list')
+    expect(h.panel()?.subtitle).toBe('1 running · 1 recent')
   })
 
-  test('a finished task viewed from the list closes the overlay when it was the last one', () => {
+  test('when all tasks settle while viewing detail, each is reported once and detail stays readable until Esc', () => {
     const h = harness({ processes: [proc(), proc({ task_id: 'bbbbbbbb-2222' })] })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'enter' })
     h.setProcesses([proc({ status: 'completed', exit_code: 0 }), proc({ task_id: 'bbbbbbbb-2222', status: 'completed', exit_code: 0 })])
     h.controller.refresh()
 
-    expect(h.panel()).toBeNull()
-    // Both tasks settled in one poll: the watched one via the view, the other
-    // via the ordinary notice. Each is reported exactly once.
+    expect(h.kind()).toBe('background-output')
     expect(h.commits.filter(entry => entry.slot === 'settled')).toHaveLength(2)
+    expect(h.controller.handlePanelKey({ type: 'escape' })).toBe(true)
+    expect(h.panel()?.presentation).toBe('background-list')
+    expect(h.panel()?.subtitle).toBe('2 recent')
   })
 
   test('a frozen viewport is not closed under the reader when the task finishes', () => {
     let output = longOutput(40)
     const h = harness({ processes: [proc()], output: () => output })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     h.controller.handlePanelKey({ type: 'up' })
     expect(h.output()?.scrollOffset).toBeDefined()
     h.setProcesses([proc({ status: 'completed', exit_code: 0, elapsed_ms: 2500 })])
@@ -482,19 +494,23 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     expect(h.panel()).toBeNull()
   })
 
-  test('stopping the watched task from its view closes the view without a second notice', async () => {
+  test('stopping the watched task from its view updates status in place without a second notice', async () => {
     const h = harness({ processes: [proc()] })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     expect(h.controller.handlePanelKey({ type: 'char', char: 'x' })).toBe(true)
     await h.controller.settled()
-    expect(h.panel()).toBeNull()
+    expect(h.kind()).toBe('background-output')
+    expect(h.output()?.status).toBe('killed')
+    expect(h.output()?.statusDetail).toContain('cancelled by user')
     expect(h.texts().filter(text => text.includes('aaaaaaaa'))).toHaveLength(1)
     expect(h.texts().join('\n')).toContain('Stopped aaaaaaaa')
   })
 
   test('↑ on output that already fits is inert instead of pausing an empty window', () => {
     const h = harness({ processes: [proc()], output: 'one\ntwo\nthree\n' })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     expect(h.controller.handlePanelKey({ type: 'up' })).toBe(true)
     expect(h.output()?.scrollOffset).toBeUndefined()
     expect(h.controller.handlePanelKey({ type: 'page-up' })).toBe(true)
@@ -504,7 +520,8 @@ describe('BackgroundTerminals.handlePanelKey', () => {
   test('scrolling moves a fixed-height window over the body and resumes following at the tail', () => {
     // 24 rows → budget 20, minus 2 header and 2 footer rows = a 16-row body window.
     const h = harness({ processes: [proc()], output: longOutput(40), rows: 24 })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     const rendered = () => buildBackgroundOutputRegionLines(h.output()!, 80, 24).map(stripAnsi)
     const height = rendered().length
     const body = backgroundOutputRows(h.output()!, 80)
@@ -540,7 +557,8 @@ describe('BackgroundTerminals.handlePanelKey', () => {
   test('reading earlier output freezes the viewport while new output is received', () => {
     let output = longOutput(40)
     const h = harness({ processes: [proc()], output: () => output })
-    h.controller.togglePanel()
+    h.controller.refresh()
+    h.controller.openTaskDetail(proc().task_id, true)
     h.controller.handlePanelKey({ type: 'up' })
     const offset = h.output()?.scrollOffset
     expect(offset).toBeDefined()
@@ -650,13 +668,14 @@ describe('BackgroundTerminals.handlePanelKey', () => {
     expect(h.texts().join('\n')).toContain('Stopped 2 background terminals')
   })
 
-  test('stopping refreshes the panel, so the stopped row leaves the list', async () => {
+  test('stopping refreshes the panel, moving the stopped row into Recent', async () => {
     const h = harness({ processes: [proc(), proc({ task_id: 'bbbbbbbb-2222' })] })
     h.controller.togglePanel()
     h.controller.handlePanelKey({ type: 'char', char: 'x' })
     await h.controller.settled()
     expect(h.panel()?.presentation).toBe('background-list')
-    expect(h.panel()?.items.map(item => item.id)).toEqual(['bbbbbbbb-2222'])
+    expect(h.panel()?.subtitle).toBe('1 running · 1 recent')
+    expect(h.panel()?.items.filter(item => !item.header).map(item => item.id)).toEqual(['bbbbbbbb-2222', proc().task_id])
   })
 })
 

@@ -84,6 +84,8 @@ enum WaitEnd {
     Timeout,
     /// The user reclaimed the turn.
     Released,
+    /// Another waking background task finished while waiting on this one.
+    OtherTaskReady,
     /// No wait at all: `block: false` took an immediate snapshot.
     Snapshot,
     /// The task looked stalled; `next_quiet` is what the next wait tolerates.
@@ -151,7 +153,12 @@ impl TaskOutputTool {
         // generation lets it end the wait without cancelling the run.
         let _wait_guard = self.manager.enter_blocking_wait();
         let release_generation = self.manager.wait_release_generation();
+        let initial_wake_seq = self.manager.mid_turn_wake_seq();
+        let wake_notify = self.manager.wake_notify();
         loop {
+            let waiter = wake_notify.notified();
+            tokio::pin!(waiter);
+            waiter.as_mut().enable();
             if ctx.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
@@ -170,6 +177,14 @@ impl TaskOutputTool {
             // wait that ended early, not as a failure.
             if self.manager.wait_release_generation() != release_generation {
                 return Ok(Some((snapshot, WaitEnd::Released)));
+            }
+            // Yield promptly when a sibling background task finishes so the
+            // engine can deliver its notification right away instead of staying
+            // blocked behind a slower task.
+            if self.manager.mid_turn_wake_seq() != initial_wake_seq
+                && self.manager.has_other_mid_turn_wake_notification(task_id)
+            {
+                return Ok(Some((snapshot, WaitEnd::OtherTaskReady)));
             }
             if let Some(kind) = self.detect_stall(&snapshot) {
                 let wakes = self.manager.record_stall_wake(task_id);
@@ -207,7 +222,11 @@ impl TaskOutputTool {
                 reported_lines = snapshot.total_lines;
                 last_update = Instant::now();
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::select! {
+                () = waiter => {}
+                () = ctx.cancel.cancelled() => {}
+                () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
         }
     }
 
@@ -325,6 +344,7 @@ impl AgentTool for TaskOutputTool {
         };
 
         let released = wait_end == WaitEnd::Released;
+        let other_task_ready = wait_end == WaitEnd::OtherTaskReady;
         let retrieval_status = if snapshot.status.is_terminal() {
             self.manager.claim_notification(task_id);
             "success"
@@ -332,6 +352,8 @@ impl AgentTool for TaskOutputTool {
             // Distinct from `timeout`: nothing went wrong and no deadline was
             // hit, so the model must not read this as the task being slow.
             "released"
+        } else if other_task_ready {
+            "other_task_ready"
         } else if matches!(wait_end, WaitEnd::Stalled { .. }) {
             // Also distinct from `timeout`: this is a judgement about the task,
             // not about the wait, and it comes with an instruction to decide.
@@ -361,6 +383,11 @@ impl AgentTool for TaskOutputTool {
             // would undo it.
             text.push_str(
                 "\nThe user ended this wait to get the turn back; the task was not interrupted and is still running. Do not wait on it again unless they ask — stop polling and respond to them now.",
+            );
+        }
+        if other_task_ready {
+            text.push_str(
+                "\nPaused this wait because another background task finished and its <task-notification> is delivered immediately in this turn. This task was not interrupted and is still running — handle the finished task first (updating any active checklist with update_steps if needed), and only wait again if you still need to block on this task.",
             );
         }
         if let WaitEnd::Stalled { kind, next_quiet } = wait_end {

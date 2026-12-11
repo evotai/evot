@@ -40,7 +40,12 @@ function toolGlyph(name: string): ToolGlyph {
     // Background task tools act on a shell, so they share the bash glyph
     // family rather than falling through to the anonymous `·`.
     case 'task_output': case 'taskoutput': return { icon: '◷' }
+    case 'task_list': case 'tasklist': return { icon: '◷' }
+    case 'task_send_input': case 'tasksendinput': return { icon: '↳' }
     case 'task_stop': case 'taskstop': return { icon: '⊘' }
+    case 'schedule_timer': case 'scheduletimer': return { icon: '◷' }
+    case 'update_steps': case 'updatesteps': return { icon: '☑' }
+    case 'update_focus': case 'updatefocus': return { icon: '◎' }
     default: return { icon: '·' }
   }
 }
@@ -49,7 +54,12 @@ function toolGlyph(name: string): ToolGlyph {
 function toolDisplayName(name: string): string {
   switch (name.toLowerCase()) {
     case 'task_output': case 'taskoutput': return 'background shell'
+    case 'task_list': case 'tasklist': return 'list tasks'
+    case 'task_send_input': case 'tasksendinput': return 'send task input'
     case 'task_stop': case 'taskstop': return 'stop background shell'
+    case 'schedule_timer': case 'scheduletimer': return 'schedule timer'
+    case 'update_steps': case 'updatesteps': return 'update steps'
+    case 'update_focus': case 'updatefocus': return 'update focus'
     case 'session_search': return 'search sessions'
     case 'sandbox_propose': return 'create sandbox'
     case 'sandbox_delete': return 'delete sandbox'
@@ -71,7 +81,9 @@ function taskCardSubject(details: Record<string, unknown>, previewCommand: strin
 /** True for the tools that act on an existing background task by id. */
 function isTaskTool(name: string): boolean {
   const n = name.toLowerCase()
-  return n === 'task_output' || n === 'taskoutput' || n === 'task_stop' || n === 'taskstop'
+  return n === 'task_output' || n === 'taskoutput'
+    || n === 'task_stop' || n === 'taskstop'
+    || n === 'task_send_input' || n === 'tasksendinput'
 }
 
 /** Resolve a path-like tool argument, preserving empty/invalid values so failed
@@ -703,6 +715,7 @@ function runningStatusParts(name: string, args: Record<string, unknown>): string
     return [blocking ? 'waiting for task' : 'checking task']
   }
   if (n === 'task_stop' || n === 'taskstop') return ['stopping task']
+  if (n === 'task_send_input' || n === 'tasksendinput') return ['sending input']
   if (n === 'session_search') return ['reading sessions']
   return ['running']
 }
@@ -845,7 +858,16 @@ export function isVisibleEvent(event: EventText): boolean {
  *     ✗|↻|⚠ · <meta>
  *     <error presentation>
  */
-function buildLlmCard(card: Extract<EventCard, { kind: 'llm' }>, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
+export interface EventCardOptions {
+  /** Display raw upstream error lines verbatim on terminal `✗` LLM cards (for direct/OAuth providers). */
+  readonly showRawError?: boolean
+}
+
+function buildLlmCard(
+  card: Extract<EventCard, { kind: 'llm' }>,
+  privacyDetail?: () => PrivacyDetail | undefined,
+  options?: EventCardOptions,
+): OutputLine[] {
   const body = (card.error ?? '').split('\n').map(line => line.trim()).filter(line => line.length > 0)
   // Privacy stopped the request before it left: say that, not "invalid request".
   const privacy = card.mark === '✗' ? parsePrivacyStop(body.join(' ')) : null
@@ -853,8 +875,10 @@ function buildLlmCard(card: Extract<EventCard, { kind: 'llm' }>, privacyDetail?:
 
   const lines: OutputLine[] = [eventHeadline('✦', 'llm', card.title), eventStatus(card.mark, card.meta)]
   for (const b of body) {
-    const failure = providerFailurePresentation({ error: b })
-    lines.push({ id: genId('tool-res'), kind: 'error', text: `  ${failure.label}` })
+    const text = card.mark === '✗' && options?.showRawError
+      ? b
+      : providerFailurePresentation({ error: b }).label
+    lines.push({ id: genId('tool-res'), kind: 'error', text: `  ${text}` })
   }
   return stampToolCard(lines, card.mark === '✗' ? 'error' : card.mark === '↻' ? 'pending' : 'success')
 }
@@ -872,8 +896,12 @@ function eventStatus(mark: CardMark, meta: string[]): OutputLine {
   return cardStatus(genId('tool'), mark, meta.length > 0 ? ` · ${meta.join(' · ')}` : '')
 }
 
-export function buildEventCard(card: EventCard, privacyDetail?: () => PrivacyDetail | undefined): OutputLine[] {
-  if (card.kind === 'llm') return buildLlmCard(card, privacyDetail)
+export function buildEventCard(
+  card: EventCard,
+  privacyDetail?: () => PrivacyDetail | undefined,
+  options?: EventCardOptions,
+): OutputLine[] {
+  if (card.kind === 'llm') return buildLlmCard(card, privacyDetail, options)
   const lines: OutputLine[] = [eventHeadline('✦', 'compact', card.arg), eventStatus('✓', card.meta)]
   for (const body of [...(card.context ? [card.context] : []), ...card.body]) {
     lines.push({ id: genId('tool-res'), kind: 'tool_result', text: `  ${body}` })
@@ -1509,17 +1537,22 @@ function globResultSummary(args: Record<string, unknown>, result: string): strin
  * the engine, so an older or newer one must not render as an empty status.
  */
 function backgroundedSummary(details: Record<string, unknown>): string {
+  const daemonPrefix = details.is_daemon === true ? 'daemon · ' : ''
   switch (detailString(details, 'background_reason')) {
     case 'timeout_elapsed':
-      return 'still running · moved to background at its deadline'
+      return `${daemonPrefix}still running · moved to background at its deadline`
     case 'yield_elapsed':
-      return 'still running · moved to background'
+      return `${daemonPrefix}still running · moved to background`
     case 'user_requested':
-      return 'still running · backgrounded by you'
+      return `${daemonPrefix}still running · backgrounded by you`
     case 'message_delivery':
-      return 'still running · backgrounded to read your message'
+      return `${daemonPrefix}still running · backgrounded to read your message`
+    case 'task_notification':
+      return `${daemonPrefix}still running · backgrounded to handle a finished task`
     default:
-      return 'started · running in background'
+      return details.is_daemon === true
+        ? 'started · running as daemon'
+        : 'started · running in background'
   }
 }
 

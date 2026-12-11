@@ -15,6 +15,7 @@ import { type CloudSessionSync, mergeRemoteSessions } from '../../session/cloud-
 import type { SessionHook } from '../../session/hook.js'
 import { isSessionIdPrefix, normalizeResumeQuery, resolveSessionByPrefix } from '../../session/resume.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import { createActiveItemsNavState } from '../app/background/active-items.js'
 import { handleSlashCommand } from '../app/composer/slash-commands.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import type { createQueueEdit } from '../app/queue/queue-edit.js'
@@ -149,6 +150,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.sessionSync?.unbind()
     deps.peerSync?.unbind()
     st.sessionId = null
+    st.activeItemsNav = createActiveItemsNavState()
+    st.liveSteps = []
+    st.liveFocus = null
     st.conversationTail.replace([])
     st.lastLineage = []
     setGhostHintContext({ forked: false })
@@ -235,6 +239,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       deps.sessionHook.endSession('context_cleared')
       st.queueStartupTarget = { startup: st.queueStartupTarget.startup + 1 }
       st.sessionId = null
+      st.activeItemsNav = createActiveItemsNavState()
+      st.liveSteps = []
+      st.liveFocus = null
       st.conversationTail.replace([])
       st.appState = { ...createInitialState(st.appState.model, deps.agent.cwd) }
       deps.gitInfo.setCwd(deps.agent.cwd)
@@ -270,6 +277,9 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
 
     if (name === '/remote') {
       await deps.remoteCtl.command(args)
+    } else if (name === '/tasks') {
+      st.activeItemsNav = createActiveItemsNavState()
+      deps.backgroundTerminals.openTasksPanel()
     } else if (name === '/task') {
       if (args === 'cancel') {
         deps.scrollback.commitSystem('sys-task-cancel', deps.taskSession.cancelFlow()

@@ -56,7 +56,9 @@ export function buildSelectorRegionLines(
     }
     for (let i = first; i < state.items.length && visible.length < budget; i++) {
       const item = state.items[i]!
-      visible.push(item.header ? line(dim(`  ${item.label}`)) : buildBackgroundRow(item, { highlighted: i === state.focusIndex, query: '' }, width))
+      visible.push(item.header
+        ? buildSelectorHeader(item.label, item.headerCount)
+        : buildBackgroundRow(item, { highlighted: i === state.focusIndex, query: '' }, width))
       if (item.activity && visible.length < budget) visible.push(line(dim(`    ↳ ${clipDisplayText(item.activity, Math.max(1, width - 6))}`)))
     }
     return ['', border,
@@ -86,11 +88,15 @@ export function buildBackgroundOutputRegionLines(state: BackgroundOutputState, c
   const status: OutputLine = mark === '●' || mark === '✓' || mark === '✗'
     ? cardStatus('background-status', mark, tail)
     : { id: 'background-status', kind: 'tool', text: `  ${mark}${tail}` }
+  const headline = state.kind === 'timer'
+    ? cardHeadline('background-title', '◷', `Scheduled timer · ${state.taskId.slice(0, 8)}`)
+    : cardHeadline('background-title', '⌘', `Background task · ${state.taskId.slice(0, 8)}`)
   const header = [
     ...buildOutputBlocks([
-      cardHeadline('background-title', '⌘', `Background task · ${state.taskId.slice(0, 8)}`),
+      headline,
       status,
     ], { columns: width }).flatMap(block => block.lines).map(styledLineToAnsi),
+    ...state.metaLines.map(text => styledLineToAnsi(line(dim(clipDisplayText(`  ${text}`, width))))),
     ...backgroundOutputWarnings(state).map(text => styledLineToAnsi(line(colored(clipDisplayText(text, width), 'yellow')))),
   ]
   const viewport = backgroundOutputViewport(state, width, rows)

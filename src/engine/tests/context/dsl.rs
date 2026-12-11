@@ -54,6 +54,7 @@ async fn compact(
         executor::ExecutionOptions {
             llm_policy: LlmPolicy::Required,
             observer: None,
+            auxiliary_context: None,
             cancel: CancellationToken::new(),
         },
     )

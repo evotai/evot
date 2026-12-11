@@ -53,6 +53,7 @@ pub struct ManualCompactRequest {
     pub summarizer: Option<CompactSummarizer>,
     pub settings: CompactSettings,
     pub observer: Option<ManualCompactionObserver>,
+    pub auxiliary_snapshot: Option<String>,
 }
 
 #[derive(Clone)]
@@ -166,6 +167,10 @@ pub async fn compact_session_with_status(
     // the summarizer receives it once via `previous_summary`.
     let (mut app_context, mut engine_context, previous_state, expected_seq) =
         session.compaction_snapshot().await;
+    // Capture the active checklist before dropping the prior summary message so
+    // chained manual compactions preserve `# Active Steps` if nothing replaced it.
+    let active_steps_snapshot = evot_engine::tools::format_active_steps_snapshot(&engine_context);
+
     if let Some(summary_message) = previous_state
         .as_ref()
         .and_then(|state| state.context_summary_message.as_deref())
@@ -259,8 +264,15 @@ pub async fn compact_session_with_status(
     } = result;
     let used_fallback = llm_fell_back || deterministic_only;
 
+    let auxiliary_context = evot_engine::context::combine_auxiliary_sections([
+        request.auxiliary_snapshot.take(),
+        active_steps_snapshot,
+    ]);
+    let rendered_summary =
+        evot_engine::context::append_auxiliary_context(&summary, auxiliary_context.as_deref());
+
     // Assemble the compact item: summary message + retained tail.
-    let summary_item = compact_summary_item(&summary);
+    let summary_item = compact_summary_item(&rendered_summary);
     let summary_message = convert::agent_message_from_transcript(&summary_item);
 
     let mut new_context = vec![summary_item];
@@ -272,7 +284,8 @@ pub async fn compact_session_with_status(
 
     let details = build_details(&previous_state, &plan);
 
-    // Cross-compaction state: accumulate file ops, chain the new summary.
+    // Cross-compaction state: accumulate file ops, chain the plain summary so
+    // stale live-task snapshots are never carried forward across compactions.
     let mut state = previous_state.unwrap_or_default();
     state
         .file_ops
@@ -288,14 +301,14 @@ pub async fn compact_session_with_status(
         .extend(plan.file_ops.edited.iter().cloned());
     state.timestamp = evot_engine::now_ms();
     state.generation = state.generation.saturating_add(1);
-    state.last_summary = Some(summary.clone());
+    state.last_summary = Some(summary);
     state.context_summary_message = new_engine_context.first().and_then(exact_user_text);
 
     let mut item = TranscriptItem::Compact {
         id: crate::types::new_id(),
         created_at: state.timestamp,
         reason: request.reason,
-        summary,
+        summary: rendered_summary,
         tokens_before: plan.tokens_before,
         tokens_after,
         messages_before: plan.messages_before,

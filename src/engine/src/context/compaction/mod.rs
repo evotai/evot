@@ -20,6 +20,8 @@ pub mod transforms;
 pub mod trigger;
 pub mod types;
 
+pub use config::append_auxiliary_context;
+pub use config::combine_auxiliary_sections;
 pub use config::compact_summary_text;
 pub use config::truncate_summary;
 pub use config::CompactionConfig;
@@ -49,6 +51,7 @@ pub use summary::SummaryOutcome;
 pub use summary::SummaryRequest;
 pub use summary::SummaryResult;
 pub use types::AfterResponseAction;
+pub use types::AuxiliarySnapshotFn;
 pub use types::CompactionMethod;
 pub use types::CompactionObserver;
 pub use types::CompactionOutcome;

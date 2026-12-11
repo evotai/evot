@@ -324,6 +324,7 @@ impl TurnAssembler {
                     || last_assistant_model(&prior_messages) == Some(previous.model.as_str()))
         });
         // Replay normalization belongs at the engine LLM boundary, not here.
+        let mut notification_lease = None;
         if let Some(process_manager) = process_manager.as_ref().filter(|_| !resume) {
             // Tasks the transcript announced but this process never ran
             // died with an earlier evot; say so once before the model
@@ -340,8 +341,12 @@ impl TurnAssembler {
                     );
                 }
             }
-            for notification in process_manager.take_notifications() {
+            let (notifications, lease) = process_manager.lease_notifications();
+            for notification in notifications {
                 input.runtime(notification, "background_task", None);
+            }
+            if !lease.is_empty() {
+                notification_lease = Some(lease);
             }
         }
         let (input, provenance) = input.finish();
@@ -372,10 +377,12 @@ impl TurnAssembler {
             history: prior_messages,
             input,
             provenance,
+            submitted_messages: None,
             resume,
             live_thinking: None,
             session,
             transcript_seq,
+            notification_lease,
         })
     }
 }

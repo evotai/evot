@@ -219,6 +219,7 @@ async fn run_loop(
     let mut doom_detector = DoomLoopDetector::new(3);
 
     let mut thinking_only_guard = ThinkingOnlyGuard::new();
+    let mut incomplete_steps_guard = super::incomplete_steps_guard::IncompleteStepsGuard::new();
     let mut context_tracker = ContextTracker::new();
     if let Some(timestamp) = config
         .initial_compaction_state
@@ -236,10 +237,19 @@ async fn run_loop(
                 activity: update.activity,
             });
         });
+        let external_aux = config.compaction_auxiliary_snapshot.clone();
+        let auxiliary_snapshot: crate::context::AuxiliarySnapshotFn =
+            Arc::new(move |messages: &[AgentMessage]| {
+                crate::context::combine_auxiliary_sections([
+                    external_aux.as_ref().and_then(|f| f(messages)),
+                    crate::tools::format_active_steps_snapshot(messages),
+                ])
+            });
         let controller = crate::context::CompactionController::new(
             crate::context::CompactionConfig::from_context_config(ctx_cfg),
         )
-        .with_observer(observer);
+        .with_observer(observer)
+        .with_auxiliary_snapshot(auxiliary_snapshot);
         match config.initial_compaction_state.clone() {
             Some(state) => controller.with_state(state),
             None => controller,
@@ -309,12 +319,15 @@ async fn run_loop(
         context.messages.push(prompt);
     }
 
-    // Check for steering messages at start
+    // Check for steering messages and ready background notifications at start.
     let mut pending: Vec<AgentMessage> = config
         .get_steering_messages
         .as_ref()
         .map(|f| f())
         .unwrap_or_default();
+    if !cancel.is_cancelled() && !yield_before_request.is_cancelled() {
+        pending.extend(drain_background_notifications(config));
+    }
 
     // Process provider turns until tools, steering, and follow-ups are drained.
     loop {
@@ -341,6 +354,7 @@ async fn run_loop(
         let injected_count = pending.len();
         if !pending.is_empty() {
             for msg in pending.drain(..) {
+                incomplete_steps_guard.on_message(&msg);
                 if matches!(msg, AgentMessage::Llm(Message::User { .. })) {
                     if let Some(controller) = compaction_controller.as_mut() {
                         controller.on_user_message();
@@ -580,6 +594,7 @@ async fn run_loop(
         });
         let mut segment_ended = false;
         let mut tool_results = Vec::new();
+        let mut skipped_tool_calls = false;
         if has_tool_calls {
             if matches!(message, Message::Assistant {
                 stop_reason: StopReason::Length,
@@ -629,9 +644,8 @@ async fn run_loop(
                 .await;
 
                 tool_results = execution.tool_results;
-                steering_after_tools = execution
-                    .steering_messages
-                    .map(|steering| steer_framing::frame(steering, execution.skipped_tool_calls));
+                steering_after_tools = execution.steering_messages;
+                skipped_tool_calls = execution.skipped_tool_calls;
             }
 
             segment_ended = segment_tool
@@ -654,8 +668,17 @@ async fn run_loop(
                     .map(|f| f())
                     .unwrap_or_default();
                 if !steering.is_empty() {
-                    steering_after_tools = Some(steer_framing::frame(steering, false));
+                    steering_after_tools = Some(steering);
                 }
+            }
+            // Only frame steering that interrupted unfinished foreground tool
+            // work. If an `ends_turn` tool already settled the run, a queued
+            // message begins a fresh user turn without steer framing.
+            if !turn_settled {
+                let has_active_steps = crate::tools::has_active_steps(&context.messages);
+                steering_after_tools = steering_after_tools.map(|steering| {
+                    steer_framing::frame(steering, skipped_tool_calls, has_active_steps)
+                });
             }
         }
 
@@ -725,28 +748,47 @@ async fn run_loop(
             }
         }
 
-        // Continue the current run while tool work or steering remains.
-        if let Some(steering) = steering_after_tools.take() {
+        let can_drain_bg = !cancel.is_cancelled() && !yield_before_request.is_cancelled();
+
+        // Continue the current run while tool work or steering remains, folding
+        // in any background task notifications ready before the next LLM call.
+        if let Some(mut steering) = steering_after_tools.take() {
             if !steering.is_empty() {
+                if can_drain_bg {
+                    steering.extend(drain_background_notifications(config));
+                }
                 pending = steering;
                 continue;
             }
         }
         if !pending.is_empty() {
+            if can_drain_bg {
+                pending.extend(drain_background_notifications(config));
+            }
             continue;
         }
-        // Steering that arrived during this response joins the run framed;
-        // steering queued before the first response (drained above the loop)
-        // reads as part of the prompt and stays unframed.
-        pending = steer_framing::frame(
-            config
-                .get_steering_messages
-                .as_ref()
-                .map(|f| f())
-                .unwrap_or_default(),
-            false,
-        );
+        // Steering that arrived after a foreground tool batch (including during
+        // tool-turn compaction) joins framed; steering after a text-only or
+        // settled response joins unframed because no foreground tool batch was
+        // interrupted.
+        let steering = config
+            .get_steering_messages
+            .as_ref()
+            .map(|f| f())
+            .unwrap_or_default();
+        pending = if has_tool_calls && !turn_settled {
+            steer_framing::frame(
+                steering,
+                false,
+                crate::tools::has_active_steps(&context.messages),
+            )
+        } else {
+            steering
+        };
         if !pending.is_empty() || (has_tool_calls && !turn_settled) {
+            if can_drain_bg {
+                pending.extend(drain_background_notifications(config));
+            }
             continue;
         }
 
@@ -774,16 +816,38 @@ async fn run_loop(
             break;
         }
 
-        // Follow-ups are part of the same run and must drain before the
-        // final assistant response is considered for compaction.
-        let follow_ups = config
+        // Follow-ups and ready background notifications are part of the same run
+        // and must drain before the final assistant response is compacted.
+        let mut follow_ups = config
             .get_follow_up_messages
             .as_ref()
             .map(|f| f())
             .unwrap_or_default();
+        if can_drain_bg {
+            follow_ups.extend(drain_background_notifications(config));
+        }
         if !follow_ups.is_empty() {
             pending = follow_ups;
             continue;
+        }
+
+        // Before ending the run cleanly, nudge once if an `update_steps`
+        // checklist still has unfinished entries while no agent background
+        // tasks/timers remain running to wake the session later.
+        if can_drain_bg && !turn_settled {
+            let has_running_bg = config
+                .has_running_background_tasks
+                .as_ref()
+                .is_some_and(|f| f());
+            if let Some(nudge) = incomplete_steps_guard.check(
+                &message,
+                &context.messages,
+                &context.tools,
+                has_running_bg,
+            ) {
+                pending = vec![nudge];
+                continue;
+            }
         }
 
         if yield_before_request.is_cancelled() {
@@ -815,12 +879,44 @@ async fn run_loop(
             new_messages.pop();
             continue;
         }
+        // Messages may have arrived while run-end compaction was running.
+        // Drain them before exiting so an admitted mid-run message is never
+        // dropped at the tail of the loop.
+        if !cancel.is_cancelled() && !yield_before_request.is_cancelled() {
+            let late_steering = config
+                .get_steering_messages
+                .as_ref()
+                .map(|f| f())
+                .unwrap_or_default();
+            if !late_steering.is_empty() {
+                pending = late_steering;
+                continue;
+            }
+            let mut late_follow_ups = config
+                .get_follow_up_messages
+                .as_ref()
+                .map(|f| f())
+                .unwrap_or_default();
+            late_follow_ups.extend(drain_background_notifications(config));
+            if !late_follow_ups.is_empty() {
+                pending = late_follow_ups;
+                continue;
+            }
+        }
         break;
     }
 
     compaction_controller
         .map(|controller| controller.state().clone())
         .or_else(|| config.initial_compaction_state.clone())
+}
+
+fn drain_background_notifications(config: &AgentLoopConfig) -> Vec<AgentMessage> {
+    config
+        .get_background_notifications
+        .as_ref()
+        .map(|f| f())
+        .unwrap_or_default()
 }
 
 fn record_execution_turn(

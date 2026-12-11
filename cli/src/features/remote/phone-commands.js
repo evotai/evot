@@ -186,7 +186,14 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     if (!row || row.disabled) return;
     if (!picker) { apply(row.value); return; }
     const target = picker;
-    forced = null; pickers.run(target, row); changed();
+    const next = pickers.run(target, row);
+    if (next && typeof next === 'object' && next.kind) {
+      forced = next;
+      dismissed = null;
+    } else {
+      forced = null;
+    }
+    changed();
   }
   function row(item, i, view) {
     const b = doc.createElement('button'); b.type = 'button'; b.id = `completion-${i}`;
@@ -215,7 +222,22 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     b.onfocus = b.onmouseenter = () => { selected = i; highlight(false); };
     return b;
   }
-  // The model panel's thinking levels: one segmented row above the models.
+  // Step header inside multi-step pickers (e.g. Select model -> Thinking · Model).
+  function headerRow(header) {
+    const bar = doc.createElement('div'); bar.className = 'menu-picker-head';
+    if (header.back) {
+      const back = doc.createElement('button'); back.type = 'button'; back.className = 'menu-back';
+      back.textContent = '‹ Models';
+      back.onmousedown = e => e.preventDefault();
+      back.onclick = () => { forced = header.back; dismissed = null; changed(); };
+      bar.append(back);
+    }
+    const title = doc.createElement('span'); title.className = 'menu-picker-title';
+    title.textContent = header.title || '';
+    bar.append(title);
+    return bar;
+  }
+  // Legacy segmented thinking-level bar when a caller supplies `levels` directly.
   function levelRow(levels) {
     const line = doc.createElement('div'); line.className = 'menu-levels';
     line.setAttribute('role', 'radiogroup'); line.setAttribute('aria-label', 'Thinking level');
@@ -239,23 +261,25 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     const shortcut = token => shortcutKind(token, view?.commands, view?.slashHints);
     picker = view && dismissed === null && pickers ? forced ?? pickerTarget(value, cursor, end, shortcut) : null;
     edit = !picker && dismissed === null ? phoneCompletion(value,cursor,end,view) : null;
-    let note = '', status = null, levels = [];
+    let note = '', status = null, levels = [], header = null;
     if (picker) {
       const list = pickers.list(picker, view);
-      rows = list.rows; levels = list.levels ?? []; status = list.status ? {text:list.status, loading:!!list.loading} : null;
+      rows = list.rows; levels = list.levels ?? []; header = list.header ?? null;
+      status = list.status ? {text:list.status, loading:!!list.loading} : null;
     } else {
       pickers?.close();
       const shown = opened || (!!view && autoOpens(value, cursor, end));
       rows = shown ? edit?.items ?? [] : []; note = shown ? edit?.note ?? '' : '';
     }
-    const key = JSON.stringify([picker, rows, note, status, levels]);
+    const key = JSON.stringify([picker, rows, note, status, levels, header]);
     if (key === painted) return;
     painted = key;
-    const list = picker ? `${picker.kind}:${picker.query}` : source;
+    const list = picker ? `${picker.kind}:${picker.spec ?? ''}:${picker.query}` : source;
     const fresh = list !== listKey; listKey = list;
     const scroll = panel.scrollTop;
     panel.replaceChildren(); panel.hidden = !rows.length && !note && !status;
     panel.toggleAttribute('data-picker', !!picker);
+    if (header) panel.append(headerRow(header));
     if (note) {
       const line = doc.createElement('small'); line.className = 'menu-status'; line.textContent = note; panel.append(line);
     }
@@ -270,7 +294,11 @@ export function commandMenu(draft, panel, changed, pickers = null) {
       }
       line.append(status.text); panel.append(line);
     }
-    if (fresh) { selected = 0; panel.scrollTop = 0; }
+    if (fresh) {
+      const currentIdx = picker ? rows.findIndex(r => r.current) : -1;
+      selected = currentIdx >= 0 ? currentIdx : 0;
+      panel.scrollTop = 0;
+    }
     else { selected = Math.min(selected, Math.max(0, rows.length - 1)); panel.scrollTop = scroll; }
     highlight(false); edges();
   }

@@ -15,6 +15,27 @@ pub fn compact_summary_text(summary: &str) -> String {
     format!("{COMPACT_SUMMARY_PREFIX}{summary}")
 }
 
+/// Join non-empty auxiliary compaction sections (e.g. running background tasks,
+/// active step checklist) with blank lines.
+pub fn combine_auxiliary_sections<const N: usize>(parts: [Option<String>; N]) -> Option<String> {
+    let joined: Vec<String> = parts
+        .into_iter()
+        .flatten()
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!joined.is_empty()).then(|| joined.join("\n\n"))
+}
+
+/// Append live auxiliary runtime sections after a compaction summary without
+/// mutating the plain summary stored for cross-compaction chaining.
+pub fn append_auxiliary_context(summary: &str, auxiliary: Option<&str>) -> String {
+    match auxiliary.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(aux) => format!("{}\n\n{aux}", summary.trim_end()),
+        None => summary.to_string(),
+    }
+}
+
 /// Bound a compaction summary while retaining both its overview and latest
 /// conclusion. The limit is a byte budget and the result is always valid UTF-8.
 pub fn truncate_summary(summary: &str, max_bytes: usize) -> String {

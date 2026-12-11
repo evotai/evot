@@ -71,7 +71,123 @@ impl Agent {
 
     /// Abort the active run for a session.
     pub fn abort_run(&self, session_id: &str) {
+        self.cancel_backend_idle_wake(session_id);
+        self.assembler.processes.stop_idle_nudge(session_id);
         self.active_runs.abort(session_id);
+    }
+
+    pub(super) fn cancel_backend_idle_wake(&self, session_id: &str) {
+        if let Some(cancel) = self.wake_tasks.lock().remove(session_id) {
+            cancel.cancel();
+        }
+    }
+
+    fn arm_backend_idle_wake(
+        weak_agent: std::sync::Weak<Self>,
+        session_id: String,
+        session: Arc<Session>,
+        build_request: Arc<dyn Fn() -> QueryRequest + Send + Sync>,
+    ) {
+        const COALESCE: std::time::Duration = std::time::Duration::from_millis(100);
+        const POLL_SLICE: std::time::Duration = std::time::Duration::from_secs(5);
+        let Some(agent) = weak_agent.upgrade() else {
+            return;
+        };
+        if agent.background_wake_handler.read().is_none()
+            || agent
+                .assembler
+                .processes
+                .has_external_wake_watcher(&session_id)
+            || (!agent
+                .assembler
+                .processes
+                .has_running_agent_tasks(&session_id)
+                && agent
+                    .assembler
+                    .processes
+                    .pending_wake_notifications(&session_id)
+                    == 0)
+        {
+            return;
+        }
+        let cancel = tokio_util::sync::CancellationToken::new();
+        if let Some(previous) = agent
+            .wake_tasks
+            .lock()
+            .insert(session_id.clone(), cancel.clone())
+        {
+            previous.cancel();
+        }
+        tokio::spawn(async move {
+            loop {
+                let Some(agent) = weak_agent.upgrade() else {
+                    return;
+                };
+                if cancel.is_cancelled() || agent.background_wake_handler.read().is_none() {
+                    return;
+                }
+                if !agent
+                    .assembler
+                    .processes
+                    .has_running_agent_tasks(&session_id)
+                    && agent
+                        .assembler
+                        .processes
+                        .pending_wake_notifications(&session_id)
+                        == 0
+                {
+                    break;
+                }
+                let woke = tokio::select! {
+                    () = cancel.cancelled() => return,
+                    ready = agent.assembler.processes.wait_for_wake_notification_internal(
+                        &session_id,
+                        COALESCE,
+                        POLL_SLICE,
+                    ) => ready,
+                };
+                if !woke || cancel.is_cancelled() {
+                    continue;
+                }
+                if agent.has_active_run(&session_id)
+                    || agent
+                        .assembler
+                        .processes
+                        .has_external_wake_watcher(&session_id)
+                    || agent
+                        .assembler
+                        .processes
+                        .pending_wake_notifications(&session_id)
+                        == 0
+                {
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = tokio::time::sleep(COALESCE) => continue,
+                    }
+                }
+                let Some(handler) = agent.background_wake_handler.read().clone() else {
+                    return;
+                };
+                match agent.start_run(build_request(), session).await {
+                    Ok(run) => handler(session_id.clone(), run),
+                    Err(error) => {
+                        tracing::warn!(
+                            stage = "run",
+                            status = "backend_wake_failed",
+                            %session_id,
+                            %error,
+                        );
+                    }
+                }
+                return;
+            }
+            if let Some(agent) = weak_agent.upgrade() {
+                let mut tasks = agent.wake_tasks.lock();
+                if !cancel.is_cancelled() {
+                    tasks.remove(&session_id);
+                }
+            }
+        });
     }
 
     /// Check if a session has an active (non-finished) run.
@@ -250,6 +366,7 @@ impl Agent {
                 let session_id = session.session_id().await;
                 let _lifecycle = self.session_lifecycle_gate(&session_id).lock().await;
                 self.abort_run_and_wait_for_completion(&session_id).await?;
+                self.cancel_backend_idle_wake(&session_id);
                 self.assembler.processes.retire(&session_id).await;
                 session.write_clear_marker().await?;
                 session.save().await?;
@@ -296,6 +413,12 @@ impl Agent {
         if cancel.is_cancelled() {
             return Ok(crate::session::compact::orchestrator::ManualCompactionOutcome::Cancelled);
         }
+        let session_id = session.session_id().await;
+        let auxiliary_snapshot = self
+            .assembler
+            .processes
+            .get(&session_id)
+            .and_then(|manager| manager.format_running_tasks_snapshot());
         let context_window = self.resolved_context_window() as usize;
         let request = crate::session::compact::orchestrator::ManualCompactRequest {
             reason: crate::types::CompactReason::Manual,
@@ -307,6 +430,7 @@ impl Agent {
                 ..Default::default()
             },
             observer,
+            auxiliary_snapshot,
         };
         crate::session::compact::service::compact(session, request, cancel).await
     }
@@ -368,17 +492,63 @@ impl Agent {
             model = %llm.model,
         );
 
+        // Cancel any armed backend wake watcher or idle-nudge timer once a new run begins.
+        self.cancel_backend_idle_wake(&session_id);
+        self.assembler.processes.stop_idle_nudge(&session_id);
+
         // Completion is a one-shot signal, not a polled flag. This avoids a
         // manual compaction waiting forever on stale run state.
         let completed = tokio_util::sync::CancellationToken::new();
 
-        // Build cleanup callback — signal completion, remove only if still this run
+        // Build cleanup callback — signal completion, remove only if still this run,
+        // arm the passive background-task idle nudger, and schedule coalesced
+        // backend auto-wake when a handler is registered and no external UI watches.
         let active_runs = self.active_runs.clone();
+        let assembler = Arc::clone(&self.assembler);
+        let weak_agent = Arc::downgrade(self);
+        let wake_session = Arc::clone(&session);
+        let wake_sid = session_id.clone();
+        let wake_mode = request.mode;
+        let wake_source = request.source.clone();
+        let wake_llm = llm.clone();
+        let wake_handoff = request.allow_model_handoff;
+        let wake_live_thinking = request.live_thinking;
+        let wake_host_tools = request.host_tools.clone();
+        let wake_cwd = request.cwd.clone();
+        let wake_scratch_dir = request.scratch_dir.clone();
+        let wake_extra_tools = request.extra_tools.clone();
+        let wake_approver = request.approver.clone();
+        let build_wake_request: Arc<dyn Fn() -> QueryRequest + Send + Sync> =
+            Arc::new(move || QueryRequest {
+                input: Vec::new(),
+                session_id: Some(wake_sid.clone()),
+                mode: wake_mode,
+                source: wake_source.clone(),
+                llm: Some(wake_llm.clone()),
+                allow_model_handoff: wake_handoff,
+                live_thinking: wake_live_thinking,
+                host_tools: wake_host_tools.clone(),
+                cwd: wake_cwd.clone(),
+                scratch_dir: wake_scratch_dir.clone(),
+                extra_tools: wake_extra_tools.clone(),
+                approver: wake_approver.clone(),
+            });
         let sid = session_id.clone();
         let rid = run_id.clone();
         let completed_signal = completed.clone();
-        let on_complete: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let on_complete: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |completed_cleanly| {
             active_runs.complete(&sid, &rid, &completed_signal);
+            if completed_cleanly {
+                assembler.processes.maybe_start_idle_nudge(&sid);
+                Self::arm_backend_idle_wake(
+                    weak_agent.clone(),
+                    sid.clone(),
+                    Arc::clone(&wake_session),
+                    Arc::clone(&build_wake_request),
+                );
+            } else {
+                assembler.processes.stop_idle_nudge(&sid);
+            }
         });
 
         let model_catalog = (request.allow_model_handoff

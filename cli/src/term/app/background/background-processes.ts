@@ -30,6 +30,13 @@ function isSettled(status: BackgroundProcess['status']): boolean {
  */
 export function settledNoticeCard(process: BackgroundProcess): { state: 'error' | 'success'; summary: string } {
   const id = process.task_id.slice(0, 8)
+  if (process.kind === 'timer') {
+    if (process.status === 'killed') {
+      const how = process.stopped_by_user ? 'was cancelled by the user' : 'was cancelled'
+      return { state: 'success', summary: `  ■ timer ${id} ${how}` }
+    }
+    return { state: 'success', summary: `  ◷ timer fired · ${id}` }
+  }
   const exit = process.exit_code === null ? '' : ` · exit ${process.exit_code}`
   if (process.status === 'killed') {
     const how = process.stopped_by_user ? 'was cancelled by the user' : 'was stopped'

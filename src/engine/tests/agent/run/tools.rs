@@ -1031,3 +1031,158 @@ async fn calls_after_a_cancel_in_a_sequential_batch_are_answered_without_running
         if name == "second"
             && matches!(content.as_slice(), [Content::Text { text }] if text == "Operation aborted")));
 }
+
+#[tokio::test]
+async fn test_parallel_partitions_exclusive_tools_without_overlap() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    struct ConcurrencyProbeTool {
+        name: String,
+        concurrent: bool,
+        in_flight: Arc<AtomicUsize>,
+        max_seen: Arc<AtomicUsize>,
+        order: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentTool for ConcurrencyProbeTool {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn label(&self) -> &str {
+            &self.name
+        }
+        fn description(&self) -> &str {
+            "probe"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object", "properties": {} })
+        }
+        fn can_run_concurrently(&self) -> bool {
+            self.concurrent
+        }
+        async fn execute(
+            &self,
+            _params: serde_json::Value,
+            _ctx: ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_seen.fetch_max(now, Ordering::SeqCst);
+            self.order
+                .lock()
+                .unwrap()
+                .push(format!("start:{}", self.name));
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            self.order
+                .lock()
+                .unwrap()
+                .push(format!("end:{}", self.name));
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(ToolResult {
+                content: vec![Content::Text {
+                    text: format!("ok:{}", self.name),
+                }],
+                details: serde_json::Value::Null,
+                retention: Default::default(),
+            })
+        }
+    }
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let excl_max = Arc::new(AtomicUsize::new(0));
+    let conc_max = Arc::new(AtomicUsize::new(0));
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![
+            MockToolCall {
+                name: "read_1".into(),
+                arguments: serde_json::json!({}),
+            },
+            MockToolCall {
+                name: "read_2".into(),
+                arguments: serde_json::json!({}),
+            },
+            MockToolCall {
+                name: "edit_1".into(),
+                arguments: serde_json::json!({}),
+            },
+            MockToolCall {
+                name: "edit_2".into(),
+                arguments: serde_json::json!({}),
+            },
+        ]),
+        MockResponse::Text("Done.".into()),
+    ]);
+
+    let mut config = make_config(provider);
+    config.tool_execution = ToolExecutionStrategy::Parallel;
+
+    let mut context = AgentContext {
+        system_prompt: "test".into(),
+        messages: Vec::new(),
+        tools: vec![
+            Box::new(ConcurrencyProbeTool {
+                name: "read_1".into(),
+                concurrent: true,
+                in_flight: Arc::clone(&in_flight),
+                max_seen: Arc::clone(&conc_max),
+                order: Arc::clone(&order),
+            }),
+            Box::new(ConcurrencyProbeTool {
+                name: "read_2".into(),
+                concurrent: true,
+                in_flight: Arc::clone(&in_flight),
+                max_seen: Arc::clone(&conc_max),
+                order: Arc::clone(&order),
+            }),
+            Box::new(ConcurrencyProbeTool {
+                name: "edit_1".into(),
+                concurrent: false,
+                in_flight: Arc::clone(&in_flight),
+                max_seen: Arc::clone(&excl_max),
+                order: Arc::clone(&order),
+            }),
+            Box::new(ConcurrencyProbeTool {
+                name: "edit_2".into(),
+                concurrent: false,
+                in_flight: Arc::clone(&in_flight),
+                max_seen: Arc::clone(&excl_max),
+                order: Arc::clone(&order),
+            }),
+        ],
+        cwd: std::path::PathBuf::new(),
+        path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
+        prompt_cache_key: None,
+    };
+
+    let (tx, _rx) = event_channel();
+    let cancel = CancellationToken::new();
+    let _ = agent_loop(
+        vec![AgentMessage::Llm(Message::user("Go"))],
+        &mut context,
+        &config,
+        tx,
+        cancel,
+    )
+    .await;
+
+    assert!(
+        conc_max.load(Ordering::SeqCst) >= 2,
+        "adjacent concurrent tools must overlap"
+    );
+    assert_eq!(
+        excl_max.load(Ordering::SeqCst),
+        1,
+        "exclusive tools must never overlap with each other or with concurrent siblings"
+    );
+    let log = order.lock().unwrap().clone();
+    let edit1_end = log.iter().position(|e| e == "end:edit_1").unwrap();
+    let edit2_start = log.iter().position(|e| e == "start:edit_2").unwrap();
+    assert!(
+        edit1_end < edit2_start,
+        "edit_1 must finish before edit_2 starts: {log:?}"
+    );
+}

@@ -3,6 +3,7 @@ import type { AppState } from '../app/run/state.js'
 import type { SuggestionFeedback } from '../app/suggestion/index.js'
 import { modelAvailabilityLabel, providerDisplayName } from '../../features/models/options.js'
 import { shouldDownOpenPanel } from '../app/background/background-panel.js'
+import type { ActiveItem, ActiveItemsNavState } from '../app/background/active-items.js'
 import { isEditorEmpty, type EditorState } from '../input/editor.js'
 import type { PromptVMInput } from './prompt.js'
 import { resolveComposerGuidance } from '../app/composer/composer-guidance.js'
@@ -20,6 +21,9 @@ export interface PromptSnapshot {
   rows: number
   gitBranch: string | null
   backgroundProcessCount: number
+  activeItems?: readonly ActiveItem[]
+  activeItemsNav?: ActiveItemsNavState
+  totalBackgroundTasks?: number
   backgroundStopHint?: string
   backgroundStopPending?: boolean
   /** A turn is streaming: the empty composer says typing steers it. */
@@ -98,6 +102,9 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
     contextTokens: session.sessionTokens.contextTokens,
     contextWindow,
     backgroundProcessCount: input.backgroundProcessCount,
+    ...(input.activeItems !== undefined ? { activeItems: input.activeItems } : {}),
+    ...(input.activeItemsNav !== undefined ? { activeItemsNav: input.activeItemsNav } : {}),
+    ...(input.totalBackgroundTasks !== undefined ? { totalBackgroundTasks: input.totalBackgroundTasks } : {}),
     backgroundStopHint: input.backgroundStopHint,
     backgroundStopPending: input.backgroundStopPending,
     backgroundPanelDownAvailable: shouldDownOpenPanel({ editorEmpty: empty, running: input.backgroundProcessCount }),

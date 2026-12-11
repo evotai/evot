@@ -9,8 +9,43 @@ use crate::agent::NapiAgent;
 #[napi]
 impl NapiAgent {
     #[napi]
+    pub async fn start_user_background_process(
+        &self,
+        session_id: String,
+        command: String,
+    ) -> Result<String> {
+        let summary = self
+            .agent
+            .start_user_background_process(&session_id, command)
+            .await
+            .map_err(|e| Error::from_reason(format!("start user background process: {e}")))?;
+        serialize_process_summary(summary)
+    }
+
+    #[napi]
     pub fn background_processes(&self, session_id: String) -> Result<String> {
         serialize_process_summaries(self.agent.background_processes(&session_id))
+    }
+
+    #[napi]
+    pub async fn send_background_process_input(
+        &self,
+        session_id: String,
+        task_id: String,
+        input: String,
+        close_stdin: Option<bool>,
+    ) -> Result<String> {
+        let summary = self
+            .agent
+            .send_background_process_input(
+                &session_id,
+                &task_id,
+                &input,
+                close_stdin.unwrap_or(false),
+            )
+            .await
+            .map_err(|e| Error::from_reason(format!("send background process input: {e}")))?;
+        serialize_process_summary(summary)
     }
 
     #[napi]
@@ -79,6 +114,23 @@ impl NapiAgent {
         self.agent.pending_process_wake_notifications(&session_id) as u32
     }
 
+    /// Wait asynchronously for an agent-waking process notification on
+    /// `session_id`, coalescing burst completions within `coalesce_ms` (default
+    /// 100ms) up to `timeout_ms` (default 5000ms, clamped to 50..=30000ms).
+    #[napi]
+    pub async fn wait_for_process_wake(
+        &self,
+        session_id: String,
+        coalesce_ms: Option<u32>,
+        timeout_ms: Option<u32>,
+    ) -> bool {
+        let coalesce = u64::from(coalesce_ms.unwrap_or(100)).min(2_000);
+        let timeout = u64::from(timeout_ms.unwrap_or(5_000)).clamp(50, 30_000);
+        self.agent
+            .wait_for_process_wake(&session_id, coalesce, timeout)
+            .await
+    }
+
     #[napi]
     pub async fn stop_all_background_processes(&self, session_id: String) -> Result<String> {
         serialize_process_summaries(self.agent.stop_all_background_processes(&session_id).await)
@@ -93,20 +145,68 @@ impl NapiAgent {
 }
 
 fn process_summary_json(summary: &evot_engine::tools::ProcessSummary) -> serde_json::Value {
-    serde_json::json!({
-        "task_id": summary.task_id,
-        "command": summary.command,
-        "description": summary.description,
-        "recent_output": summary.recent_output,
-        "quiet_for_ms": summary.quiet_for.as_millis(),
-        "cwd": summary.cwd,
-        "output_path": summary.output_path,
-        "status": summary.status.as_str(),
-        "exit_code": summary.exit_code,
-        "elapsed_ms": summary.elapsed.as_millis(),
-        "output_file_truncated": summary.output_file_truncated,
-        "stopped_by_user": summary.stopped_by_user,
-    })
+    let mut map = serde_json::Map::new();
+    map.insert("task_id".into(), serde_json::json!(summary.task_id));
+    map.insert("kind".into(), serde_json::json!(summary.kind.as_str()));
+    map.insert("origin".into(), serde_json::json!(summary.origin.as_str()));
+    map.insert("command".into(), serde_json::json!(summary.command));
+    map.insert("description".into(), serde_json::json!(summary.description));
+    map.insert(
+        "recent_output".into(),
+        serde_json::json!(summary.recent_output),
+    );
+    map.insert(
+        "quiet_for_ms".into(),
+        serde_json::json!(summary.quiet_for.as_millis()),
+    );
+    map.insert("cwd".into(), serde_json::json!(summary.cwd));
+    map.insert("output_path".into(), serde_json::json!(summary.output_path));
+    map.insert("status".into(), serde_json::json!(summary.status.as_str()));
+    map.insert("exit_code".into(), serde_json::json!(summary.exit_code));
+    map.insert(
+        "started_at_ms".into(),
+        serde_json::json!(summary.started_at_ms),
+    );
+    map.insert(
+        "elapsed_ms".into(),
+        serde_json::json!(summary.elapsed.as_millis()),
+    );
+    if let Some(duration) = summary.timer_duration {
+        map.insert(
+            "timer_duration_ms".into(),
+            serde_json::json!(duration.as_millis()),
+        );
+    }
+    if let Some(condition) = &summary.timer_condition {
+        map.insert("timer_condition".into(), serde_json::json!(condition));
+    }
+    if let Some(prompt) = &summary.timer_prompt {
+        map.insert("timer_prompt".into(), serde_json::json!(prompt));
+    }
+    if summary.cancelled_early {
+        map.insert("cancelled_early".into(), serde_json::json!(true));
+    }
+    map.insert(
+        "output_file_truncated".into(),
+        serde_json::json!(summary.output_file_truncated),
+    );
+    map.insert(
+        "stopped_by_user".into(),
+        serde_json::json!(summary.stopped_by_user),
+    );
+    if summary.is_daemon {
+        map.insert("is_daemon".into(), serde_json::json!(true));
+    }
+    if let Some(prompt) = &summary.waiting_for_input {
+        map.insert("waiting_for_input".into(), serde_json::json!(prompt));
+    }
+    if let Some(timeout) = summary.notification_timeout {
+        map.insert(
+            "notification_timeout_secs".into(),
+            serde_json::json!(timeout.as_secs()),
+        );
+    }
+    serde_json::Value::Object(map)
 }
 
 fn serialize_process_summary(summary: evot_engine::tools::ProcessSummary) -> Result<String> {

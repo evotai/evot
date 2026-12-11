@@ -71,11 +71,44 @@ export function modelRows(models, query) {
   const shown = displayedModel(models);
   return (models?.options ?? []).filter(o => matches(query, o.spec, o.label)).map(o => ({
     key: `model:${o.spec}`, group: o.group, icon: 'model', label: o.label, detail: o.warning || '',
-    current: o.spec === shown.spec, spec: o.spec,
+    current: o.spec === shown.spec, spec: o.spec, levels: o.levels ?? [],
   }));
 }
 
-/** The thinking levels of the shown model, as one segmented row at the top of the model panel. */
+const EFFORT_HINTS = {
+  off: 'No extended reasoning',
+  minimal: 'Fastest, minimal reasoning',
+  low: 'Quick reasoning',
+  medium: 'Balanced speed & depth',
+  high: 'Deep reasoning',
+  xhigh: 'Extra-deep reasoning',
+  max: 'Maximum reasoning depth',
+};
+
+/** Thinking level choices for `spec` (or the currently displayed model). */
+export function effortRows(models, spec) {
+  const shown = displayedModel(models);
+  const targetSpec = spec || shown.spec;
+  const option = models?.options?.find(o => o.spec === targetSpec);
+  const levels = option?.levels ?? (targetSpec === shown.spec ? shown.levels : []);
+  const activeEffort = targetSpec === shown.spec
+    ? shown.effort
+    : (option?.defaultEffort && levels.includes(option.defaultEffort) && option.defaultEffort)
+      || (shown.effort && levels.includes(shown.effort) && shown.effort)
+      || levels[0]
+      || '';
+  return levels.map(level => ({
+    key: `effort:${targetSpec}:${level}`,
+    icon: 'thinking',
+    label: level[0].toUpperCase() + level.slice(1),
+    detail: EFFORT_HINTS[level.toLowerCase()] || '',
+    current: level === activeEffort,
+    value: level,
+    spec: targetSpec,
+  }));
+}
+
+/** The thinking levels of the shown model (kept for callers inspecting raw level metadata). */
 export function effortLevels(models) {
   const shown = displayedModel(models);
   return shown.levels.map(level => ({ value: level, label: level[0].toUpperCase() + level.slice(1), current: level === shown.effort }));
@@ -133,7 +166,22 @@ export function createPickers({ api, changed, choose, selectModel, selectEffort 
     if (target.kind !== 'new') folders = null;
     if (target.kind === 'model') {
       const rows = modelRows(view?.models, target.query);
-      return { rows, levels: effortLevels(view?.models), status: rows.length ? '' : NO_MATCH };
+      return { rows, header: { title: 'Select model' }, status: rows.length ? '' : NO_MATCH };
+    }
+    if (target.kind === 'effort') {
+      const shown = displayedModel(view?.models);
+      const spec = target.spec || shown.spec;
+      const option = view?.models?.options?.find(o => o.spec === spec);
+      const modelLabel = target.modelLabel || option?.label || shown.label || spec;
+      const rows = effortRows(view?.models, spec);
+      return {
+        rows,
+        header: {
+          title: modelLabel ? `Thinking · ${modelLabel}` : 'Thinking level',
+          back: target.fromModel ? { kind: 'model', query: '', forced: true } : null,
+        },
+        status: rows.length ? '' : 'No thinking levels for this model',
+      };
     }
     if (target.kind === 'new') {
       const state = folderState();
@@ -154,10 +202,22 @@ export function createPickers({ api, changed, choose, selectModel, selectEffort 
     return true;
   }
   function run(target, row) {
-    if (row.disabled) return;
-    if (target.kind === 'model') selectModel(row.spec, !!target.forced);
-    else if (target.kind === 'new') choose(null, null, row.folder);
+    if (row.disabled) return null;
+    if (target.kind === 'model') {
+      if (row.levels?.length) {
+        return { kind: 'effort', query: '', forced: !!target.forced, spec: row.spec, modelLabel: row.label, fromModel: true };
+      }
+      selectModel(row.spec, !!target.forced);
+      return null;
+    }
+    if (target.kind === 'effort') {
+      if (target.spec) selectModel(target.spec, !!target.forced, row.value);
+      else selectEffort(row.value);
+      return null;
+    }
+    if (target.kind === 'new') choose(null, null, row.folder);
     else choose(row.target.terminal, row.target.session, null, row.current);
+    return null;
   }
   return { list, more, run, close, effort: level => selectEffort(level) };
 }
@@ -172,6 +232,7 @@ const ICONS = {
   resume: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9M12 8v4l3 2"/>',
   new: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/>',
   model: '<path d="M12 3.5c.6 4.4 2.6 6.9 7 8.5-4.4 1.6-6.4 4.1-7 8.5-.6-4.4-2.6-6.9-7-8.5 4.4-1.6 6.4-4.1 7-8.5z"/>',
+  thinking: '<path d="M12 3a6.5 6.5 0 0 0-3.8 11.8c.7.5 1.1 1.2 1.2 2h5.2c.1-.8.5-1.5 1.2-2A6.5 6.5 0 0 0 12 3zM9.8 19.5h4.4M10.5 22h3"/>',
   compact: '<path d="M8 4v4H4M16 4v4h4M8 20v-4H4M16 20v-4h4"/>',
   clear: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
   fork: '<circle cx="7" cy="6" r="2"/><circle cx="17" cy="6" r="2"/><circle cx="7" cy="18" r="2"/><path d="M7 8v8M17 8c0 4-10 3-10 8"/>',

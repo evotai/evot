@@ -92,18 +92,35 @@ export function stripTaskSetup(command: string): TaskCommand {
 }
 
 /**
- * One-line name for a task's command. A script that is still several lines
- * after its setup reads as `script (N lines)`: its first line is not
- * necessarily what is running now.
+ * One-line name for a task's command. Multi-line scripts are collapsed onto a
+ * single line (preserving the real command head instead of an opaque
+ * `script (N lines)` placeholder) so concurrent jobs remain distinguishable at
+ * a glance.
  */
 export function taskCommandLabel(command: string): string {
-  const lines = stripTaskSetup(command).command.split('\n').filter(line => line.trim())
-  if (lines.length > 1) return `script (${lines.length} lines)`
-  return lines[0]?.trim() || '(empty)'
+  const collapsed = stripTaskSetup(command).command.replace(/\s+/g, ' ').trim()
+  return collapsed || '(empty)'
 }
 
-/** What the task is for: its launch description, else its command label. */
-export function taskTitle(task: { command: string; description?: string | null }): string {
+/** Human-readable label for a timer's early-cancel condition, if conditional. */
+export function formatTimerConditionBrief(condition: string | null | undefined): string | null {
+  if (!condition || condition === 'never') return null
+  if (condition === 'any') return 'cancels on any task'
+  return `cancels on ${condition.slice(0, 8)}`
+}
+
+/** What the task is for: its timer summary, launch description, else its command label. */
+export function taskTitle(task: {
+  command: string
+  description?: string | null
+  kind?: 'shell' | 'timer'
+  timer_condition?: string | null
+}): string {
+  if (task.kind === 'timer') {
+    const base = task.command.replace(/\s+/g, ' ').trim() || 'timer'
+    const cond = formatTimerConditionBrief(task.timer_condition)
+    return cond ? `${base} (${cond})` : base
+  }
   const description = task.description?.replace(/\s+/g, ' ').trim()
   return description || taskCommandLabel(task.command)
 }

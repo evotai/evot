@@ -1,7 +1,11 @@
+//! Session-scoped coordinator for background shell commands and scheduled
+//! timers. Delegates buffering (`output_buffer`), notification leasing & XML
+//! formatting (`notifications`), interactive prompt detection (`input_prompt`),
+//! and timeout/idle watchdogs (`watchdog`) to focused submodules.
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -14,35 +18,56 @@ use std::time::Instant;
 
 use parking_lot::Mutex;
 use parking_lot::RwLock;
-use tokio::io::AsyncRead;
-use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
+use tokio::process::ChildStdin;
+use tokio::sync::Notify;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::notifications::append_before_closing_notification_tag;
+use super::notifications::format_notification;
+use super::notifications::format_remaining_tasks_block;
+use super::notifications::format_timer_fired;
+use super::notifications::format_timer_user_cancelled;
+use super::notifications::next_seq;
+use super::notifications::notification_command;
+use super::notifications::notification_text;
+use super::notifications::DeliveryPolicy;
+use super::notifications::NotificationLease;
+use super::notifications::NotificationPriority;
+use super::notifications::ProcessNotification;
+use super::output_buffer::read_output;
+use super::output_buffer::remove_output_file;
+use super::output_buffer::ProcessOutput;
 use super::spawn::kill_process_group;
 use super::spawn::SpawnedChild;
+use super::types::format_timer_label;
+use super::types::now_epoch_ms;
 use super::types::BackgroundReason;
 use super::types::ProcessSnapshot;
 use super::types::ProcessStatus;
 use super::types::ProcessSummary;
 use super::types::StartProcess;
-use super::types::SUMMARY_OUTPUT_BYTES;
-use super::types::SUMMARY_OUTPUT_LINES;
+use super::types::StartTimer;
+use super::types::TaskKind;
+use super::types::TaskOrigin;
+use super::types::TimerCondition;
+use super::watchdog::default_idle_nudge_duration;
+use super::watchdog::ensure_task_watchdog;
+use super::watchdog::spawn_idle_nudge;
+use super::watchdog::DEFAULT_INPUT_PROMPT_QUIET;
 use crate::types::ToolError;
 
 const IO_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RUNNING_TASKS: usize = 32;
+const MAX_RUNNING_TIMERS: usize = 16;
 const MAX_GLOBAL_RUNNING_TASKS: usize = 128;
 const MAX_TRACKED_TASKS: usize = 96;
 const MAX_RETAINED_TERMINAL_TASKS: usize = 64;
-/// How many reaped task ids keep a tombstone.
-///
-/// Cheap by design — an id, an outcome, and a path — so this can outlive the
-/// task records themselves and still answer "what happened to X?".
+const MAX_RETAINED_TERMINAL_TIMERS: usize = 32;
 const MAX_TOMBSTONES: usize = 256;
-const MAX_OUTPUT_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 static GLOBAL_PROCESS_PERMITS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_GLOBAL_RUNNING_TASKS)));
@@ -52,34 +77,23 @@ pub struct ProcessManager {
     inner: Arc<ProcessManagerInner>,
 }
 
-struct ProcessManagerInner {
-    /// Blocking `task_output` waits currently in flight.
-    ///
-    /// A blocking wait occupies the whole turn while the task it watches is
-    /// already backgrounded, so no foreground shell exists for the user to
-    /// detach. Without this count the UI cannot tell that state apart from an
-    /// ordinary model call, and ctrl+b would look inert exactly when it is the
-    /// key that helps.
+pub(super) struct ProcessManagerInner {
     blocking_waiters: AtomicUsize,
-    /// Bumped to tell in-flight blocking waits to give up the turn.
-    ///
-    /// A generation rather than a flag: a release must free the waits that
-    /// existed when the user asked, without arming the next one.
     wait_release_generation: AtomicU64,
-    tasks: RwLock<HashMap<String, Arc<ProcessTask>>>,
-    /// Outcomes of tasks whose records have been reaped, oldest first.
-    ///
-    /// Without these, querying a finished-and-reaped task reported "No
-    /// background task found", which reads as "it never ran" — so the work gets
-    /// pointlessly repeated. A tombstone lets the answer say it finished.
+    pub(super) next_notification_seq: AtomicU64,
+    pub(super) mid_turn_wake_seq: AtomicU64,
+    pub(super) wake_notify: Arc<Notify>,
+    pub(super) tasks: RwLock<HashMap<String, Arc<ProcessTask>>>,
+    pub(super) timers: RwLock<HashMap<String, Arc<TimerTask>>>,
     tombstones: Mutex<VecDeque<ProcessTombstone>>,
-    notifications: Mutex<Vec<ProcessNotification>>,
+    pub(super) notifications: Mutex<Vec<ProcessNotification>>,
+    pub(super) idle_nudge_duration: Mutex<Option<Duration>>,
+    pub(super) idle_nudge_cancel: Mutex<Option<CancellationToken>>,
+    pub(super) input_prompt_quiet: Mutex<Duration>,
     lifecycle: Mutex<()>,
-    closed: AtomicBool,
+    pub(super) closed: AtomicBool,
 }
 
-/// Minimal record of a task that is gone: enough to explain it, not enough to
-/// matter for memory.
 #[derive(Clone)]
 struct ProcessTombstone {
     task_id: String,
@@ -87,22 +101,19 @@ struct ProcessTombstone {
     status: ProcessStatus,
     exit_code: Option<i32>,
     output_path: PathBuf,
-    /// False once the output file has been deleted along with the record.
     output_retained: bool,
 }
 
-struct ProcessNotification {
-    task_id: String,
-    text: String,
-    wakes_agent: bool,
+pub(super) fn signal_wake(inner: &ProcessManagerInner, mid_turn_wake: bool) {
+    if mid_turn_wake {
+        inner.mid_turn_wake_seq.fetch_add(1, Ordering::AcqRel);
+    }
+    inner.wake_notify.notify_waiters();
 }
 
-/// Who asked for a stop. Only the attribution differs; the kill path is shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopOrigin {
-    /// The model's own `task_stop` call — it already knows, so no attribution.
     Model,
-    /// `/stop` or the background panel. The model must be told.
     User,
 }
 
@@ -117,140 +128,57 @@ impl Drop for BlockingWaitGuard {
     }
 }
 
-struct ProcessTask {
-    id: String,
+pub(super) struct ProcessTask {
+    pub(super) id: String,
+    pub(super) origin: TaskOrigin,
     tool_call_id: String,
     command: String,
     description: Option<String>,
     cwd: PathBuf,
     output_path: PathBuf,
     started_at: Instant,
-    /// Process-group id of the spawned leader. Kept so a synchronous killer can
-    /// signal the whole group on exit paths that never run async code.
+    started_at_ms: u64,
     pgid: Option<u32>,
-    output: Arc<Mutex<ProcessOutput>>,
-    state: Mutex<ProcessState>,
-    cancel: CancellationToken,
+    pub(super) is_daemon: bool,
+    pub(super) notification_timeout: Option<Duration>,
+    pub(super) watchdog_started: AtomicBool,
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    pub(super) output: Arc<Mutex<ProcessOutput>>,
+    pub(super) state: Mutex<ProcessState>,
+    pub(super) cancel: CancellationToken,
 }
 
-struct ProcessState {
-    status: ProcessStatus,
+pub(super) struct TimerTask {
+    pub(super) id: String,
+    label: String,
+    duration: Duration,
+    prompt: String,
+    condition: TimerCondition,
+    started_at: Instant,
+    started_at_ms: u64,
+    pub(super) state: Mutex<TimerState>,
+    pub(super) cancel: CancellationToken,
+}
+
+pub(super) struct TimerState {
+    pub(super) status: ProcessStatus,
+    pub(super) notification_claimed: bool,
+    stopped_by_user: bool,
+    cancelled_early: bool,
+    finished_at: Option<Instant>,
+}
+
+pub(super) struct ProcessState {
+    pub(super) status: ProcessStatus,
     exit_code: Option<i32>,
     requested_status: Option<ProcessStatus>,
     notify_on_completion: bool,
-    notification_claimed: bool,
-    /// Set when the stop was user-initiated, so the completion notification can
-    /// say who stopped the task instead of leaving the model to guess.
+    pub(super) notification_claimed: bool,
     stopped_by_user: bool,
-    /// When the task reached a terminal status. Elapsed time freezes here so a
-    /// finished task does not keep ticking in `/ps`.
     finished_at: Option<Instant>,
-    /// Blocking waits that gave up on this task because it looked stalled.
-    /// See `ProcessSnapshot::stall_wakes`.
     stall_wakes: u32,
+    pub(super) waiting_for_input: Option<String>,
     global_permit: Option<OwnedSemaphorePermit>,
-}
-
-struct ProcessOutput {
-    file: Option<File>,
-    file_bytes: usize,
-    file_truncated: bool,
-    tail: Vec<u8>,
-    tail_bytes: usize,
-    newlines: usize,
-    open_line: bool,
-    /// Last time any byte arrived; the task's start until then.
-    last_activity: Instant,
-}
-
-impl ProcessOutput {
-    fn new(file: File, tail_bytes: usize) -> Self {
-        Self {
-            file: Some(file),
-            file_bytes: 0,
-            file_truncated: false,
-            tail: Vec::with_capacity(4096),
-            tail_bytes: tail_bytes.max(4096),
-            newlines: 0,
-            open_line: false,
-            last_activity: Instant::now(),
-        }
-    }
-
-    fn append(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.last_activity = Instant::now();
-        self.newlines += bytes.iter().filter(|byte| **byte == b'\n').count();
-        self.open_line = bytes.last() != Some(&b'\n');
-        if let Some(file) = self.file.as_mut() {
-            let remaining = MAX_OUTPUT_FILE_BYTES.saturating_sub(self.file_bytes);
-            let persisted = bytes.len().min(remaining);
-            if persisted > 0 {
-                if let Err(error) = file.write_all(&bytes[..persisted]) {
-                    tracing::warn!(%error, "background process output write failed");
-                    self.file = None;
-                    self.file_truncated = true;
-                } else {
-                    self.file_bytes = self.file_bytes.saturating_add(persisted);
-                }
-            }
-            if persisted < bytes.len() {
-                self.file_truncated = true;
-            }
-        } else if self.file_bytes >= MAX_OUTPUT_FILE_BYTES {
-            self.file_truncated = true;
-        }
-        self.tail.extend_from_slice(bytes);
-        if self.tail.len() > self.tail_bytes.saturating_mul(2) {
-            let target = self.tail.len().saturating_sub(self.tail_bytes);
-            let drain_to = self.tail[target..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(target, |position| target + position + 1);
-            self.tail.drain(..drain_to);
-        }
-    }
-
-    fn finish(&mut self) {
-        if let Some(mut file) = self.file.take() {
-            if let Err(error) = file.flush() {
-                tracing::warn!(%error, "background process output flush failed");
-            }
-            if let Err(error) = file.sync_all() {
-                tracing::warn!(%error, "background process output sync failed");
-            }
-        }
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.tail).to_string()
-    }
-
-    /// Trailing lines for a listing: scans only the last
-    /// `SUMMARY_OUTPUT_BYTES` of the tail, so cost does not grow with output.
-    fn recent_lines(&self) -> Vec<String> {
-        let start = self.tail.len().saturating_sub(SUMMARY_OUTPUT_BYTES);
-        let window = String::from_utf8_lossy(&self.tail[start..]);
-        let mut lines = window
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.trim().is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        // The first line of a mid-buffer window is usually cut; drop it.
-        if start > 0 && lines.len() > 1 {
-            lines.remove(0);
-        }
-        let keep = lines.len().saturating_sub(SUMMARY_OUTPUT_LINES);
-        lines.drain(..keep);
-        lines
-    }
-
-    fn total_lines(&self) -> usize {
-        self.newlines + usize::from(self.open_line)
-    }
 }
 
 impl Default for ProcessManager {
@@ -265,9 +193,16 @@ impl ProcessManager {
             inner: Arc::new(ProcessManagerInner {
                 blocking_waiters: AtomicUsize::new(0),
                 wait_release_generation: AtomicU64::new(0),
+                next_notification_seq: AtomicU64::new(1),
+                mid_turn_wake_seq: AtomicU64::new(0),
+                wake_notify: Arc::new(Notify::new()),
                 tasks: RwLock::new(HashMap::new()),
+                timers: RwLock::new(HashMap::new()),
                 tombstones: Mutex::new(VecDeque::new()),
                 notifications: Mutex::new(Vec::new()),
+                idle_nudge_duration: Mutex::new(default_idle_nudge_duration()),
+                idle_nudge_cancel: Mutex::new(None),
+                input_prompt_quiet: Mutex::new(DEFAULT_INPUT_PROMPT_QUIET),
                 lifecycle: Mutex::new(()),
                 closed: AtomicBool::new(false),
             }),
@@ -282,7 +217,6 @@ impl ProcessManager {
             ));
         }
         self.prune_claimed_terminal_tasks();
-
         let tasks = self.inner.tasks.read();
         let running = tasks
             .values()
@@ -301,10 +235,6 @@ impl ProcessManager {
         }
         drop(tasks);
 
-        // Both running limits name a remedy now. A timeout used to reclaim slots
-        // on its own by killing the process; it backgrounds instead, so nothing
-        // frees a slot except an explicit stop or session teardown. A bare
-        // "limit reached" would leave the model with no move to make.
         let global_permit = GLOBAL_PROCESS_PERMITS
             .clone()
             .try_acquire_owned()
@@ -331,28 +261,32 @@ impl ProcessManager {
             ))
         })?;
 
-        request.command.stdin(std::process::Stdio::null());
+        // Pipe stdin so running background tasks can receive interactive input
+        // via `task_send_input`, while `setsid()` in `SpawnedChild::spawn`
+        // keeps them completely isolated from evot's controlling TTY.
+        request.command.stdin(std::process::Stdio::piped());
         request.command.stdout(std::process::Stdio::piped());
         request.command.stderr(std::process::Stdio::piped());
         let mut child = match SpawnedChild::spawn(&mut request.command) {
             Ok(child) => child,
             Err(error) => {
-                if let Err(remove_error) = std::fs::remove_file(&output_path) {
-                    if remove_error.kind() != std::io::ErrorKind::NotFound {
-                        tracing::warn!(%remove_error, path = %output_path.display(), "failed to clean process output after spawn error");
-                    }
-                }
+                remove_output_file(&output_path);
                 return Err(ToolError::Failed(format!("Failed to execute: {error}")));
             }
         };
+        let stdin = child.stdin();
         let stdout = child.stdout();
         let stderr = child.stderr();
-        // A spawned child leads its own session, so the leader pid is also the
-        // pgid to signal on exit paths.
         let pgid = child.pgid();
+
+        let notification_timeout = (!request.is_daemon)
+            .then_some(request.notification_timeout)
+            .flatten()
+            .filter(|d| !d.is_zero());
 
         let task = Arc::new(ProcessTask {
             id: task_id.clone(),
+            origin: request.origin,
             tool_call_id: request.tool_call_id,
             command: request.command_text,
             description: request.description.and_then(|description| {
@@ -362,7 +296,12 @@ impl ProcessManager {
             cwd: request.cwd,
             output_path,
             started_at: Instant::now(),
+            started_at_ms: now_epoch_ms(),
             pgid,
+            is_daemon: request.is_daemon,
+            notification_timeout,
+            watchdog_started: AtomicBool::new(false),
+            stdin: tokio::sync::Mutex::new(stdin),
             output: Arc::new(Mutex::new(ProcessOutput::new(file, request.tail_bytes))),
             state: Mutex::new(ProcessState {
                 status: request.background_reason.map_or(
@@ -371,11 +310,13 @@ impl ProcessManager {
                 ),
                 exit_code: None,
                 requested_status: None,
-                notify_on_completion: request.background_reason.is_some(),
+                notify_on_completion: request.background_reason.is_some()
+                    && request.origin == TaskOrigin::Agent,
                 notification_claimed: false,
                 stopped_by_user: false,
                 finished_at: None,
                 stall_wakes: 0,
+                waiting_for_input: None,
                 global_permit: Some(global_permit),
             }),
             cancel: CancellationToken::new(),
@@ -385,14 +326,31 @@ impl ProcessManager {
             .write()
             .insert(task_id.clone(), Arc::clone(&task));
 
+        if request.background_reason.is_some() {
+            ensure_task_watchdog(&self.inner, &task);
+        }
+
         let mut stdout_task = stdout.map(|pipe| {
             let output = Arc::clone(&task.output);
-            tokio::spawn(read_output(pipe, output))
+            let task_ref = Arc::clone(&task);
+            tokio::spawn(read_output(pipe, output, move || {
+                let mut state = task_ref.state.lock();
+                if state.waiting_for_input.is_some() {
+                    state.waiting_for_input = None;
+                }
+            }))
         });
         let mut stderr_task = stderr.map(|pipe| {
             let output = Arc::clone(&task.output);
-            tokio::spawn(read_output(pipe, output))
+            let task_ref = Arc::clone(&task);
+            tokio::spawn(read_output(pipe, output, move || {
+                let mut state = task_ref.state.lock();
+                if state.waiting_for_input.is_some() {
+                    state.waiting_for_input = None;
+                }
+            }))
         });
+
         let weak_inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             let timeout = tokio::time::sleep(request.timeout);
@@ -407,32 +365,36 @@ impl ProcessManager {
                         let _ = child.kill().await;
                         break (child.wait().await, Some(requested));
                     }
-                    // The deadline hands the command to the background instead of
-                    // killing it. A `timeout` that destroyed work made the
-                    // parameter a trap: a model setting one to bound its own wait
-                    // was sentencing its build to death. Killing stays an explicit
-                    // act — task_stop, or the user.
-                    //
-                    // Unless this runtime cannot background at all, in which case
-                    // the deadline is the only bound there is and still kills.
                     _ = &mut timeout, if !timed_out => {
                         timed_out = true;
                         if !request.background_on_timeout {
                             let _ = child.kill().await;
                             break (child.wait().await, Some(ProcessStatus::TimedOut));
                         }
-                        let mut state = task.state.lock();
-                        if matches!(state.status, ProcessStatus::RunningForeground) {
-                            state.status = ProcessStatus::RunningBackground(
-                                BackgroundReason::TimeoutElapsed,
-                            );
-                            // The caller stops waiting, so completion has to
-                            // arrive as a notification or the result is lost.
-                            state.notify_on_completion = true;
+                        let transitioned = {
+                            let mut state = task.state.lock();
+                            if matches!(state.status, ProcessStatus::RunningForeground) {
+                                state.status = ProcessStatus::RunningBackground(
+                                    BackgroundReason::TimeoutElapsed,
+                                );
+                                state.notify_on_completion = task.origin == TaskOrigin::Agent;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if transitioned {
+                            if let Some(inner) = weak_inner.upgrade() {
+                                ensure_task_watchdog(&inner, &task);
+                                inner.wake_notify.notify_waiters();
+                            }
                         }
                     }
                 }
             };
+
+            // Release stdin pipe as soon as the process exits.
+            *task.stdin.lock().await = None;
 
             if tokio::time::timeout(IO_DRAIN_TIMEOUT, async {
                 if let Some(handle) = stdout_task.as_mut() {
@@ -472,19 +434,355 @@ impl ProcessManager {
                         ProcessStatus::Failed
                     });
                 state.finished_at = Some(Instant::now());
+                state.waiting_for_input = None;
                 state.global_permit.take();
             }
 
             if let Some(inner) = weak_inner.upgrade() {
                 let snapshot = task.snapshot();
-                let mut notifications = inner.notifications.lock();
-                let state = task.state.lock();
-                if state.notify_on_completion && !state.notification_claimed {
-                    notifications.push(ProcessNotification {
-                        task_id: task.id.clone(),
-                        text: format_notification(&snapshot),
-                        wakes_agent: !state.stopped_by_user,
-                    });
+                let mut should_cancel_timers = false;
+                let mut mid_turn_wake = false;
+                {
+                    let mut notifications = inner.notifications.lock();
+                    let state = task.state.lock();
+                    if state.notify_on_completion && !state.notification_claimed {
+                        let wakes_agent = !state.stopped_by_user;
+                        let priority = if matches!(
+                            snapshot.status,
+                            ProcessStatus::Failed | ProcessStatus::TimedOut
+                        ) {
+                            NotificationPriority::Failure
+                        } else {
+                            NotificationPriority::Normal
+                        };
+                        notifications.push(ProcessNotification {
+                            seq: next_seq(&inner),
+                            task_id: task.id.clone(),
+                            text: format_notification(&snapshot),
+                            wakes_agent,
+                            delivery: DeliveryPolicy::NextInvocation,
+                            priority,
+                            leased: false,
+                            marks_task_claimed: true,
+                        });
+                        should_cancel_timers = true;
+                        mid_turn_wake = wakes_agent;
+                    }
+                }
+                if should_cancel_timers {
+                    cancel_matching_timers(&inner, &task.id);
+                }
+                signal_wake(&inner, mid_turn_wake);
+            }
+        });
+
+        Ok(task_id)
+    }
+
+    /// Launch a user-initiated `!command` directly in the background without
+    /// notifying/waking the LLM on completion.
+    pub async fn start_user_command(
+        &self,
+        command_text: String,
+        cwd: PathBuf,
+        output_dir: PathBuf,
+    ) -> Result<ProcessSummary, ToolError> {
+        let mut command = tokio::process::Command::new("bash");
+        command.arg("-c").arg(&command_text);
+        command.current_dir(&cwd);
+        let task_id = self
+            .start(StartProcess {
+                command,
+                command_text,
+                description: None,
+                origin: TaskOrigin::User,
+                tool_call_id: String::new(),
+                cwd,
+                timeout: Duration::from_secs(24 * 60 * 60),
+                output_dir,
+                tail_bytes: 256 * 1024,
+                background_reason: Some(BackgroundReason::Explicit),
+                background_on_timeout: true,
+                is_daemon: false,
+                notification_timeout: None,
+            })
+            .await?;
+        self.summary(&task_id)
+            .ok_or_else(|| ToolError::Failed("started user task disappeared".into()))
+    }
+
+    /// Write `input` bytes to a running shell task's stdin and optionally close
+    /// stdin (EOF). Clears any pending `waiting_for_input` flag on the task.
+    pub async fn send_input(
+        &self,
+        task_id: &str,
+        input: &str,
+        close_stdin: bool,
+    ) -> Result<ProcessSummary, ToolError> {
+        if self.inner.timers.read().contains_key(task_id) {
+            return Err(ToolError::Failed(format!(
+                "Task {task_id} is a scheduled timer and does not accept stdin input."
+            )));
+        }
+        let task = self.resolve_shell_task(task_id)?;
+        {
+            let state = task.state.lock();
+            if state.status.is_terminal() {
+                return Err(ToolError::Failed(format!(
+                    "Task {} has already finished ({}).",
+                    task.id,
+                    state.status.as_str()
+                )));
+            }
+        }
+        {
+            let mut stdin_guard = task.stdin.lock().await;
+            let stdin = stdin_guard.as_mut().ok_or_else(|| {
+                ToolError::Failed(format!("Stdin for task {} is already closed.", task.id))
+            })?;
+            if !input.is_empty() {
+                stdin.write_all(input.as_bytes()).await.map_err(|error| {
+                    ToolError::Failed(format!(
+                        "Failed to write stdin for task {}: {error}",
+                        task.id
+                    ))
+                })?;
+                stdin.flush().await.map_err(|error| {
+                    ToolError::Failed(format!(
+                        "Failed to flush stdin for task {}: {error}",
+                        task.id
+                    ))
+                })?;
+            }
+            if close_stdin {
+                *stdin_guard = None;
+            }
+        }
+        {
+            let mut state = task.state.lock();
+            state.waiting_for_input = None;
+        }
+        // Drop any unleased waiting-for-input alerts for this task now that
+        // input was delivered.
+        self.inner.notifications.lock().retain(|n| {
+            n.task_id != task.id
+                || n.leased
+                || n.marks_task_claimed
+                || !n.text.contains("<status>waiting_for_input</status>")
+        });
+        self.inner.wake_notify.notify_waiters();
+        Ok(task.summary())
+    }
+
+    fn resolve_shell_task(&self, task_id: &str) -> Result<Arc<ProcessTask>, ToolError> {
+        let tasks = self.inner.tasks.read();
+        if let Some(exact) = tasks.get(task_id) {
+            return Ok(Arc::clone(exact));
+        }
+        let matches = tasks
+            .values()
+            .filter(|task| task.id.starts_with(task_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        drop(tasks);
+        match matches.as_slice() {
+            [single] => Ok(Arc::clone(single)),
+            [] => Err(ToolError::Failed(self.missing_task_message(task_id))),
+            _ => Err(ToolError::Failed(format!(
+                "Task ID prefix is ambiguous: {task_id}"
+            ))),
+        }
+    }
+
+    /// Override the passive idle-nudge timeout (tests or host config).
+    /// Passing `None` or zero disables the idle nudger.
+    pub fn set_idle_nudge_duration(&self, duration: Option<Duration>) {
+        *self.inner.idle_nudge_duration.lock() = duration.filter(|d| !d.is_zero());
+    }
+
+    /// Override the quiet duration before interactive prompt detection fires
+    /// (zero disables prompt detection; primarily used by tests).
+    pub fn set_input_prompt_quiet_duration(&self, duration: Duration) {
+        *self.inner.input_prompt_quiet.lock() = duration;
+    }
+
+    /// Cancel any armed passive idle-nudge timer.
+    pub fn stop_idle_nudge(&self) {
+        if let Some(cancel) = self.inner.idle_nudge_cancel.lock().take() {
+            cancel.cancel();
+        }
+    }
+
+    /// Arm the passive idle nudger when a turn completes cleanly and enters idle
+    /// while non-daemon background shells are still running.
+    pub fn maybe_start_idle_nudge(&self) {
+        spawn_idle_nudge(&self.inner);
+    }
+
+    /// Schedule a non-blocking one-shot wakeup timer.
+    pub fn start_timer(&self, request: StartTimer) -> Result<String, ToolError> {
+        let _lifecycle = self.inner.lifecycle.lock();
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(ToolError::Failed(
+                "Background process manager is closed for this session".into(),
+            ));
+        }
+        self.prune_claimed_terminal_timers();
+
+        let prompt = request.prompt.trim().to_string();
+        if prompt.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "timer prompt must not be empty".into(),
+            ));
+        }
+        if request.duration.is_zero() {
+            return Err(ToolError::InvalidArgs(
+                "timer duration must be at least 1 second".into(),
+            ));
+        }
+
+        let condition = match request.condition {
+            TimerCondition::Never => TimerCondition::Never,
+            TimerCondition::Any => TimerCondition::Any,
+            TimerCondition::TaskId(raw_id) => {
+                let tasks = self.inner.tasks.read();
+                let matches = tasks
+                    .values()
+                    .filter(|task| task.id == raw_id || task.id.starts_with(&raw_id))
+                    .collect::<Vec<_>>();
+                match matches.as_slice() {
+                    [] => {
+                        return Err(ToolError::Failed(format!(
+                            "Cannot bind timer to unknown task ID: {raw_id}"
+                        )));
+                    }
+                    [task] => {
+                        if task.state.lock().status.is_terminal() {
+                            return Err(ToolError::Failed(format!(
+                                "Task {} has already finished; no timer is needed.",
+                                task.id
+                            )));
+                        }
+                        TimerCondition::TaskId(task.id.clone())
+                    }
+                    _ => {
+                        return Err(ToolError::Failed(format!(
+                            "Task ID prefix is ambiguous for timer cancel_on: {raw_id}"
+                        )));
+                    }
+                }
+            }
+        };
+
+        let timers = self.inner.timers.read();
+        let active_timers = timers
+            .values()
+            .filter(|timer| !timer.state.lock().status.is_terminal())
+            .collect::<Vec<_>>();
+        if active_timers.len() >= MAX_RUNNING_TIMERS {
+            return Err(ToolError::Failed(format!(
+                "Too many active timers (limit: {MAX_RUNNING_TIMERS}). Cancel an existing timer with task_stop first."
+            )));
+        }
+        if !matches!(condition, TimerCondition::Never) {
+            for existing in &active_timers {
+                let conflict = match (&existing.condition, &condition) {
+                    (TimerCondition::Any, TimerCondition::Any | TimerCondition::TaskId(_)) => true,
+                    (TimerCondition::TaskId(_), TimerCondition::Any) => true,
+                    (TimerCondition::TaskId(a), TimerCondition::TaskId(b)) if a == b => true,
+                    _ => false,
+                };
+                if conflict {
+                    return Err(ToolError::Failed(format!(
+                        "An active timer ({}, cancel_on={}) already covers cancel_on={}. Rely on the existing timer or cancel it with task_stop before creating a replacement.",
+                        existing.id, existing.condition, condition
+                    )));
+                }
+            }
+        }
+        drop(timers);
+
+        let task_id = Uuid::new_v4().to_string();
+        let label = format_timer_label(request.duration);
+        let timer = Arc::new(TimerTask {
+            id: task_id.clone(),
+            label,
+            duration: request.duration,
+            prompt,
+            condition,
+            started_at: Instant::now(),
+            started_at_ms: now_epoch_ms(),
+            state: Mutex::new(TimerState {
+                status: ProcessStatus::RunningBackground(BackgroundReason::Explicit),
+                notification_claimed: false,
+                stopped_by_user: false,
+                cancelled_early: false,
+                finished_at: None,
+            }),
+            cancel: CancellationToken::new(),
+        });
+        self.inner
+            .timers
+            .write()
+            .insert(task_id.clone(), Arc::clone(&timer));
+
+        let weak_inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            let fired = tokio::select! {
+                _ = tokio::time::sleep(timer.duration) => true,
+                _ = timer.cancel.cancelled() => false,
+            };
+
+            let emit = {
+                let mut state = timer.state.lock();
+                if state.status.is_terminal() {
+                    None
+                } else {
+                    state.finished_at = Some(Instant::now());
+                    if fired {
+                        state.status = ProcessStatus::Completed;
+                        Some((true, false))
+                    } else {
+                        state.status = ProcessStatus::Killed;
+                        if state.cancelled_early {
+                            state.notification_claimed = true;
+                            None
+                        } else if state.stopped_by_user {
+                            Some((false, true))
+                        } else {
+                            state.notification_claimed = true;
+                            None
+                        }
+                    }
+                }
+            };
+
+            if let (Some((wakes_agent, user_cancelled)), Some(inner)) = (emit, weak_inner.upgrade())
+            {
+                let text = if user_cancelled {
+                    format_timer_user_cancelled(&timer.id, &timer.label)
+                } else {
+                    format_timer_fired(&timer.id, &timer.label, &timer.prompt)
+                };
+                let mut pushed = false;
+                {
+                    let mut notifications = inner.notifications.lock();
+                    if !timer.state.lock().notification_claimed {
+                        notifications.push(ProcessNotification {
+                            seq: next_seq(&inner),
+                            task_id: timer.id.clone(),
+                            text,
+                            wakes_agent,
+                            delivery: DeliveryPolicy::NextInvocation,
+                            priority: NotificationPriority::Normal,
+                            leased: false,
+                            marks_task_claimed: true,
+                        });
+                        pushed = true;
+                    }
+                }
+                if pushed {
+                    signal_wake(&inner, wakes_agent);
                 }
             }
         });
@@ -501,20 +799,13 @@ impl ProcessManager {
             return false;
         }
         state.status = ProcessStatus::RunningBackground(reason);
-        state.notify_on_completion = true;
+        state.notify_on_completion = task.origin == TaskOrigin::Agent;
+        drop(state);
+        ensure_task_watchdog(&self.inner, &task);
+        self.inner.wake_notify.notify_waiters();
         true
     }
 
-    /// Detach every foreground task, returning the ids that moved.
-    ///
-    /// This is how a user reclaims the turn without destroying work: the
-    /// processes keep running and their output files stay put, so the only thing
-    /// that ends is the waiting. The `bash` foreground loop re-reads each task's
-    /// status every tick, so flipping it here is enough to make that loop hand
-    /// the task back as a background result — no cancellation involved.
-    ///
-    /// Already-background and terminal tasks are skipped, so calling this twice
-    /// is harmless.
     pub fn background_all_foreground(&self, reason: BackgroundReason) -> Vec<String> {
         let tasks = self
             .inner
@@ -525,44 +816,125 @@ impl ProcessManager {
             .collect::<Vec<_>>();
         let mut moved = Vec::new();
         for task in tasks {
-            let mut state = task.state.lock();
-            if !matches!(state.status, ProcessStatus::RunningForeground) {
-                continue;
+            let transitioned = {
+                let mut state = task.state.lock();
+                if !matches!(state.status, ProcessStatus::RunningForeground) {
+                    false
+                } else {
+                    state.status = ProcessStatus::RunningBackground(reason);
+                    state.notify_on_completion = task.origin == TaskOrigin::Agent;
+                    true
+                }
+            };
+            if transitioned {
+                ensure_task_watchdog(&self.inner, &task);
+                moved.push(task.id.clone());
             }
-            state.status = ProcessStatus::RunningBackground(reason);
-            state.notify_on_completion = true;
-            moved.push(task.id.clone());
+        }
+        if !moved.is_empty() {
+            self.inner.wake_notify.notify_waiters();
         }
         moved
     }
 
-    /// Blocking `task_output` waits currently in flight.
     pub fn blocking_waiters(&self) -> usize {
         self.inner.blocking_waiters.load(Ordering::Acquire)
     }
 
-    /// Tell in-flight blocking waits to give up the turn, returning how many
-    /// were released.
-    ///
-    /// The tasks they watch keep running; only the waiting ends. This is the
-    /// counterpart to detaching a foreground shell, for the case where the shell
-    /// is already backgrounded and a `task_output` call is what holds the turn.
     pub fn release_blocking_waiters(&self) -> usize {
         let waiting = self.blocking_waiters();
         if waiting > 0 {
             self.inner
                 .wait_release_generation
                 .fetch_add(1, Ordering::AcqRel);
+            self.inner.wake_notify.notify_waiters();
         }
         waiting
     }
 
-    /// Generation marker a wait captures when it starts.
+    pub(crate) fn wake_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.inner.wake_notify)
+    }
+
+    pub(crate) fn mid_turn_wake_seq(&self) -> u64 {
+        self.inner.mid_turn_wake_seq.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_other_mid_turn_wake_notification(&self, excluded_task_id: &str) -> bool {
+        self.inner.notifications.lock().iter().any(|notification| {
+            !notification.leased
+                && notification.wakes_agent
+                && notification.delivery == DeliveryPolicy::NextInvocation
+                && notification.task_id != excluded_task_id
+        })
+    }
+
+    /// True when at least one finite (non-daemon) agent-tracked background shell
+    /// or scheduled timer is still non-terminal. User-origin `!` shells and
+    /// long-lived `is_daemon` servers are excluded so they never hold turns open
+    /// or suppress end-of-turn checklist guards.
+    pub fn has_running_agent_tasks(&self) -> bool {
+        let has_shell = self.inner.tasks.read().values().any(|task| {
+            task.origin == TaskOrigin::Agent
+                && !task.is_daemon
+                && matches!(
+                    task.state.lock().status,
+                    ProcessStatus::RunningBackground(_)
+                )
+        });
+        has_shell
+            || self
+                .inner
+                .timers
+                .read()
+                .values()
+                .any(|timer| !timer.state.lock().status.is_terminal())
+    }
+
+    /// Wait until at least one agent-waking notification is queued, coalescing
+    /// burst completions that arrive within `coalesce` (capped at 3x `coalesce`).
+    pub async fn wait_for_wake_notification(&self, coalesce: Duration, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.inner.wake_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.closed.load(Ordering::Acquire) {
+                return false;
+            }
+            if self.pending_wake_notifications() > 0 {
+                if !coalesce.is_zero() {
+                    let max_deadline =
+                        (tokio::time::Instant::now() + coalesce.saturating_mul(3)).min(deadline);
+                    loop {
+                        let more = self.inner.wake_notify.notified();
+                        tokio::pin!(more);
+                        more.as_mut().enable();
+                        if self.inner.closed.load(Ordering::Acquire)
+                            || self.pending_wake_notifications() == 0
+                            || tokio::time::Instant::now() >= max_deadline
+                        {
+                            break;
+                        }
+                        let window = (tokio::time::Instant::now() + coalesce).min(max_deadline);
+                        if tokio::time::timeout_at(window, more).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                return !self.inner.closed.load(Ordering::Acquire)
+                    && self.pending_wake_notifications() > 0;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return false;
+            }
+        }
+    }
+
     pub(super) fn wait_release_generation(&self) -> u64 {
         self.inner.wait_release_generation.load(Ordering::Acquire)
     }
 
-    /// Registers a blocking wait for the lifetime of the returned guard.
     pub(super) fn enter_blocking_wait(&self) -> BlockingWaitGuard {
         self.inner.blocking_waiters.fetch_add(1, Ordering::AcqRel);
         BlockingWaitGuard {
@@ -571,15 +943,16 @@ impl ProcessManager {
     }
 
     pub fn snapshot(&self, task_id: &str) -> Option<ProcessSnapshot> {
+        if let Some(task) = self.inner.tasks.read().get(task_id) {
+            return Some(task.snapshot());
+        }
         self.inner
-            .tasks
+            .timers
             .read()
             .get(task_id)
-            .map(|task| task.snapshot())
+            .map(|timer| timer.snapshot())
     }
 
-    /// Record that a blocking wait ended because the task looked stalled.
-    /// Returns the new count, which the next wait uses to back off.
     pub(super) fn record_stall_wake(&self, task_id: &str) -> u32 {
         let Some(task) = self.inner.tasks.read().get(task_id).cloned() else {
             return 0;
@@ -589,15 +962,15 @@ impl ProcessManager {
         state.stall_wakes
     }
 
-    /// Listing view of one task. Unlike `snapshot`, this skips the captured
-    /// output, so callers that only need to name a task (a card headline) do
-    /// not copy its rolling tail.
     pub fn summary(&self, task_id: &str) -> Option<ProcessSummary> {
+        if let Some(task) = self.inner.tasks.read().get(task_id) {
+            return Some(task.summary());
+        }
         self.inner
-            .tasks
+            .timers
             .read()
             .get(task_id)
-            .map(|task| task.summary())
+            .map(|timer| timer.summary())
     }
 
     pub fn snapshots(&self) -> Vec<ProcessSnapshot> {
@@ -608,12 +981,17 @@ impl ProcessManager {
             .values()
             .map(|task| task.snapshot())
             .collect::<Vec<_>>();
+        snapshots.extend(
+            self.inner
+                .timers
+                .read()
+                .values()
+                .map(|timer| timer.snapshot()),
+        );
         snapshots.sort_by_key(|snapshot| snapshot.elapsed);
         snapshots
     }
 
-    /// Listing view for pollers. Skips the captured output entirely, so the
-    /// per-call cost stays proportional to the task count, not output size.
     pub fn summaries(&self) -> Vec<ProcessSummary> {
         let mut summaries = self
             .inner
@@ -622,6 +1000,13 @@ impl ProcessManager {
             .values()
             .map(|task| task.summary())
             .collect::<Vec<_>>();
+        summaries.extend(
+            self.inner
+                .timers
+                .read()
+                .values()
+                .map(|timer| timer.summary()),
+        );
         summaries.sort_by_key(|summary| summary.elapsed);
         summaries
     }
@@ -641,16 +1026,31 @@ impl ProcessManager {
         self.stop_with_origin(task_id, StopOrigin::Model).await
     }
 
-    /// Stop a task on the user's behalf (`/stop`, background panel).
-    ///
-    /// Records the origin so the completion notification can name it. Without
-    /// that the model sees a bare `killed` and has to guess why — and it guesses
-    /// wrong, e.g. blaming turn teardown for a hand-stopped task.
     pub async fn stop_by_user(&self, task_id: &str) -> Option<ProcessSnapshot> {
         self.stop_with_origin(task_id, StopOrigin::User).await
     }
 
     async fn stop_with_origin(&self, task_id: &str, origin: StopOrigin) -> Option<ProcessSnapshot> {
+        let timer = self.inner.timers.read().get(task_id).cloned();
+        if let Some(timer) = timer {
+            let terminal = {
+                let mut state = timer.state.lock();
+                if state.status.is_terminal() {
+                    true
+                } else {
+                    state.stopped_by_user = origin == StopOrigin::User;
+                    if origin == StopOrigin::Model {
+                        state.notification_claimed = true;
+                    }
+                    false
+                }
+            };
+            if terminal {
+                return Some(timer.snapshot());
+            }
+            timer.cancel.cancel();
+            return self.wait(task_id, Duration::from_secs(2)).await;
+        }
         let task = self.inner.tasks.read().get(task_id).cloned()?;
         let terminal = {
             let mut state = task.state.lock();
@@ -669,17 +1069,8 @@ impl ProcessManager {
         self.wait(task_id, Duration::from_secs(5)).await
     }
 
-    /// Stop every background task and report what was asked to stop.
-    ///
-    /// Only reached from the user path (`/stop`, background panel), so every
-    /// stop here is attributed to the user.
-    ///
-    /// Notifications are never suppressed. Swallowing them hid the stop from the
-    /// model entirely, which left it inferring a cause from process tables and
-    /// file timestamps — and inferring wrong. A task still non-terminal when
-    /// `timeout` expires additionally must keep its notification so it is not
-    /// marked reclaimable while the process is still writing its output file.
     pub async fn stop_all_background(&self, timeout: Duration) -> Vec<ProcessSummary> {
+        self.stop_idle_nudge();
         let tasks = self
             .inner
             .tasks
@@ -688,6 +1079,19 @@ impl ProcessManager {
             .filter(|task| {
                 matches!(
                     task.state.lock().status,
+                    ProcessStatus::RunningBackground(_)
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let timers = self
+            .inner
+            .timers
+            .read()
+            .values()
+            .filter(|timer| {
+                matches!(
+                    timer.state.lock().status,
                     ProcessStatus::RunningBackground(_)
                 )
             })
@@ -702,28 +1106,44 @@ impl ProcessManager {
             state.stopped_by_user = true;
             task.cancel.cancel();
         }
+        for timer in &timers {
+            let mut state = timer.state.lock();
+            if state.status.is_terminal() {
+                continue;
+            }
+            state.stopped_by_user = true;
+            timer.cancel.cancel();
+        }
 
         let started = Instant::now();
         while started.elapsed() < timeout {
-            if tasks
+            let tasks_done = tasks
                 .iter()
-                .all(|task| task.state.lock().status.is_terminal())
-            {
+                .all(|task| task.state.lock().status.is_terminal());
+            let timers_done = timers
+                .iter()
+                .all(|timer| timer.state.lock().status.is_terminal());
+            if tasks_done && timers_done {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tasks.iter().map(|task| task.summary()).collect()
+        let mut results = tasks.iter().map(|task| task.summary()).collect::<Vec<_>>();
+        results.extend(timers.iter().map(|timer| timer.summary()));
+        results
     }
 
-    /// Signal every still-running process group without awaiting anything.
-    ///
-    /// Exit paths that call `std::process::exit` never run `Drop` impls and
-    /// never poll another future, so cancellation tokens cannot be relied on
-    /// there. Signalling the group directly is the only thing that reliably
-    /// prevents orphaned children on `/exit`, Ctrl+C, Ctrl+D and SIGTERM.
     pub fn kill_all_now(&self) -> usize {
         self.inner.closed.store(true, Ordering::Release);
+        self.inner.wake_notify.notify_waiters();
+        self.stop_idle_nudge();
+        for timer in self.inner.timers.read().values() {
+            let mut state = timer.state.lock();
+            if !state.status.is_terminal() {
+                state.cancelled_early = true;
+                timer.cancel.cancel();
+            }
+        }
         let targets = self
             .inner
             .tasks
@@ -749,20 +1169,21 @@ impl ProcessManager {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.inner.tasks.read().is_empty()
+        self.inner.tasks.read().is_empty() && self.inner.timers.read().is_empty()
     }
 
-    /// A manager can be evicted once every task is terminal and its completion
-    /// has already been delivered or explicitly queried.
     pub fn is_reclaimable(&self) -> bool {
-        self.inner.tasks.read().values().all(|task| {
+        let tasks_reclaimable = self.inner.tasks.read().values().all(|task| {
             let state = task.state.lock();
             state.status.is_terminal() && state.notification_claimed
-        })
+        });
+        let timers_reclaimable = self.inner.timers.read().values().all(|timer| {
+            let state = timer.state.lock();
+            state.status.is_terminal() && state.notification_claimed
+        });
+        tasks_reclaimable && timers_reclaimable
     }
 
-    /// Remove files owned by terminal tasks whose result was already claimed.
-    /// Call only after the manager has been detached from the session registry.
     pub fn cleanup_reclaimable_outputs(&self) {
         let paths = self
             .inner
@@ -780,18 +1201,12 @@ impl ProcessManager {
         }
     }
 
-    /// Record what became of a task whose record is about to be dropped.
-    ///
-    /// `output_retained` says whether the output file survives the removal, so a
-    /// later query can tell "read it there" from "it is gone".
     fn entomb(&self, task: &ProcessTask, output_retained: bool) {
         let (status, exit_code) = {
             let state = task.state.lock();
             (state.status.clone(), state.exit_code)
         };
         let mut tombstones = self.inner.tombstones.lock();
-        // An id is never reused, so a repeat means the same task was reaped
-        // twice; keep the newest view of it.
         tombstones.retain(|existing| existing.task_id != task.id);
         tombstones.push_back(ProcessTombstone {
             task_id: task.id.clone(),
@@ -806,7 +1221,6 @@ impl ProcessManager {
         }
     }
 
-    /// Explain a task id that is no longer tracked, if it was seen before.
     pub fn reaped_summary(&self, task_id: &str) -> Option<String> {
         let tombstone = self
             .inner
@@ -820,8 +1234,6 @@ impl ProcessManager {
             Some(code) => format!("{} (exit {code})", tombstone.status.as_str()),
             None => tombstone.status.as_str().to_string(),
         };
-        // Lead with the fact it ran: the previous "not found" wording read as
-        // "never started", which invites re-running finished work.
         let mut text = format!(
             "Task {task_id} already finished and its record was released.\nCommand: {command}\nOutcome: {outcome}"
         );
@@ -837,10 +1249,6 @@ impl ProcessManager {
         Some(text)
     }
 
-    /// Explain an id that is not currently tracked.
-    ///
-    /// Falls back to the plain not-found wording only when the id was never
-    /// seen, so a genuine typo still reads as a typo.
     pub fn missing_task_message(&self, task_id: &str) -> String {
         self.reaped_summary(task_id)
             .unwrap_or_else(|| format!("No background task found with ID: {task_id}"))
@@ -849,14 +1257,37 @@ impl ProcessManager {
     pub fn forget(&self, task_id: &str) {
         let removed = self.inner.tasks.write().remove(task_id);
         if let Some(task) = removed {
-            // `forget` is the caller-consumed path: the result was just returned
-            // to the model, and the output file is left in place.
             self.entomb(&task, true);
         }
+        self.inner.timers.write().remove(task_id);
         self.inner
             .notifications
             .lock()
             .retain(|notification| notification.task_id != task_id);
+    }
+
+    fn prune_claimed_terminal_timers(&self) {
+        let mut timers = self.inner.timers.write();
+        let terminal_count = timers
+            .values()
+            .filter(|timer| timer.state.lock().status.is_terminal())
+            .count();
+        let remove_count = terminal_count.saturating_sub(MAX_RETAINED_TERMINAL_TIMERS);
+        if remove_count == 0 {
+            return;
+        }
+        let mut candidates = timers
+            .values()
+            .filter_map(|timer| {
+                let state = timer.state.lock();
+                (state.status.is_terminal() && state.notification_claimed)
+                    .then_some((timer.started_at, timer.id.clone()))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(started_at, _)| *started_at);
+        for (_, id) in candidates.into_iter().take(remove_count) {
+            timers.remove(&id);
+        }
     }
 
     fn prune_claimed_terminal_tasks(&self) {
@@ -886,8 +1317,6 @@ impl ProcessManager {
             .collect::<Vec<_>>();
         drop(tasks);
         for task in &removed {
-            // The output file goes with the record here, so the tombstone must
-            // say the output is gone rather than point at a deleted path.
             self.entomb(task, false);
             remove_output_file(&task.output_path);
         }
@@ -897,32 +1326,153 @@ impl ProcessManager {
         if let Some(task) = self.inner.tasks.read().get(task_id).cloned() {
             task.state.lock().notification_claimed = true;
         }
+        if let Some(timer) = self.inner.timers.read().get(task_id).cloned() {
+            timer.state.lock().notification_claimed = true;
+        }
         self.inner
             .notifications
             .lock()
             .retain(|notification| notification.task_id != task_id);
     }
 
-    pub fn take_notifications(&self) -> Vec<String> {
-        let notifications = std::mem::take(&mut *self.inner.notifications.lock());
-        for notification in &notifications {
-            if let Some(task) = self.inner.tasks.read().get(&notification.task_id).cloned() {
-                task.state.lock().notification_claimed = true;
-            }
-        }
-        notifications
-            .into_iter()
-            .map(|notification| notification.text)
-            .collect()
+    fn running_agent_summaries(&self) -> Vec<ProcessSummary> {
+        let mut running = self
+            .inner
+            .tasks
+            .read()
+            .values()
+            .filter_map(|task| {
+                let summary = task.summary();
+                (summary.origin == TaskOrigin::Agent
+                    && matches!(summary.status, ProcessStatus::RunningBackground(_)))
+                .then_some(summary)
+            })
+            .collect::<Vec<_>>();
+        running.extend(self.inner.timers.read().values().filter_map(|timer| {
+            let summary = timer.summary();
+            (!summary.status.is_terminal()).then_some(summary)
+        }));
+        running.sort_by(|a, b| {
+            a.started_at_ms
+                .cmp(&b.started_at_ms)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        running
     }
 
-    /// Notifications queued but not yet delivered to a turn.
-    ///
-    /// Read-only on purpose: an idle UI polls this to decide whether a task
-    /// finished with nobody left to receive its result. Consuming here instead
-    /// would drop the text on the floor, since a poll has no turn to put it in.
+    pub fn format_running_tasks_snapshot(&self) -> Option<String> {
+        let running = self.running_agent_summaries();
+        if running.is_empty() {
+            return None;
+        }
+        let mut out = String::from(
+            "# Running Background Tasks\n\n\
+             These background tasks/timers are still running in this session. \
+             Do not treat them as finished until a completion `<task-notification>` \
+             arrives (or inspect them with `task_list` / `task_output`).\n\n",
+        );
+        for summary in &running {
+            let entry = if summary.kind == TaskKind::Timer {
+                let remaining_ms = summary
+                    .timer_duration
+                    .map(|d| d.saturating_sub(summary.elapsed).as_millis() as u64)
+                    .unwrap_or(0);
+                serde_json::json!({
+                    "task_id": summary.task_id,
+                    "kind": "timer",
+                    "status": summary.status.as_str(),
+                    "label": notification_command(&summary.command),
+                    "remaining_ms": remaining_ms,
+                    "cancel_on": summary.timer_condition.as_deref().unwrap_or("never"),
+                    "prompt": summary.timer_prompt.as_deref().map(notification_command).unwrap_or_default(),
+                })
+            } else {
+                serde_json::json!({
+                    "task_id": summary.task_id,
+                    "kind": "shell",
+                    "status": summary.status.as_str(),
+                    "is_daemon": summary.is_daemon,
+                    "waiting_for_input": summary.waiting_for_input,
+                    "command": notification_command(&summary.command),
+                    "description": summary.description.as_deref().map(notification_text),
+                    "elapsed_ms": summary.elapsed.as_millis() as u64,
+                    "output_path": summary.output_path.display().to_string(),
+                })
+            };
+            out.push_str("- ");
+            out.push_str(&entry.to_string());
+            out.push('\n');
+        }
+        out.pop();
+        Some(out)
+    }
+
+    pub fn lease_notifications(&self) -> (Vec<String>, NotificationLease) {
+        self.lease_filtered(false)
+    }
+
+    pub fn lease_mid_turn_notifications(&self) -> (Vec<String>, NotificationLease) {
+        self.lease_filtered(true)
+    }
+
+    pub fn take_notifications(&self) -> Vec<String> {
+        let (texts, lease) = self.lease_notifications();
+        lease.ack();
+        texts
+    }
+
+    pub fn take_mid_turn_notifications(&self) -> Vec<String> {
+        let (texts, lease) = self.lease_mid_turn_notifications();
+        lease.ack();
+        texts
+    }
+
+    fn lease_filtered(&self, mid_turn_only: bool) -> (Vec<String>, NotificationLease) {
+        let mut leased_items: Vec<(NotificationPriority, u64, String)> = {
+            let mut guard = self.inner.notifications.lock();
+            let mut picked = Vec::new();
+            for notification in guard.iter_mut() {
+                if notification.leased {
+                    continue;
+                }
+                if mid_turn_only && notification.delivery != DeliveryPolicy::NextInvocation {
+                    continue;
+                }
+                notification.leased = true;
+                picked.push((
+                    notification.priority,
+                    notification.seq,
+                    notification.text.clone(),
+                ));
+            }
+            picked
+        };
+        leased_items.sort_by_key(|(priority, _, _)| *priority);
+        let mut seqs = Vec::with_capacity(leased_items.len());
+        let mut texts = Vec::with_capacity(leased_items.len());
+        for (_, seq, text) in leased_items {
+            seqs.push(seq);
+            texts.push(text);
+        }
+        if let Some(last) = texts.last_mut() {
+            let running = self.running_agent_summaries();
+            if let Some(block) = format_remaining_tasks_block(&running) {
+                append_before_closing_notification_tag(last, &block);
+            }
+        }
+        (texts, NotificationLease {
+            inner: Arc::clone(&self.inner),
+            seqs,
+        })
+    }
+
     pub fn pending_notifications(&self) -> usize {
-        self.inner.notifications.lock().len()
+        self.inner
+            .notifications
+            .lock()
+            .iter()
+            .filter(|notification| !notification.leased)
+            .count()
     }
 
     pub fn pending_wake_notifications(&self) -> usize {
@@ -930,7 +1480,7 @@ impl ProcessManager {
             .notifications
             .lock()
             .iter()
-            .filter(|notification| notification.wakes_agent)
+            .filter(|notification| !notification.leased && notification.wakes_agent)
             .count()
     }
 
@@ -938,13 +1488,19 @@ impl ProcessManager {
         self.terminate_all();
         let started = Instant::now();
         loop {
-            let all_terminal = self
+            let tasks_done = self
                 .inner
                 .tasks
                 .read()
                 .values()
                 .all(|task| task.state.lock().status.is_terminal());
-            if all_terminal {
+            let timers_done = self
+                .inner
+                .timers
+                .read()
+                .values()
+                .all(|timer| timer.state.lock().status.is_terminal());
+            if tasks_done && timers_done {
                 return;
             }
             if started.elapsed() >= timeout {
@@ -958,6 +1514,8 @@ impl ProcessManager {
     pub fn terminate_all(&self) {
         let _lifecycle = self.inner.lifecycle.lock();
         self.inner.closed.store(true, Ordering::Release);
+        self.inner.wake_notify.notify_waiters();
+        self.stop_idle_nudge();
         for task in self.inner.tasks.read().values() {
             let mut state = task.state.lock();
             if state.status.is_terminal() {
@@ -965,6 +1523,14 @@ impl ProcessManager {
             }
             state.requested_status = Some(ProcessStatus::Killed);
             task.cancel.cancel();
+        }
+        for timer in self.inner.timers.read().values() {
+            let mut state = timer.state.lock();
+            if state.status.is_terminal() {
+                continue;
+            }
+            state.cancelled_early = true;
+            timer.cancel.cancel();
         }
     }
 }
@@ -978,8 +1544,6 @@ impl Drop for ProcessManager {
 }
 
 impl ProcessTask {
-    /// Wall-clock runtime. Frozen at the terminal instant so a finished task
-    /// reports a stable duration instead of ticking forever.
     fn elapsed(&self, state: &ProcessState) -> Duration {
         match state.finished_at {
             Some(finished_at) => finished_at.saturating_duration_since(self.started_at),
@@ -987,12 +1551,14 @@ impl ProcessTask {
         }
     }
 
-    fn summary(&self) -> ProcessSummary {
+    pub(super) fn summary(&self) -> ProcessSummary {
         let state = self.state.lock();
         let output = self.output.lock();
         let output_file_truncated = output.file_truncated;
         ProcessSummary {
             task_id: self.id.clone(),
+            kind: TaskKind::Shell,
+            origin: self.origin,
             command: self.command.clone(),
             description: self.description.clone(),
             recent_output: output.recent_lines(),
@@ -1001,13 +1567,20 @@ impl ProcessTask {
             output_path: self.output_path.clone(),
             status: state.status.clone(),
             exit_code: state.exit_code,
+            started_at_ms: self.started_at_ms,
             elapsed: self.elapsed(&state),
+            timer_duration: None,
+            timer_condition: None,
+            timer_prompt: None,
+            cancelled_early: false,
             output_file_truncated,
             stopped_by_user: state.stopped_by_user,
+            is_daemon: self.is_daemon,
+            notification_timeout: self.notification_timeout,
+            waiting_for_input: state.waiting_for_input.clone(),
         }
     }
 
-    /// Time since the last output byte, frozen with `elapsed` once terminal.
     fn quiet_for(&self, state: &ProcessState, output: &ProcessOutput) -> Duration {
         match state.finished_at {
             Some(finished_at) => finished_at.saturating_duration_since(output.last_activity),
@@ -1015,12 +1588,14 @@ impl ProcessTask {
         }
     }
 
-    fn snapshot(&self) -> ProcessSnapshot {
+    pub(super) fn snapshot(&self) -> ProcessSnapshot {
         let state = self.state.lock();
         let output = self.output.lock();
         let quiet_for = self.quiet_for(&state, &output);
         ProcessSnapshot {
             task_id: self.id.clone(),
+            kind: TaskKind::Shell,
+            origin: self.origin,
             tool_call_id: self.tool_call_id.clone(),
             command: self.command.clone(),
             description: self.description.clone(),
@@ -1032,114 +1607,120 @@ impl ProcessTask {
             total_lines: output.total_lines(),
             status: state.status.clone(),
             exit_code: state.exit_code,
+            started_at_ms: self.started_at_ms,
             elapsed: self.elapsed(&state),
+            timer_duration: None,
+            timer_condition: None,
+            timer_prompt: None,
+            cancelled_early: false,
             quiet_for,
             stall_wakes: state.stall_wakes,
             stopped_by_user: state.stopped_by_user,
+            is_daemon: self.is_daemon,
+            notification_timeout: self.notification_timeout,
+            waiting_for_input: state.waiting_for_input.clone(),
         }
     }
 }
 
-async fn read_output<R>(mut reader: R, output: Arc<Mutex<ProcessOutput>>)
-where R: AsyncRead + Unpin {
-    let mut buffer = [0_u8; 4096];
-    loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => output.lock().append(&buffer[..read]),
-            Err(error) => {
-                tracing::warn!(%error, "background process output read failed");
-                break;
-            }
+impl TimerTask {
+    fn elapsed(&self, state: &TimerState) -> Duration {
+        match state.finished_at {
+            Some(finished_at) => finished_at.saturating_duration_since(self.started_at),
+            None => self.started_at.elapsed().min(self.duration),
+        }
+    }
+
+    fn summary(&self) -> ProcessSummary {
+        let state = self.state.lock();
+        let elapsed = self.elapsed(&state);
+        ProcessSummary {
+            task_id: self.id.clone(),
+            kind: TaskKind::Timer,
+            origin: TaskOrigin::Agent,
+            command: self.label.clone(),
+            description: None,
+            recent_output: Vec::new(),
+            quiet_for: Duration::ZERO,
+            cwd: PathBuf::new(),
+            output_path: PathBuf::new(),
+            status: state.status.clone(),
+            exit_code: matches!(state.status, ProcessStatus::Completed).then_some(0),
+            started_at_ms: self.started_at_ms,
+            elapsed,
+            timer_duration: Some(self.duration),
+            timer_condition: Some(self.condition.as_str().to_string()),
+            timer_prompt: Some(self.prompt.clone()),
+            cancelled_early: state.cancelled_early,
+            output_file_truncated: false,
+            stopped_by_user: state.stopped_by_user,
+            is_daemon: false,
+            notification_timeout: None,
+            waiting_for_input: None,
+        }
+    }
+
+    fn snapshot(&self) -> ProcessSnapshot {
+        let state = self.state.lock();
+        let elapsed = self.elapsed(&state);
+        let remaining = self.duration.saturating_sub(elapsed);
+        let output = format!(
+            "Prompt: {}\nCancel on: {}\nRemaining: {}s",
+            self.prompt,
+            self.condition,
+            remaining.as_secs()
+        );
+        let total_lines = output.lines().count();
+        ProcessSnapshot {
+            task_id: self.id.clone(),
+            kind: TaskKind::Timer,
+            origin: TaskOrigin::Agent,
+            tool_call_id: String::new(),
+            command: self.label.clone(),
+            description: None,
+            cwd: PathBuf::new(),
+            output_path: PathBuf::new(),
+            output,
+            output_file_bytes: 0,
+            output_file_truncated: false,
+            total_lines,
+            status: state.status.clone(),
+            exit_code: matches!(state.status, ProcessStatus::Completed).then_some(0),
+            started_at_ms: self.started_at_ms,
+            elapsed,
+            timer_duration: Some(self.duration),
+            timer_condition: Some(self.condition.as_str().to_string()),
+            timer_prompt: Some(self.prompt.clone()),
+            cancelled_early: state.cancelled_early,
+            quiet_for: Duration::ZERO,
+            stall_wakes: 0,
+            stopped_by_user: state.stopped_by_user,
+            is_daemon: false,
+            notification_timeout: None,
+            waiting_for_input: None,
         }
     }
 }
 
-fn remove_output_file(path: &std::path::Path) {
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(%error, path = %path.display(), "background process output cleanup failed");
+fn cancel_matching_timers(inner: &ProcessManagerInner, finished_task_id: &str) {
+    let timers = inner.timers.read();
+    for timer in timers.values() {
+        let matches = match &timer.condition {
+            TimerCondition::Never => false,
+            TimerCondition::Any => true,
+            TimerCondition::TaskId(id) => id == finished_task_id,
+        };
+        if !matches {
+            continue;
         }
+        let mut state = timer.state.lock();
+        if state.status.is_terminal() {
+            continue;
+        }
+        state.status = ProcessStatus::Killed;
+        state.finished_at = Some(Instant::now());
+        state.cancelled_early = true;
+        state.notification_claimed = true;
+        timer.cancel.cancel();
     }
-}
-
-fn format_notification(snapshot: &ProcessSnapshot) -> String {
-    format!(
-        "<task-notification>\n<task-id>{}</task-id>\n<status>{}</status>\n{}{}<summary>{}</summary>\n<output-file>{}</output-file>\n</task-notification>",
-        snapshot.task_id,
-        snapshot.status.as_str(),
-        snapshot
-            .exit_code
-            .map(|code| format!("<exit-code>{code}</exit-code>\n"))
-            .unwrap_or_default(),
-        if snapshot.output_file_truncated {
-            "<output-truncated>true</output-truncated>\n"
-        } else {
-            ""
-        },
-        notification_summary(snapshot),
-        snapshot.output_path.display(),
-    )
-}
-
-/// Longest command echoed back into a notification summary.
-///
-/// The summary is a user-turn message the model reads, and the model then
-/// re-emits whatever it decides to run next as a tool-call argument. A full
-/// heredoc script echoed here (quotes, braces, `$` expansions) is exactly the
-/// text the model is most likely to copy into its next `bash.command`, and
-/// one provider (Gemini via Devin, 2026-10-15) produced a malformed function
-/// call for that turn 19 times in a row until the script was removed from the
-/// notification. The output file still holds everything; the summary only
-/// needs to identify the task.
-const NOTIFICATION_COMMAND_CHARS: usize = 160;
-
-fn notification_summary(snapshot: &ProcessSnapshot) -> String {
-    // Keep the published single-line envelope intact, even for multiline scripts
-    // and descriptions containing XML-like text.
-    let command = notification_command(&snapshot.command);
-    let outcome = match snapshot.status {
-        ProcessStatus::Completed => format!("Command \"{}\" completed", command),
-        ProcessStatus::Failed => format!("Command \"{}\" failed", command),
-        // Unreachable in practice: notifications are only armed when a task is
-        // backgrounded, and a runtime that backgrounds never lets the deadline
-        // kill. Kept as a named arm so the fallback below stays reserved for a
-        // genuinely unexpected state rather than describing a timeout vaguely.
-        ProcessStatus::TimedOut => format!("Command \"{}\" timed out", command),
-        // Cancelled, not merely stopped: the work is void. Mirrors Claude
-        // Code's phrasing for a user-stopped agent — "won't be resumed" plus a
-        // single explicit-ask carve-out, which closes the re-run loophole
-        // without lecturing.
-        ProcessStatus::Killed if snapshot.stopped_by_user => format!(
-            "Command \"{}\" was cancelled by the user and won't be resumed. \
-             Treat its work as cancelled; only re-run it if the user explicitly asks",
-            command
-        ),
-        ProcessStatus::Killed => format!("Command \"{}\" was stopped", command),
-        _ => format!("Command \"{}\" changed state", command),
-    };
-    match snapshot.description.as_deref() {
-        Some(description) => format!("Task \"{}\": {outcome}", notification_text(description)),
-        None => outcome,
-    }
-}
-
-fn notification_text(text: &str) -> String {
-    text.replace(['<', '>'], "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The command as the summary quotes it: single-line, bounded to
-/// [`NOTIFICATION_COMMAND_CHARS`], cut at a character boundary with a marker so
-/// the model knows the text is a preview and not something it can re-run.
-fn notification_command(command: &str) -> String {
-    let text = notification_text(command);
-    if text.chars().count() <= NOTIFICATION_COMMAND_CHARS {
-        return text;
-    }
-    let mut preview: String = text.chars().take(NOTIFICATION_COMMAND_CHARS).collect();
-    preview.truncate(preview.trim_end().len());
-    format!("{preview}…")
 }

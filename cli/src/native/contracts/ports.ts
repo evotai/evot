@@ -39,6 +39,8 @@ export interface NativeAgent {
   sessionLineage(id: string): Promise<string>
   deleteSession(id: string): Promise<boolean>
   backgroundProcesses(id: string): string
+  startUserBackgroundProcess?(id: string, command: string): Promise<string>
+  sendBackgroundProcessInput?(id: string, task: string, input: string, closeStdin?: boolean | null): Promise<string>
   stopBackgroundProcess(id: string, task: string): Promise<string | null>
   stopAllBackgroundProcesses(id: string): Promise<string>
   backgroundForegroundProcesses(id: string): number
@@ -47,6 +49,7 @@ export interface NativeAgent {
   releaseBlockingTaskWaits(id: string): number
   pendingProcessNotifications(id: string): number
   pendingProcessWakeNotifications(id: string): number
+  waitForProcessWake?(id: string, coalesceMs?: number | null, timeoutMs?: number | null): Promise<boolean>
   killAllBackgroundProcessesNow(): number
   listSessionsWithText(limit: number | null): Promise<string>
   sessionWithText(id: string): Promise<string | null>

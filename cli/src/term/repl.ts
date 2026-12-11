@@ -900,6 +900,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   })
 
   backgroundCleanup.add(() => backgroundTerminals.killAllNow())
+  resources.add(backgroundTerminals.startWakeLoop())
   resources.add(idle.startIdleWaitTimer())
 
   const {

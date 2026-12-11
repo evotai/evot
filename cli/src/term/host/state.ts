@@ -9,6 +9,8 @@ import { createPendingQueueState } from '../app/queue/pending-queue.js'
 import { createSpinnerState, setSpinnerPhase } from '../widgets/spinner.js'
 import { createEditorState, createHistoryState } from '../input/editor.js'
 import { createAdSlotState } from '../viewmodel/ad-slot.js'
+import { createActiveItemsNavState, type ActiveItemsNavState } from '../app/background/active-items.js'
+import type { StepItem } from '../app/progress/step-tray.js'
 import type { AskUserAnswer } from '../../features/host-tools.js'
 import type { TaskModelSelection } from '../../features/task/model-picker.js'
 import type { ServiceHost } from '../../features/remote/service-host.js'
@@ -107,6 +109,11 @@ export interface ReplState {
   logDiscardTarget: ForkedAgent | null
   exitHint: boolean
   exitHintTimer: ReturnType<typeof setTimeout> | null
+  activeItemsNav: ActiveItemsNavState
+  /** Live multi-step checklist from `update_steps` for the current turn. */
+  liveSteps: StepItem[]
+  /** Live phase focus summary from `update_focus` for the current turn. */
+  liveFocus: string | null
   overlay: OverlayState
   commandWindowPreview: CommandWindowPreview | null
   commandWindowPreviewGeneration: number
@@ -264,6 +271,9 @@ export function createReplState(model: string, cwd: string): ReplState {
     logDiscardTarget: null,
     exitHint: false,
     exitHintTimer: null,
+    activeItemsNav: createActiveItemsNavState(),
+    liveSteps: [],
+    liveFocus: null,
     overlay: { kind: 'none' },
     commandWindowPreview: null,
     commandWindowPreviewGeneration: 0,

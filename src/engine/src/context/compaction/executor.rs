@@ -30,6 +30,7 @@ use crate::types::Message;
 pub struct ExecutionOptions {
     pub llm_policy: LlmPolicy,
     pub observer: Option<CompactionObserver>,
+    pub auxiliary_context: Option<String>,
     pub cancel: CancellationToken,
 }
 
@@ -118,7 +119,9 @@ pub async fn execute_with_contexts(
     // These messages can be persisted in a compact snapshot. Missing-outcome
     // placeholders and failed-turn filtering belong only to the outgoing view.
     // The context message carries the same framing as a manual `/compact`.
-    let summary_text = super::config::compact_summary_text(&result.text);
+    let final_summary =
+        super::config::append_auxiliary_context(&result.text, options.auxiliary_context.as_deref());
+    let summary_text = super::config::compact_summary_text(&final_summary);
     let summary_message = AgentMessage::Llm(Message::User {
         provenance: None,
         content: vec![Content::Text {
@@ -130,14 +133,15 @@ pub async fn execute_with_contexts(
     rebuilt.push(summary_message);
     rebuilt.extend_from_slice(&messages[plan.first_kept..]);
 
-    // Step 4: cross-compaction state. The exact context message is recorded so
-    // the next compaction can dedupe it.
+    // Step 4: cross-compaction state. Keep the un-augmented summary for chaining
+    // so stale live-task snapshots do not accumulate across compactions, while
+    // storing the exact rendered context message so dedupe matches verbatim.
     let mut state = memory::build_state(evicted, turn_prefix, prev_state);
-    state.last_summary = Some(result.text.clone());
+    state.last_summary = Some(result.text);
     state.context_summary_message = Some(summary_text);
 
     let stats = CompactionStats {
-        summary: Some(result.text),
+        summary: Some(final_summary),
         before_message_count,
         after_message_count: rebuilt.len(),
         before_tokens,

@@ -35,6 +35,10 @@ impl AgentTool for WriteFileTool {
         "Write File"
     }
 
+    fn can_run_concurrently(&self) -> bool {
+        false
+    }
+
     fn description(&self) -> &str {
         "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. \
          Automatically creates parent directories."

@@ -203,3 +203,20 @@ test('TLS retries keep cumulative elapsed time across the long-wait transition',
   state = setLongWait(state, 'outage_waiting', 60000, 181000, 'tls handshake eof')
   expect(stripAnsi(formatSpinnerLine(state, 181000))).toContain('waiting 3m')
 })
+
+test('region restriction classifies explicitly and raw error renders verbatim when showRawError is enabled', () => {
+  const raw = 'Invalid request: HTTP 400 This API is not available in your current location. See https://ai.google.dev/gemini-api/docs/available-regions.'
+  const copy = providerFailurePresentation({ error: raw })
+  expect(copy.kind).toBe('region-unavailable')
+  expect(copy.label).toBe('API not available in your current location')
+
+  const redacted = buildLlmCard('✗', raw).map(l => l.text).join('\n')
+  expect(redacted).toContain('API not available in your current location')
+
+  const direct = buildEventCard(
+    { kind: 'llm', mark: '✗', title: 'gemini-4-neon', meta: [], error: raw },
+    undefined,
+    { showRawError: true },
+  ).map(l => l.text).join('\n')
+  expect(direct).toContain(raw)
+})

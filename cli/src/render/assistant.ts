@@ -1,6 +1,11 @@
 import { buildAssistantLines, buildThinkingLines, buildToolCard, type OutputLine } from './output.js'
 import type { UIAssistantBlock } from './message-types.js'
 
+function isProgressMetaToolName(name: string): boolean {
+  const n = name.toLowerCase()
+  return n === 'update_steps' || n === 'updatesteps' || n === 'update_focus' || n === 'updatefocus'
+}
+
 /**
  * Per-block render cache for the live (still-streaming) assistant message.
  *
@@ -64,12 +69,21 @@ export function assistantContentToOutputLines(
   const streaming = options.streaming ?? false
   // Empty/whitespace deltas do not finish the visible thinking window.
   const last = ordered.findLastIndex(block => block.type === 'tool_call' || block.text.trim().length > 0)
-  return ordered.flatMap((block, index) =>
-    renderBlockCached(
-      block,
-      expandedTools,
-      streaming && index === last,
-    ),
-  )
+
+  if (expandedTools) {
+    return ordered.flatMap((block, index) =>
+      renderBlockCached(block, true, streaming && index === last),
+    )
+  }
+
+  // Hide internal progress meta-tools (`update_steps`, `update_focus`) in
+  // compact mode because their live state already renders in the stepTray and
+  // spinner. Regular tool calls keep their individual evot tool cards.
+  return ordered.flatMap((block, index) => {
+    if (block.type === 'tool_call' && isProgressMetaToolName(block.toolCall.name)) {
+      return []
+    }
+    return renderBlockCached(block, false, streaming && index === last)
+  })
 }
 

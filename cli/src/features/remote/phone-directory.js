@@ -367,6 +367,13 @@ export function sessionOverview({ api, selected, selectedSession, choose, closeD
   }
   el('openOverview').onclick = () => showOverview(true);
   el('backToChat').onclick = () => { showOverview(false); el('openOverview').focus(); };
+  const headIdentity = el('headIdentity');
+  if (headIdentity) {
+    headIdentity.onclick = () => {
+      const btn = el('openOverview');
+      if (btn && !btn.hidden && !btn.disabled && overview.hidden) showOverview(true);
+    };
+  }
   el('sessionSearch').oninput = resetFilter;
   const cancelOutside = e => {
     if (confirmation.button && !confirmation.button.contains(e.target)) confirmation.cancel();

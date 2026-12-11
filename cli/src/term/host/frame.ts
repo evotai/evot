@@ -9,6 +9,8 @@ import { assistantMessageToOutputLines } from '../../render/assistant.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
 import { buildUserMessage, type OutputLine } from '../../render/output.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import { createActiveItemsNavState, reconcileActiveItemsNav } from '../app/background/active-items.js'
+import { formatStepProgressLabel, isStepTrayOpen } from '../app/progress/step-tray.js'
 import type { RunInteraction, RunInteractionInput } from '../app/run/run-interaction.js'
 import type { PromptSuggestion, SuggestionTicker } from '../app/suggestion/index.js'
 import type { GitInfoProvider } from '../git-info.js'
@@ -22,6 +24,7 @@ import type { HistoryRenderCache } from '../viewmodel/history-cache.js'
 import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, formatQueuedMessageLines, updateLiveHeight } from '../viewmodel/index.js'
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
+import { buildStepTrayBlocks } from '../viewmodel/step-tray.js'
 import { buildShellFrame } from '../viewmodel/shell.js'
 import { attachUpdateNotice, standaloneUpdateNotice, updateNoticeSpans } from '../viewmodel/update-notice.js'
 import type { BannerCache } from '../widgets/banner-cache.js'
@@ -78,6 +81,10 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       : interaction.interruptTarget === 'background'
         ? interaction.interruptPending ? `esc again to stop all ${interaction.backgroundTasks} task${interaction.backgroundTasks === 1 ? '' : 's'}` : 'esc twice to stop all'
         : undefined
+    const activeItems = deps.backgroundTerminals.activeItems?.()
+    if (activeItems !== undefined) {
+      st.activeItemsNav = reconcileActiveItemsNav(st.activeItemsNav ?? createActiveItemsNavState(), activeItems, deps.renderer.termRows)
+    }
     const prompt = promptFromSnapshot({
       editor: st.editor,
       session: st.appState,
@@ -90,6 +97,8 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       rows: deps.renderer.termRows,
       gitBranch: deps.gitInfo.getBranch(),
       backgroundProcessCount: deps.backgroundTerminals.runningCount(),
+      ...(activeItems !== undefined ? { activeItems, activeItemsNav: st.activeItemsNav } : {}),
+      ...(deps.backgroundTerminals.visibleTaskCount ? { totalBackgroundTasks: deps.backgroundTerminals.visibleTaskCount() } : {}),
       backgroundStopHint,
       backgroundStopPending: interaction.interruptPending,
       busy: st.isLoading || Boolean(st.peerLive),
@@ -270,8 +279,26 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     // so late history/status commits cannot move its selector or composer.
     st.liveRegionStartRow = contentLines.length
     const activity = deps.activity.current()
-    let spinnerBlock = activity ? buildRunStatusBlock(activity.kind === 'loop' ? formatLoopWaitLine(activity.wait)
-      : formatSpinnerLine(activity.state, Date.now(), activity.stats, {...activity.options, columns:cols}), cols) : null
+    // When idle with the inline active items tray already showing beneath the
+    // composer, suppress the redundant 10fps "Waiting for background tasks..."
+    // spinner above the composer (exact calm agy CLI aesthetic).
+    const hidePassiveBgSpinner = activity?.kind === 'spinner'
+      && activity.state.phase === 'awaiting_background'
+      && (deps.backgroundTerminals.activeItems?.().length ?? 0) > 0
+    const showStepTray = st.overlay.kind === 'none'
+      && !commandWindowIsMounted
+      && isStepTrayOpen(st.liveSteps, st.isLoading)
+    const attachStepTrayToSpinner = showStepTray
+      && activity?.kind === 'spinner'
+      && !hidePassiveBgSpinner
+    let spinnerBlock = activity && !hidePassiveBgSpinner
+      ? buildRunStatusBlock(activity.kind === 'loop' ? formatLoopWaitLine(activity.wait)
+        : formatSpinnerLine(activity.state, Date.now(), activity.stats, {
+          ...activity.options,
+          columns: cols,
+          ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(st.liveSteps) } : {}),
+        }), cols)
+      : null
 
     // Match pi's sibling order before editorContainer: pending messages, then
     // status. The queue manager suppresses the duplicate pending-message copy
@@ -317,6 +344,12 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       updateNotice = null
     }
     if (spinnerBlock) preEditorBlocks.push(spinnerBlock)
+    // Live multi-step checklist tray (`update_steps`) attached under the merged spinner row.
+    if (showStepTray) {
+      preEditorBlocks.push(...buildStepTrayBlocks(st.liveSteps, st.isLoading, cols, {
+        attachToSpinner: attachStepTrayToSpinner,
+      }))
+    }
     // The ad slot is an idle-time surface: hidden while a task is running
     // (spinner visible) so it never competes with live output.
     if (adSlotTick.content && !st.isLoading && !spinnerBlock && !commandWindowIsMounted) {

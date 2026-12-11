@@ -75,10 +75,10 @@ describe('resolveCommand', () => {
     expect(isSlashCommand('/restart')).toBe(true)
   })
 
-  test('background work has no slash commands', () => {
-    // Managed only through the TUI panel (ctrl+t, or ↓ on an empty composer).
-    // Keeping a command surface too would mean two presentations to keep in sync.
-    expect(resolveCommand('/tasks')).toEqual({ kind: 'unknown' })
+  test('/tasks resolves to background task manager while /task keeps its prefixes', () => {
+    expect(resolveCommand('/tasks')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
+    expect(resolveCommand('/task')).toEqual({ kind: 'resolved', name: '/task', args: '' })
+    expect(resolveCommand('/ta')).toEqual({ kind: 'resolved', name: '/task', args: '' })
     expect(resolveCommand('/ps')).toEqual({ kind: 'unknown' })
     expect(resolveCommand('/stop')).toEqual({ kind: 'unknown' })
   })

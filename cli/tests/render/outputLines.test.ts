@@ -428,6 +428,10 @@ describe('buildToolResult', () => {
         call: { id: 'bash-bg-message', name: 'bash', args: { command: 'cargo build' }, status: 'done' as const, result: 'still going', details: { backgrounded: true, background_reason: 'message_delivery', status: 'running' }, durationMs: 2500 },
         status: '  ● · still running · backgrounded to read your message · 2.5s',
       },
+      {
+        call: { id: 'bash-bg-task-notification', name: 'bash', args: { command: 'cargo build' }, status: 'done' as const, result: 'still going', details: { backgrounded: true, background_reason: 'task_notification', status: 'running' }, durationMs: 2500 },
+        status: '  ● · still running · backgrounded to handle a finished task · 2.5s',
+      },
       // Written by the engine, so an unrecognized reason must still render a
       // status rather than an empty one.
       {
@@ -996,5 +1000,29 @@ describe('AssistantStreamBuffer', () => {
     // Should have emitted assistant lines for both parts
     const assistantLines = allLines.filter((l) => l.kind === 'assistant')
     expect(assistantLines.length).toBeGreaterThan(0)
+  })
+})
+
+describe('task_send_input and daemon bash cards', () => {
+  test('renders task_send_input tool card and daemon bash status', () => {
+    const daemonLines = buildToolResult(
+      'bash',
+      { command: 'npm run dev', is_daemon: true },
+      'done',
+      'Command is running in the background.',
+      50,
+      false,
+      { backgrounded: true, background_reason: 'explicit', is_daemon: true },
+    )
+    expect(daemonLines.map(l => l.text).join('\n')).toContain('started · running as daemon')
+
+    const inputRunning = buildToolCard({
+      id: 'call-1',
+      name: 'task_send_input',
+      args: { task_id: 'task-1', input: 'yes\n' },
+      status: 'running',
+    })
+    expect(inputRunning.map(l => l.text).join('\n')).toContain('send task input')
+    expect(inputRunning.map(l => l.text).join('\n')).toContain('sending input')
   })
 })

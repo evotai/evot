@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::ProcessManager;
+use super::TaskKind;
 use crate::types::AgentTool;
 use crate::types::Content;
 use crate::types::Retention;
@@ -35,11 +36,11 @@ impl AgentTool for TaskStopTool {
     }
 
     fn description(&self) -> &str {
-        "Stop a running background command by task ID."
+        "Stop a running background command or cancel a scheduled timer by task ID."
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
-        Some("Stop a running background command")
+        Some("Stop a running background command or cancel a scheduled timer")
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -88,17 +89,27 @@ impl AgentTool for TaskStopTool {
             self.manager.claim_notification(task_id);
         }
 
+        let text = if snapshot.kind == TaskKind::Timer {
+            format!(
+                "Timer {} ({}) is {}.",
+                snapshot.task_id,
+                snapshot.command,
+                snapshot.status.as_str()
+            )
+        } else {
+            format!(
+                "Task {} is {}. Output: {}",
+                snapshot.task_id,
+                snapshot.status.as_str(),
+                snapshot.output_path.display()
+            )
+        };
+
         Ok(ToolResult {
-            content: vec![Content::Text {
-                text: format!(
-                    "Task {} is {}. Output: {}",
-                    snapshot.task_id,
-                    snapshot.status.as_str(),
-                    snapshot.output_path.display()
-                ),
-            }],
+            content: vec![Content::Text { text }],
             details: serde_json::json!({
                 "task_id": snapshot.task_id,
+                "kind": snapshot.kind.as_str(),
                 // Same reason as task_output: the card needs to name the task.
                 "command": snapshot.command,
                 "elapsed_ms": snapshot.elapsed.as_millis(),

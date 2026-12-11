@@ -4,7 +4,7 @@
  */
 import { parsePrivacyStop } from './privacy-notice.js'
 
-export type ProviderFailureKind = 'connection' | 'timeout' | 'dns' | 'busy' | 'overloaded' | 'gateway' | 'gateway-no-backend' | 'rate-limit' | 'quota' | 'authentication' | 'invalid-request' | 'cyber-policy' | 'context-overflow' | 'configuration' | 'backend-version' | 'model-not-found' | 'not-found' | 'privacy-blocked' | 'privacy-unavailable' | 'unknown'
+export type ProviderFailureKind = 'connection' | 'timeout' | 'dns' | 'busy' | 'overloaded' | 'gateway' | 'gateway-no-backend' | 'rate-limit' | 'quota' | 'authentication' | 'invalid-request' | 'region-unavailable' | 'cyber-policy' | 'context-overflow' | 'configuration' | 'backend-version' | 'model-not-found' | 'not-found' | 'privacy-blocked' | 'privacy-unavailable' | 'unknown'
 
 /** Who failed, when the gateway says so. Two parties only: the model
  * provider (the backend serving the model) or the gateway (the proxy in
@@ -38,6 +38,7 @@ export function classifyProviderFailure(error: string): ProviderFailureKind {
   if (origin && !/^invalid request:/.test(text)) return origin
   if (/model_not_found|model not found/.test(text)) return 'model-not-found'
   if (status === 404 || /not_found_error/.test(text)) return 'not-found'
+  if (/not available in your current location|user location is not supported|available-regions/.test(text)) return 'region-unavailable'
   if (/^invalid request:/.test(text)) return 'invalid-request'
   if (/configuration error:/.test(text)) return 'configuration'
   // Preserve the engine's overflow diagnosis before the generic HTTP 400 branch.
@@ -66,6 +67,7 @@ const labels: Record<ProviderFailureKind, string> = {
   'gateway-no-backend': 'No backend available for this model',
   'rate-limit': 'Rate limited', quota: 'Quota unavailable',
   authentication: 'Authentication failed', 'invalid-request': 'Invalid request',
+  'region-unavailable': 'API not available in your current location',
   'cyber-policy': 'Request refused by cybersecurity content policy',
   'context-overflow': 'Context limit exceeded',
   configuration: 'Configuration error', 'backend-version': 'The model provider requires a newer client version than the gateway uses.',

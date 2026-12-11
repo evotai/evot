@@ -72,8 +72,14 @@ impl RunManager {
             ));
         }
 
-        // Steer into active run if one exists
+        // Steer into active run if one exists, releasing any blocking foreground
+        // shell or task wait so the engine can read the message immediately.
         if self.agent.try_steer(&session_id, request.input.clone()) {
+            self.agent.background_foreground_processes(
+                &session_id,
+                evot_engine::tools::BackgroundReason::MessageDelivery,
+            );
+            self.agent.release_blocking_task_waits(&session_id);
             return Ok(SendOutcome::Steered);
         }
 

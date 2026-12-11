@@ -56,7 +56,9 @@ pub(super) async fn execute_tool_calls(
         ToolExecutionStrategy::Sequential => {
             execute_sequential(env, tool_calls, get_steering).await
         }
-        ToolExecutionStrategy::Parallel => execute_batch(env, tool_calls, get_steering).await,
+        ToolExecutionStrategy::Parallel => {
+            execute_parallel_partitioned(env, tool_calls, get_steering).await
+        }
         ToolExecutionStrategy::Batched { size } => {
             let batch_size = (*size).max(1);
             let mut results: Vec<Message> = Vec::new();
@@ -117,6 +119,78 @@ async fn execute_sequential(
                 skipped_tool_calls = !remaining.is_empty();
                 for (skip_id, skip_name, _) in remaining {
                     results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
+                }
+                break;
+            }
+        }
+    }
+
+    ToolExecutionResult {
+        tool_results: results,
+        steering_messages,
+        skipped_tool_calls,
+    }
+}
+
+/// Partition a tool batch into contiguous runs of concurrent-safe calls and
+/// exclusive singleton calls (`!can_run_concurrently()`), matching agy's
+/// `Machine.startConcurrentSiblings` / `advanceToolDispatch`.
+///
+/// - Adjacent concurrent-safe calls (reads, bash, task tools, progress tools)
+///   run together via `join_all`.
+/// - Exclusive calls (`edit`, `write`, interactive host tools) execute alone in
+///   order so same-file mutations never race and prompts never collide.
+/// - Steering is checked between partitions so user interruptions take effect
+///   immediately without running later partitions.
+async fn execute_parallel_partitioned(
+    env: ToolExecEnv<'_>,
+    tool_calls: &[(String, String, serde_json::Value)],
+    get_steering: Option<&GetMessagesFn>,
+) -> ToolExecutionResult {
+    let is_concurrent = |name: &str| {
+        env.tools
+            .iter()
+            .find(|tool| tool.matches_call_name(name))
+            .is_none_or(|tool| tool.can_run_concurrently())
+    };
+
+    let mut results = Vec::with_capacity(tool_calls.len());
+    let mut steering_messages: Option<Vec<AgentMessage>> = None;
+    let mut skipped_tool_calls = false;
+
+    let mut cursor = 0;
+    while cursor < tool_calls.len() {
+        let end = if is_concurrent(&tool_calls[cursor].1) {
+            let mut next = cursor + 1;
+            while next < tool_calls.len() && is_concurrent(&tool_calls[next].1) {
+                next += 1;
+            }
+            next
+        } else {
+            cursor + 1
+        };
+
+        let slice = &tool_calls[cursor..end];
+        if slice.len() == 1 {
+            let (id, name, args) = &slice[0];
+            let (msg, _) = execute_single_tool(env, id, name, args).await;
+            results.push(msg);
+        } else {
+            let batch_result = execute_batch(env, slice, None).await;
+            results.extend(batch_result.tool_results);
+        }
+
+        cursor = end;
+
+        if let Some(get_steering_fn) = get_steering {
+            let steering = get_steering_fn();
+            if !steering.is_empty() {
+                steering_messages = Some(steering);
+                if cursor < tool_calls.len() {
+                    skipped_tool_calls = true;
+                    for (skip_id, skip_name, _) in &tool_calls[cursor..] {
+                        results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
+                    }
                 }
                 break;
             }

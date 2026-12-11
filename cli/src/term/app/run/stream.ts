@@ -1,4 +1,5 @@
 import { classifyProviderFailure, providerFailurePresentation, type ProviderFailureKind } from '../../../render/provider-error.js'
+import { isProgressMetaToolName } from '../progress/step-tray.js'
 import { parsePrivacyStop, type PrivacyDetail } from '../../../render/privacy-notice.js'
 import { formatLongWaitError } from '../../../render/verbose.js'
 import { readSavedPrivacyCard } from '../../../native/contracts/privacy.js'
@@ -131,7 +132,7 @@ function legacyRetry(payload: Record<string, unknown>) {
 }
 
 const PERMANENT_FAILURES: ReadonlySet<ProviderFailureKind> = new Set<ProviderFailureKind>([
-  'authentication', 'invalid-request', 'cyber-policy', 'context-overflow', 'configuration', 'backend-version',
+  'authentication', 'invalid-request', 'region-unavailable', 'cyber-policy', 'context-overflow', 'configuration', 'backend-version',
   'model-not-found', 'not-found', 'privacy-blocked', 'privacy-unavailable', 'quota',
 ])
 
@@ -227,12 +228,14 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   // LLM / COMPACT / SPILL stats are always produced. Selected provider events
   // and compactions that changed context become cards; remaining observability
   // detail belongs in screen.log.
+  const showRawError = ctx.cloudProvider === false
   const routeVerbose = (event: EventText, target: { commit: OutputLine[]; write: OutputLine[] }) => {
-    // Customer copy is intentionally shorter; retain raw provider diagnostics
-    // in the log-only stream instead of losing them during presentation.
+    // Customer copy is intentionally shorter for hosted cloud gateways; retain
+    // raw provider diagnostics in the log-only stream and surface them directly
+    // on terminal cards for direct/OAuth providers.
     target.write.push(...buildVerboseEvent(event.text))
     if (!event.card || !isVisibleEvent(event)) return
-    target.commit.push(...buildEventCard(event.card, ctx.privacyDetail))
+    target.commit.push(...buildEventCard(event.card, ctx.privacyDetail, { showRawError }))
     // Remember a failed call's message so a following `error` event with the
     // same text isn't rendered twice.
     const error = errorTailOf(event)
@@ -515,11 +518,21 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
 
   if (known?.kind === 'tool_started') {
     const toolName = known.payload.tool_name
+    // Don't let internal progress updates (`update_steps` / `update_focus`)
+    // replace a sibling tool's descriptive spinner action with generic "Working…".
+    const keepSiblingTool = isProgressMetaToolName(toolName)
+      && state.spinnerState.phase === 'executing'
+      && state.spinnerState.toolName !== null
+      && !isProgressMetaToolName(state.spinnerState.toolName)
     // ask_user maps to executing like any tool: its label is "Waiting for
     // you…" and its slow threshold is infinite, so it never turns red.
     state = {
       ...state,
-      spinnerState: setSpinnerPhase(resetStreamStats(state.spinnerState), 'executing', toolName),
+      spinnerState: setSpinnerPhase(
+        resetStreamStats(state.spinnerState),
+        'executing',
+        keepSiblingTool ? state.spinnerState.toolName : toolName,
+      ),
     }
     rerenderStatus = true
   }
@@ -539,7 +552,8 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     // Prefer a still-running tool. A decoded queued call has not started yet,
     // so fall back to preparing (engine-side work before the next step) rather
     // than claiming its side effect is in progress.
-    const running = toolCalls.find(call => call.status === 'running' && call.startedAt !== undefined)
+    const running = toolCalls.find(call => call.status === 'running' && call.startedAt !== undefined && !isProgressMetaToolName(call.name))
+      ?? toolCalls.find(call => call.status === 'running' && call.startedAt !== undefined)
     state = {
       ...state,
       spinnerState: running
@@ -585,7 +599,9 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       else {
         const failure = providerFailurePresentation({ error: message })
         const privacy = parsePrivacyStop(message)
-        const lines = privacy ? buildPrivacyCard(privacy, ctx.privacyDetail?.()) : buildError(failure.kind === 'unknown' ? message : failure.label)
+        const lines = privacy
+          ? buildPrivacyCard(privacy, ctx.privacyDetail?.())
+          : buildError(showRawError || failure.kind === 'unknown' ? message : failure.label)
         commitLines.push(...lines)
         noticeLines.push(...lines)
         writeLines.push(...buildError(message))

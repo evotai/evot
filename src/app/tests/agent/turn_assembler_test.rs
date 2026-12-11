@@ -172,6 +172,7 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
                 command,
                 command_text: "printf done".into(),
                 description: Some("original task: collect benchmark results".into()),
+                origin: Default::default(),
                 tool_call_id: "fixture".into(),
                 cwd: workspace.path().to_path_buf(),
                 timeout: std::time::Duration::from_secs(3),
@@ -179,6 +180,8 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
                 tail_bytes: 4096,
                 background_reason: Some(evot_engine::tools::BackgroundReason::Explicit),
                 background_on_timeout: true,
+                is_daemon: false,
+                notification_timeout: None,
             })
             .await?;
         let completed = manager
@@ -190,7 +193,7 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
             .into_iter()
             .map(|text| evot_engine::Content::Text { text: text.into() })
             .collect();
-        let notified = assembler
+        let mut notified = assembler
             .build_turn(
                 &llm,
                 ToolMode::Interactive,
@@ -221,6 +224,7 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
             && text.contains("<task-notification>"))
         );
         assert!(manager.take_notifications().is_empty());
+        notified.ack_notifications();
         assert!(notified
             .options
             .tools

@@ -100,13 +100,22 @@ pub(crate) fn build_tools(
             policy.host_tools && host_tools.is_some(),
         ));
         if let Some(process_manager) = process_manager.filter(|_| background_enabled) {
+            t.push(Box::new(TaskListTool::new(process_manager.clone())));
             t.push(Box::new(TaskOutputTool::new(process_manager.clone())));
-            t.push(Box::new(TaskStopTool::new(process_manager)));
+            t.push(Box::new(TaskSendInputTool::new(process_manager.clone())));
+            t.push(Box::new(TaskStopTool::new(process_manager.clone())));
+            t.push(Box::new(ScheduleTimerTool::new(process_manager)));
         }
     }
 
     t.push(Box::new(EditFileTool::new()));
     t.push(Box::new(WriteFileTool::new()));
+
+    // Progress & phase communication tools (matching agy's update_steps + update_focus).
+    if policy.background_processes {
+        t.push(Box::new(UpdateFocusTool::new()));
+        t.push(Box::new(UpdateStepsTool::new(true)));
+    }
 
     // evot-specific tools, appended after the pi-aligned core set.
     if policy.web_fetch {
@@ -188,6 +197,9 @@ impl evot_engine::AgentTool for SharedTool {
     }
     fn ends_segment(&self) -> bool {
         self.0.ends_segment()
+    }
+    fn can_run_concurrently(&self) -> bool {
+        self.0.can_run_concurrently()
     }
     async fn execute(
         &self,

@@ -48,11 +48,28 @@ pub struct TurnInput {
     pub history: Vec<evot_engine::AgentMessage>,
     pub input: Vec<evot_engine::Content>,
     pub provenance: Option<evot_engine::InputProvenance>,
+    /// Pre-built messages drained from the run's steering queue after the
+    /// previous segment exited, submitted verbatim instead of wrapping `input`.
+    pub(crate) submitted_messages: Option<Vec<evot_engine::AgentMessage>>,
     pub(crate) resume: bool,
     pub(crate) live_thinking: Option<ThinkingLevelFn>,
     pub session: Arc<Session>,
     /// Persisted transcript generation used to build `history`.
     pub transcript_seq: u64,
+    /// RAII lease over background notifications embedded in `input`. Acknowledged
+    /// once that user message is durably flushed to the session transcript; dropped
+    /// un-acked on early cancellation or persistence failure so notices return to
+    /// the queue.
+    pub notification_lease: Option<evot_engine::tools::NotificationLease>,
+}
+
+impl TurnInput {
+    /// Explicitly acknowledge any leased background notifications carried by this turn.
+    pub fn ack_notifications(&mut self) {
+        if let Some(lease) = self.notification_lease.take() {
+            lease.ack();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -62,6 +79,10 @@ pub struct TurnInput {
 pub(in crate::agent) enum SegmentStart {
     Prompt(Vec<evot_engine::Content>),
     Resume(Box<ModelTransition>),
+    Drained {
+        llm: Box<LlmConfig>,
+        messages: Vec<evot_engine::AgentMessage>,
+    },
 }
 
 pub(in crate::agent) struct ModelTransition {
@@ -95,7 +116,9 @@ pub(in crate::agent) struct ExecuteRunArgs {
     pub initial_input: Vec<evot_engine::Content>,
     pub user_handoff_selection: Option<Arc<ModelSelection>>,
     pub factory: Arc<dyn TurnFactory>,
-    pub on_complete: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called when the run exits; receives `true` when the run completed cleanly
+    /// (not cancelled or errored).
+    pub on_complete: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 pub(in crate::agent) fn execute_run(args: ExecuteRunArgs) -> Run {
@@ -141,6 +164,7 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
     let mut start = SegmentStart::Prompt(initial_input);
     let mut tracker = None;
     let mut tool_handoffs = 0;
+    let mut had_error = false;
     loop {
         if control.is_cancelled() {
             break;
@@ -152,6 +176,7 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
         } = match factory.build(start, tool_handoffs < MAX_HANDOFFS).await {
             Ok(segment) => segment,
             Err(error) => {
+                had_error = true;
                 tracing::error!(stage = "run", status = "build_segment_failed", %run_id, %session_id, %error);
                 let _ = tx.send(
                     RunEventContext::new(&run_id, &session_id, total_turns).event(
@@ -164,7 +189,9 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
             }
         };
         // A stale notification wake has no input left to process.
-        if control.is_cancelled() || (!turn.resume && turn.input.is_empty()) {
+        if control.is_cancelled()
+            || (!turn.resume && turn.input.is_empty() && turn.submitted_messages.is_none())
+        {
             break;
         }
         if turn.resume {
@@ -172,7 +199,7 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
                 emit_persistence_error(&tx, &run_id, &session_id, total_turns, &error);
                 break;
             }
-        } else {
+        } else if tracker.is_none() {
             tracker = execution_tracker(turn.options.limits.as_ref());
         }
         let live_thinking = turn.live_thinking.clone();
@@ -215,6 +242,9 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
         }
         compact_records.extend(outcome.compact_records);
 
+        if !outcome.completed {
+            had_error = true;
+        }
         if control.is_cancelled() {
             break;
         }
@@ -232,7 +262,25 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
                 tool_handoffs += 1;
                 next
             }
-            (None, None) => break,
+            (None, None) => {
+                // Close admission before the final queue check so a concurrent
+                // `try_steer` cannot report success after the run stops
+                // reading its steering queue.
+                control.close_steering_admission();
+                let late = control
+                    .queues()
+                    .steering()
+                    .drain_messages(evot_engine::agent::QueueMode::All);
+                if !late.is_empty() && !control.is_cancelled() {
+                    control.reopen_steering_admission();
+                    start = SegmentStart::Drained {
+                        llm: Box::new(llm),
+                        messages: late,
+                    };
+                    continue;
+                }
+                break;
+            }
         };
         if !resume {
             if let Err(error) = factory.activate_handoff(&next).await {
@@ -259,6 +307,7 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
         }));
     }
 
+    control.close_steering_admission();
     if let Some(handoffs) = &control.user_handoffs {
         handoffs.close();
     }
@@ -306,8 +355,9 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
         turn = total_turns,
     );
 
+    let completed_cleanly = !control.is_cancelled() && !had_error;
     if let Some(f) = on_complete {
-        f();
+        f(completed_cleanly);
     }
 }
 
@@ -340,11 +390,14 @@ async fn drive_segment(
         history,
         input,
         provenance,
+        submitted_messages,
         resume,
         live_thinking,
         session,
         transcript_seq,
+        mut notification_lease,
     } = turn;
+    let mut initial_user_index: Option<usize> = None;
 
     let cwd = options.cwd.to_string_lossy().into_owned();
     let mut privacy_seen = session.privacy_card_tags().await;
@@ -357,7 +410,9 @@ async fn drive_segment(
     if let Some(handoffs) = &control.user_handoffs {
         engine = engine.with_request_yield(handoffs.signal());
     }
-    let (engine_handle, mut engine_rx) = if resume {
+    let (engine_handle, mut engine_rx) = if let Some(messages) = submitted_messages {
+        engine.submit(messages).await
+    } else if resume {
         engine.resume(control.segment_cancellation()).await
     } else {
         let user_msg = evot_engine::AgentMessage::Llm(evot_engine::Message::User {
@@ -449,6 +504,12 @@ async fn drive_segment(
                 session.increment_turn().await;
             }
             RuntimeEvent::Transcript(item) => {
+                if notification_lease.is_some()
+                    && initial_user_index.is_none()
+                    && matches!(item, TranscriptItem::User { .. })
+                {
+                    initial_user_index = Some(turn_transcripts.len());
+                }
                 turn_transcripts.push(item);
             }
             RuntimeEvent::PrivacyFindings(mut findings) => {
@@ -480,6 +541,11 @@ async fn drive_segment(
                         context_rebased |= append.interleaved_context_items > 0;
                         saved_count += written;
                         expected_seq = append.next_seq;
+                        ack_leased_if_persisted(
+                            &mut notification_lease,
+                            initial_user_index,
+                            saved_count,
+                        );
                     }
                     Err(error) => {
                         emit_persistence_error(tx, run_id, session_id, turn_count, &error);
@@ -524,6 +590,11 @@ async fn drive_segment(
                             context_rebased |= append.interleaved_context_items > 0;
                             saved_count = saved_count.saturating_add(written);
                             expected_seq = append.next_seq;
+                            ack_leased_if_persisted(
+                                &mut notification_lease,
+                                initial_user_index,
+                                saved_count,
+                            );
                         }
                         Err(error) => {
                             emit_persistence_error(tx, run_id, session_id, turn_count, &error);
@@ -586,6 +657,11 @@ async fn drive_segment(
                         context_rebased |= append.interleaved_context_items > 0;
                         saved_count = saved_count.saturating_add(written);
                         expected_seq = append.next_seq;
+                        ack_leased_if_persisted(
+                            &mut notification_lease,
+                            initial_user_index,
+                            saved_count,
+                        );
                     }
                     Err(error) => {
                         emit_persistence_error(tx, run_id, session_id, turn_count, &error);
@@ -622,7 +698,7 @@ async fn drive_segment(
     // Final flush in case engine ended without a TurnEnded event. A failed
     // strict write must not be retried against stale state.
     if !persistence_failed {
-        if let Err(error) = flush(
+        match flush(
             &session,
             &turn_transcripts,
             &mut saved_count,
@@ -630,8 +706,13 @@ async fn drive_segment(
         )
         .await
         {
-            emit_persistence_error(tx, run_id, session_id, turn_count, &error);
-            control.abort();
+            Ok(_) => {
+                ack_leased_if_persisted(&mut notification_lease, initial_user_index, saved_count);
+            }
+            Err(error) => {
+                emit_persistence_error(tx, run_id, session_id, turn_count, &error);
+                control.abort();
+            }
         }
     }
 
@@ -643,6 +724,18 @@ async fn drive_segment(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn ack_leased_if_persisted(
+    lease: &mut Option<evot_engine::tools::NotificationLease>,
+    initial_user_index: Option<usize>,
+    saved_count: usize,
+) {
+    if initial_user_index.is_some_and(|index| saved_count > index) {
+        if let Some(active) = lease.take() {
+            active.ack();
+        }
+    }
+}
 
 fn automatic_compact_item(
     reason: crate::types::CompactReason,

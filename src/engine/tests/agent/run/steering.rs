@@ -274,8 +274,16 @@ async fn mid_run_steering_is_followed_by_a_hidden_notice() {
 
     let notices = steer_notices(&messages);
     assert_eq!(notices.len(), 1, "messages: {messages:?}");
-    assert!(notices[0].contains("while you were working"));
-    assert!(notices[0].contains("include your next tool call"));
+    assert_eq!(
+        notices[0],
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. \
+         It is provided by the system as important information to pay attention to.\n\
+         <SYSTEM_MESSAGE>\n\
+         The user sent this message while you were working. Reply to it, continue \
+         any unfinished work it does not replace, and include your next tool call \
+         in this turn.\n\
+         </SYSTEM_MESSAGE>"
+    );
     assert!(!notices[0].contains("were skipped"));
 
     // The notice sits right after the steering message it describes.
@@ -328,6 +336,139 @@ async fn steering_queued_before_the_first_response_is_not_framed() {
     assert!(steer_notices(&output.context_messages).is_empty());
 }
 
+#[tokio::test]
+async fn steering_after_text_only_response_is_not_framed() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let queue: Arc<parking_lot::Mutex<Vec<AgentMessage>>> = Arc::default();
+    let fired = Arc::new(AtomicBool::new(false));
+    let mut config = make_config(MockProvider::new(vec![
+        MockResponse::Text("First task done.".into()),
+        MockResponse::Text("Second question answered.".into()),
+    ]));
+    config.after_turn = {
+        let queue = queue.clone();
+        let fired = fired.clone();
+        Some(Arc::new(move |_, _| {
+            if !fired.swap(true, Ordering::SeqCst) {
+                queue
+                    .lock()
+                    .push(AgentMessage::Llm(Message::user("next question")));
+            }
+        }))
+    };
+    config.get_steering_messages = {
+        let queue = queue.clone();
+        Some(Box::new(move || queue.lock().drain(..).collect()))
+    };
+    let mut context = AgentContext {
+        system_prompt: "fixture".into(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        cwd: std::path::PathBuf::new(),
+        path_guard: Arc::new(PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, _rx) = event_channel();
+    let messages = agent_loop(
+        vec![AgentMessage::Llm(Message::user("first question"))],
+        &mut context,
+        &config,
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+
+    assert!(
+        messages
+            .iter()
+            .any(|message| user_text(message) == Some("next question")),
+        "queued message should still be processed"
+    );
+    assert!(
+        steer_notices(&messages).is_empty(),
+        "text-only final response had no interrupted foreground tool batch"
+    );
+}
+
+#[tokio::test]
+async fn default_agent_drains_all_mid_run_steering_messages_together() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    struct DoubleSteerTool {
+        queue: PromptQueue,
+        fired: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentTool for DoubleSteerTool {
+        fn name(&self) -> &str {
+            "double_steer"
+        }
+        fn label(&self) -> &str {
+            "double_steer"
+        }
+        fn description(&self) -> &str {
+            "Enqueues two mid-run steering messages"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        async fn execute(
+            &self,
+            _params: serde_json::Value,
+            _ctx: ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            if !self.fired.swap(true, Ordering::SeqCst) {
+                self.queue
+                    .enqueue(AgentMessage::Llm(Message::user("wait a second")));
+                self.queue
+                    .enqueue(AgentMessage::Llm(Message::user("edit B instead of A")));
+            }
+            Ok(ToolResult {
+                content: vec![Content::Text { text: "ok".into() }],
+                details: serde_json::Value::Null,
+                retention: Retention::Normal,
+            })
+        }
+    }
+
+    let steering = PromptQueue::new();
+    let follow_up = PromptQueue::new();
+    let mut agent = Agent::new(MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![MockToolCall {
+            name: "double_steer".into(),
+            arguments: serde_json::json!({}),
+        }]),
+        MockResponse::Text("Got both messages, switching to B.".into()),
+    ]))
+    .with_prompt_queues(steering.clone(), follow_up)
+    .with_tools(vec![Box::new(DoubleSteerTool {
+        queue: steering,
+        fired: AtomicBool::new(false),
+    })]);
+
+    let (_handle, mut rx) = agent.submit_text("refactor A").await;
+    while rx.recv().await.is_some() {}
+    agent.finish().await;
+
+    let messages = agent.messages();
+    let first = messages
+        .iter()
+        .position(|message| user_text(message) == Some("wait a second"))
+        .expect("first steering message delivered");
+    let second = messages
+        .iter()
+        .position(|message| user_text(message) == Some("edit B instead of A"))
+        .expect("second steering message delivered");
+    assert_eq!(second, first + 1, "both steers should drain in one turn");
+    assert_eq!(runtime_kind(&messages[second + 1]), Some("steer_notice"));
+    assert_eq!(steer_notices(messages).len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Follow-up delivery — the path background completion notices travel
 // ---------------------------------------------------------------------------
@@ -378,4 +519,235 @@ async fn a_follow_up_message_is_answered_inside_the_same_run() {
         assistant_count, 2,
         "expected a second turn prompted by the follow-up"
     );
+}
+
+#[tokio::test]
+async fn background_notifications_deliver_between_tool_turns_without_skipping_sibling_tools() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let mut config = make_config(MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![
+            MockToolCall {
+                name: "progress_tool".into(),
+                arguments: serde_json::json!({}),
+            },
+            MockToolCall {
+                name: "progress_tool".into(),
+                arguments: serde_json::json!({}),
+            },
+        ]),
+        MockResponse::ToolCalls(vec![MockToolCall {
+            name: "progress_tool".into(),
+            arguments: serde_json::json!({}),
+        }]),
+        MockResponse::Text("Handled both tasks.".into()),
+    ]));
+    config.tool_execution = ToolExecutionStrategy::Sequential;
+
+    // Arm T2 notification only after turn 1 has begun (simulating T2 finishing
+    // while tool turn 1 is executing).
+    let turn = Arc::new(AtomicUsize::new(0));
+    let bg_queue = PromptQueue::new();
+    let bg_push = bg_queue.clone();
+    let turn_for_hook = turn.clone();
+    let seen_per_turn = Arc::new(parking_lot::Mutex::new(Vec::<Vec<String>>::new()));
+    let recorded = seen_per_turn.clone();
+    config.before_turn = Some(Arc::new(move |messages, _| {
+        let current = turn_for_hook.fetch_add(1, Ordering::SeqCst);
+        recorded.lock().push(
+            messages
+                .iter()
+                .filter_map(|message| user_text(message).map(str::to_string))
+                .collect(),
+        );
+        if current == 0 {
+            bg_push.enqueue(AgentMessage::Llm(Message::runtime_user(
+                "<task-notification>\n<task-id>t2</task-id>\n<status>completed</status>\n</task-notification>",
+                "background_task",
+                None,
+            )));
+        }
+        true
+    }));
+    config.get_background_notifications =
+        Some(Box::new(move || bg_queue.drain_messages(QueueMode::All)));
+
+    let mut context = AgentContext {
+        system_prompt: "fixture".into(),
+        messages: Vec::new(),
+        tools: vec![Box::new(ProgressTool)],
+        cwd: std::path::PathBuf::new(),
+        path_guard: Arc::new(PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, _rx) = event_channel();
+    agent_loop(
+        vec![AgentMessage::Llm(Message::user("Handle T1"))],
+        &mut context,
+        &config,
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+
+    let turns = seen_per_turn.lock().clone();
+    assert_eq!(turns.len(), 3, "expected 3 LLM turns: {turns:?}");
+    assert!(
+        turns[1].iter().any(|text| text.contains("<task-id>t2</task-id>")),
+        "T2 notification should arrive right before turn 2 (mid-run, before turn 2's tool call): {turns:?}"
+    );
+    assert!(
+        steer_notices(&context.messages).is_empty(),
+        "background notifications must not carry user steer framing"
+    );
+    let skipped = context.messages.iter().any(|message| {
+        matches!(
+            message,
+            AgentMessage::Llm(Message::ToolResult { is_error: true, content, .. })
+                if content.iter().any(|part| matches!(part, Content::Text { text } if text.contains("Skipped")))
+        )
+    });
+    assert!(
+        !skipped,
+        "background completion must not skip sibling tool calls in sequential execution"
+    );
+}
+
+#[tokio::test]
+async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_active() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    async fn run_case(steps: serde_json::Value) -> Vec<String> {
+        let mut config = make_config(MockProvider::new(vec![
+            MockResponse::ToolCalls(vec![
+                MockToolCall {
+                    name: "update_steps".into(),
+                    arguments: serde_json::json!({ "steps": steps }),
+                },
+                MockToolCall {
+                    name: "progress_tool".into(),
+                    arguments: serde_json::json!({}),
+                },
+            ]),
+            MockResponse::Text("Adjusted.".into()),
+        ]));
+        config.tool_execution = ToolExecutionStrategy::Parallel;
+
+        let delivered = Arc::new(AtomicBool::new(false));
+        let steer_flag = delivered.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let start_flag = started.clone();
+        config.before_turn = Some(Arc::new(move |_, _| {
+            start_flag.store(true, Ordering::SeqCst);
+            true
+        }));
+        config.get_steering_messages = Some(Box::new(move || {
+            if started.load(Ordering::SeqCst) && !steer_flag.swap(true, Ordering::SeqCst) {
+                vec![AgentMessage::Llm(Message::user("also check docs"))]
+            } else {
+                Vec::new()
+            }
+        }));
+
+        let mut context = AgentContext {
+            system_prompt: "fixture".into(),
+            messages: Vec::new(),
+            tools: vec![
+                Box::new(evotengine::tools::UpdateStepsTool::new(false)),
+                Box::new(ProgressTool),
+            ],
+            cwd: std::path::PathBuf::new(),
+            path_guard: Arc::new(PathGuard::open()),
+            prompt_cache_key: None,
+        };
+        let (tx, _rx) = event_channel();
+        agent_loop(
+            vec![AgentMessage::Llm(Message::user("Ship feature"))],
+            &mut context,
+            &config,
+            tx,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        steer_notices(&context.messages)
+    }
+
+    let active = run_case(serde_json::json!([
+        { "title": "Inspect code", "status": "done" },
+        { "title": "Patch engine", "status": "in_progress" },
+    ]))
+    .await;
+    assert_eq!(active.len(), 1);
+    assert!(
+        active[0].contains("update_steps"),
+        "expected checklist update reminder while steps remain open: {active:?}"
+    );
+
+    let completed = run_case(serde_json::json!([
+        { "title": "Inspect code", "status": "done" },
+        { "title": "Skip optional bench", "status": "skipped" },
+    ]))
+    .await;
+    assert_eq!(completed.len(), 1);
+    assert!(
+        !completed[0].contains("update_steps"),
+        "completed checklist should not trigger update_steps reminder: {completed:?}"
+    );
+}
+
+#[tokio::test]
+async fn incomplete_steps_guard_nudges_once_when_idle_and_skips_when_background_task_running() {
+    use std::sync::Arc;
+
+    async fn run_case(steps: serde_json::Value, has_running_bg: bool) -> usize {
+        let mut config = make_config(MockProvider::new(vec![
+            MockResponse::ToolCalls(vec![MockToolCall {
+                name: "update_steps".into(),
+                arguments: serde_json::json!({ "steps": steps }),
+            }]),
+            MockResponse::Text("First reply without closing checklist.".into()),
+            MockResponse::Text("Still not closing checklist.".into()),
+            MockResponse::Text("Should never reach a third reply.".into()),
+        ]));
+        config.has_running_background_tasks = Some(Arc::new(move || has_running_bg));
+        let mut context = AgentContext {
+            system_prompt: "fixture".into(),
+            messages: Vec::new(),
+            tools: vec![Box::new(evotengine::tools::UpdateStepsTool::new(true))],
+            cwd: std::path::PathBuf::new(),
+            path_guard: Arc::new(PathGuard::open()),
+            prompt_cache_key: None,
+        };
+        let (tx, _rx) = event_channel();
+        agent_loop(
+            vec![AgentMessage::Llm(Message::user("Do multi-step task"))],
+            &mut context,
+            &config,
+            tx,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        context
+            .messages
+            .iter()
+            .filter(|message| runtime_kind(message) == Some("incomplete_steps_guard"))
+            .count()
+    }
+
+    let open = serde_json::json!([
+        { "title": "Inspect code", "status": "done" },
+        { "title": "Run checks", "status": "in_progress" },
+    ]);
+    assert_eq!(run_case(open.clone(), false).await, 1);
+    assert_eq!(run_case(open, true).await, 0);
+
+    let closed = serde_json::json!([
+        { "title": "Inspect code", "status": "done" },
+        { "title": "Skip optional step", "status": "skipped" },
+    ]);
+    assert_eq!(run_case(closed, false).await, 0);
 }

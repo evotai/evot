@@ -1564,3 +1564,161 @@ async fn run_end_summarizes_above_post_turn_threshold_but_mid_run_waits() {
         Some(evotengine::context::CompactReason::Threshold)
     );
 }
+
+#[tokio::test]
+async fn auxiliary_snapshot_is_appended_without_polluting_last_summary_and_survives_chained_compaction(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = Arc::new(RecordingProvider::new(vec![
+        Reply::text("Summary pass 1"),
+        Reply::text("Summary pass 2"),
+    ]));
+    let sctx = SummarizerContext {
+        provider,
+        model: "test".into(),
+        api_key: String::new(),
+        thinking_level: ThinkingLevel::Off,
+        system_prompt: String::new(),
+        tools: Vec::new(),
+        max_tokens: None,
+        cache_config: CacheConfig::default(),
+        prompt_cache_key: None,
+        model_config: None,
+    };
+    let running_label = Arc::new(parking_lot::Mutex::new(Some(
+        "# Running Background Tasks\n\n- {\"task_id\":\"t2\",\"status\":\"running\"}".to_string(),
+    )));
+    let running_ref = Arc::clone(&running_label);
+    let aux: evotengine::context::AuxiliarySnapshotFn = Arc::new(move |msgs| {
+        evotengine::context::combine_auxiliary_sections([
+            running_ref.lock().clone(),
+            evotengine::tools::format_active_steps_snapshot(msgs),
+        ])
+    });
+
+    let mut ctrl = CompactionController::new(config_small()).with_auxiliary_snapshot(aux);
+    let mut messages = vec![
+        user_msg(&big_text(200)),
+        AgentMessage::Llm(Message::Assistant {
+            content: vec![Content::ToolCall {
+                id: "call_steps_1".into(),
+                name: "update_steps".into(),
+                arguments: serde_json::json!({
+                    "steps": [
+                        { "title": "1. Inspect code", "status": "done" },
+                        { "title": "2. Run benchmarks", "status": "in_progress" },
+                        { "title": "3. Verify checks", "status": "pending" },
+                    ]
+                }),
+                metadata: None,
+            }],
+            stop_reason: evotengine::StopReason::ToolUse,
+            model: "test".into(),
+            provider: "test".into(),
+            usage: Usage::default(),
+            timestamp: 0,
+            error_message: None,
+            response_id: None,
+        }),
+        AgentMessage::Llm(Message::ToolResult {
+            tool_call_id: "call_steps_1".into(),
+            tool_name: "update_steps".into(),
+            content: vec![Content::Text { text: "OK".into() }],
+            is_error: false,
+            timestamp: 0,
+            retention: Retention::Normal,
+        }),
+    ];
+    for _ in 0..20 {
+        messages.push(user_msg(&big_text(300)));
+        messages.push(assistant_msg(&big_text(300)));
+    }
+    let usage = UsageSnapshot {
+        input: 9_000,
+        output: 200,
+        cache_read: 0,
+        cache_write: 0,
+        total_tokens: 9_200,
+        model: model_id(),
+        timestamp: 1000,
+        stop_reason: StopReason::Stop,
+        error_message: None,
+    };
+
+    let first = ctrl
+        .after_response_with_contexts(
+            &mut messages,
+            &usage,
+            &model_id(),
+            evotengine::context::SummaryContexts::same(Some(&sctx)),
+            evotengine::context::compaction::Checkpoint::MidRun,
+            CancellationToken::new(),
+        )
+        .await;
+    let first_summary = first.stats.and_then(|s| s.summary).ok_or("compacted")?;
+    assert!(first_summary.contains("Summary pass 1"), "{first_summary}");
+    assert!(
+        first_summary.contains("# Running Background Tasks"),
+        "{first_summary}"
+    );
+    assert!(
+        first_summary.contains("\"task_id\":\"t2\""),
+        "{first_summary}"
+    );
+    assert!(first_summary.contains("# Active Steps"), "{first_summary}");
+    assert!(
+        first_summary.contains("- [in_progress] Run benchmarks"),
+        "{first_summary}"
+    );
+    // Cross-compaction `last_summary` remains plain so stale running tasks are not chained.
+    assert_eq!(ctrl.state().last_summary.as_deref(), Some("Summary pass 1"));
+
+    // Simulate a normal post-compaction low-usage response to re-arm threshold
+    // compaction, and mark T2 finished before a second compaction with no newer
+    // `update_steps` call.
+    *running_label.lock() = None;
+    let recovered_usage = UsageSnapshot {
+        input: 2_000,
+        output: 100,
+        total_tokens: 2_100,
+        timestamp: ctrl.state().timestamp + 500,
+        ..usage.clone()
+    };
+    let _ = ctrl
+        .after_response_with_contexts(
+            &mut messages,
+            &recovered_usage,
+            &model_id(),
+            evotengine::context::SummaryContexts::same(Some(&sctx)),
+            evotengine::context::compaction::Checkpoint::MidRun,
+            CancellationToken::new(),
+        )
+        .await;
+    for _ in 0..20 {
+        messages.push(user_msg(&big_text(300)));
+        messages.push(assistant_msg(&big_text(300)));
+    }
+    let second_usage = UsageSnapshot {
+        timestamp: ctrl.state().timestamp + 1000,
+        ..usage
+    };
+    let second = ctrl
+        .after_response_with_contexts(
+            &mut messages,
+            &second_usage,
+            &model_id(),
+            evotengine::context::SummaryContexts::same(Some(&sctx)),
+            evotengine::context::compaction::Checkpoint::MidRun,
+            CancellationToken::new(),
+        )
+        .await;
+    let second_summary = second.stats.and_then(|s| s.summary).ok_or("re-compacted")?;
+    assert!(
+        !second_summary.contains("# Running Background Tasks"),
+        "finished task snapshot must not linger on second compaction: {second_summary}"
+    );
+    assert!(
+        second_summary.contains("- [in_progress] Run benchmarks"),
+        "active steps must carry forward across chained compaction: {second_summary}"
+    );
+    Ok(())
+}

@@ -38,18 +38,18 @@ function render(processes: BackgroundProcess[], moves = 0): string[] {
 }
 
 describe('background panel rendering', () => {
-  test('leads with the title and only the active count', () => {
+  test('leads with the Tasks title and running + recent breakdown', () => {
     const lines = render([
       proc({ task_id: 'a' }),
       proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
     ])
-    expect(lines[1]).toBe('Background  1')
-    expect(lines[2]).toBe('1 active shell')
+    expect(lines[1]).toBe('Tasks  2')
+    expect(lines[2]).toBe('1 running · 1 recent')
   })
 
   test('the shared title keeps the row tally independent of status', () => {
     const lines = render([proc(), proc({ task_id: 'b' })])
-    expect(lines[1]).toBe('Background  2')
+    expect(lines[1]).toBe('Tasks  2')
   })
 
   test('no filter line is offered, since bare letters are actions', () => {
@@ -64,16 +64,17 @@ describe('background panel rendering', () => {
       .toBe('↑↓ select · ↵ view output · x stop · esc close')
   })
 
-  test('navigation cannot select a finished task', () => {
+  test('navigation can inspect recent finished tasks without offering stop', () => {
     const processes = [
       proc({ task_id: 'a' }),
       proc({ task_id: 'b', command: 'finished command', status: 'completed', exit_code: 0 }),
     ]
-    for (const moves of [0, 1, 2]) {
-      const lines = render(processes, moves)
-      expect(lines[lines.length - 1]).toContain('x stop')
-      expect(lines.join('\n')).not.toContain('finished command')
-    }
+    const onLive = render(processes, 0)
+    expect(onLive[onLive.length - 1]).toContain('x stop')
+    expect(onLive.join('\n')).toContain('finished command')
+    const onFinished = render(processes, 1)
+    expect(onFinished[onFinished.length - 1]).not.toContain('x stop')
+    expect(onFinished[onFinished.length - 1]).toContain('view output')
   })
 
   test('stop all is only advertised with more than one live shell', () => {
@@ -83,13 +84,13 @@ describe('background panel rendering', () => {
     expect(two[two.length - 1]).toContain('X stop all')
   })
 
-  test('a single group renders without a heading', () => {
+  test('a single running group renders without a heading', () => {
     const text = render([proc(), proc({ task_id: 'b' })]).join('\n')
-    expect(text).not.toContain('Shells')
-    expect(text).not.toContain('Completed')
+    expect(text).not.toContain('Running')
+    expect(text).not.toContain('Recent')
   })
 
-  test('finished history does not add any rendered rows', () => {
+  test('mixed live and finished tasks render Running and Recent groups', () => {
     const active = proc({ task_id: 'a' })
     const processes = [
       active,
@@ -97,20 +98,20 @@ describe('background panel rendering', () => {
       proc({ task_id: 'c', status: 'failed', exit_code: 1 }),
       proc({ task_id: 'd', status: 'killed' }),
     ]
-    expect(render(processes)).toEqual(render([active]))
-    expect(buildSelectorRegionLines(createBackgroundPanelState(processes), 100, 24))
-      .toEqual(buildSelectorRegionLines(createBackgroundPanelState([active]), 100, 24))
+    const text = render(processes).join('\n')
+    expect(text).toContain('Running (1)')
+    expect(text).toContain('Recent (3)')
   })
 
-  test('finished-only history renders the same empty panel as no history', () => {
+  test('finished-only history renders under Recent so recent output stays inspectable', () => {
     const processes = [
       proc({ status: 'completed', exit_code: 0 }),
       proc({ task_id: 'failed', status: 'failed', exit_code: 1 }),
       proc({ task_id: 'killed', status: 'killed' }),
     ]
-    expect(render(processes)).toEqual(render([]))
-    expect(buildSelectorRegionLines(createBackgroundPanelState(processes), 100, 24))
-      .toEqual(buildSelectorRegionLines(createBackgroundPanelState([]), 100, 24))
+    const text = render(processes).join('\n')
+    expect(text).toContain('Recent (3)')
+    expect(text).toContain('3 recent')
   })
 
   test('the focused row is marked and its status ends the row', () => {
@@ -121,10 +122,9 @@ describe('background panel rendering', () => {
 
   test('an empty panel states it in the body and offers only close', () => {
     const lines = render([])
-    expect(lines).toContain('  No tasks currently running')
+    expect(lines).toContain('  No background tasks')
     expect(lines[lines.length - 1]).toBe('esc close')
-    // No count line above an empty body: the body is the whole message.
-    expect(lines.join('\n')).not.toContain('active shell')
+    expect(lines.join('\n')).not.toContain('running')
   })
 
   test('live output uses a bounded full-width tail with a back hint', () => {
@@ -225,12 +225,12 @@ describe('background panel rendering', () => {
     const viewport = backgroundOutputViewport(state, 100, 24)
     expect(viewport.height).toBe(16)
     expect(following.some(line => line.trim() === 'line 60')).toBe(true)
-    expect(following.join('\n')).toContain('earlier lines · ↑ to scroll back')
+    expect(following.join('\n')).toContain(`(${viewport.start + 1}–${viewport.end} of ${viewport.body.length} lines) · ↑ to scroll back`)
 
     for (const offset of [0, 1, 5, viewport.body.length - viewport.height - 1]) {
       const lines = buildBackgroundOutputRegionLines({ ...state, scrollOffset: offset }, 100, 24).map(stripAnsi)
       expect(lines).toHaveLength(following.length)
-      expect(lines.join('\n')).toContain(`Paused · ${offset + 1}–${offset + viewport.height} of ${viewport.body.length}`)
+      expect(lines.join('\n')).toContain(`Paused · (${offset + 1}–${offset + viewport.height} of ${viewport.body.length} lines)`)
     }
     // The top of the body is the command itself.
     const top = buildBackgroundOutputRegionLines({ ...state, scrollOffset: 0 }, 100, 24).map(stripAnsi)
@@ -303,11 +303,9 @@ describe('background panel rendering', () => {
     }
   })
 
-  test('a multi-line command stays on one row', () => {
+  test('a multi-line command stays on one row with flattened command text', () => {
     const lines = render([proc({ command: 'tail -f log\n| grep err' })])
-    const row = lines.find(l => l.includes('script (2 lines)'))
+    const row = lines.find(l => l.includes('tail -f log | grep err'))
     expect(row).toBeDefined()
-    expect(lines.join('\n')).not.toContain('tail -f log')
-    expect(lines.some(l => l.includes('grep err'))).toBe(false)
   })
 })

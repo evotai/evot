@@ -27,7 +27,7 @@ export function createActivityController(st: ReplState, deps: ActivityDeps) {
       const state = deps.manualCompaction.active ? {...st.spinnerState, toolName:compactionToolName(st.manualCompactionPhase,st.manualCompactionActivity)} : st.spinnerState
       const stats = deps.manualCompaction.active || st.foregroundCommand ? undefined : spinnerStatsFromLastUsage(st.appState.currentRunStats.lastLlmUsage,
         usagePending && !calls.length ? state.tokenCount : 0, usagePending)
-      return {kind:'spinner' as const,state,stats, options:{interaction:interaction(),awaitedTasks:deps.awaitedTaskSummary(calls)}}
+      return {kind:'spinner' as const,state,stats, options:{interaction:interaction(),awaitedTasks:deps.awaitedTaskSummary(calls), ...(st.liveFocus ? {focusLabel:st.liveFocus} : {})}}
     }
     if (st.peerLive?.spinner) {
       return {

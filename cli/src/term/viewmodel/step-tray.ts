@@ -1,0 +1,114 @@
+/**
+ * Pure viewmodel for the live multi-step checklist tray (`stepTray`) rendered
+ * directly beneath the merged spinner line during multi-step runs:
+ *
+ *   ⡇  0/4 steps · Running command…
+ *     ⎿  ● Active step title          (accent dot + accent text)
+ *        ○ Pending step title         (muted circle + default text)
+ *        ✓ Completed step title       (green check + dim text)
+ *        – Skipped step title         (muted dash + dim text)
+ *        ✗ Failed step title          (red cross + default text)
+ */
+
+import { getTheme } from '../../ui/theme/index.js'
+import {
+  formatStepProgressLabel,
+  isStepTrayOpen,
+  stepTrayWindowRange,
+  type StepItem,
+} from '../app/progress/step-tray.js'
+import { block, dim, line, plain, type StyledLine, type StyledSpan, type ViewBlock } from './types.js'
+import { finiteSize, truncateToWidth } from './width.js'
+
+export interface StepTrayRenderOptions {
+  /**
+   * When true, the caller merged `formatStepProgressLabel(steps)` onto the
+   * spinner line directly above, so omit the duplicate header and blank gap.
+   */
+  readonly attachToSpinner?: boolean
+}
+
+const FIRST_ROW_PREFIX = '  ⎿  '
+const CONTINUATION_PREFIX = '     '
+const STANDALONE_HEADER_INDENT = '   '
+const PREFIX_WIDTH = 5
+
+export function buildStepTrayBlocks(
+  steps: readonly StepItem[],
+  active: boolean,
+  columns: number,
+  options: StepTrayRenderOptions = {},
+): ViewBlock[] {
+  if (!isStepTrayOpen(steps, active)) return []
+  const width = finiteSize(columns, 80)
+  const theme = getTheme()
+  const win = stepTrayWindowRange(steps)
+  const lines: StyledLine[] = []
+  const attach = options.attachToSpinner === true
+
+  if (!attach) {
+    const header = formatStepProgressLabel(steps)
+    lines.push(line(dim(`${STANDALONE_HEADER_INDENT}${truncateToWidth(header, Math.max(1, width - STANDALONE_HEADER_INDENT.length))}`)))
+  }
+
+  let firstRow = true
+  const nextPrefix = (): StyledSpan => {
+    if (firstRow) {
+      firstRow = false
+      return dim(FIRST_ROW_PREFIX)
+    }
+    return plain(CONTINUATION_PREFIX)
+  }
+
+  const rowTextBudget = Math.max(1, width - PREFIX_WIDTH)
+  if (win.earlier > 0) {
+    lines.push(line(nextPrefix(), dim(truncateToWidth(`⋮ ${win.earlier} earlier`, rowTextBudget))))
+  }
+
+  const titleBudget = Math.max(1, width - PREFIX_WIDTH - 2)
+  for (let i = win.start; i < win.end; i++) {
+    const step = steps[i]!
+    lines.push(renderStepRow(step, nextPrefix(), titleBudget, theme))
+  }
+
+  if (win.more > 0) {
+    lines.push(line(nextPrefix(), dim(truncateToWidth(`⋮ ${win.more} more`, rowTextBudget))))
+  }
+
+  return [block(lines, attach ? 0 : 1)]
+}
+
+function renderStepRow(
+  step: StepItem,
+  prefix: StyledSpan,
+  titleBudget: number,
+  theme: ReturnType<typeof getTheme>,
+): StyledLine {
+  const title = truncateToWidth(step.title, titleBudget)
+  let glyph: StyledSpan
+  let text: StyledSpan
+  switch (step.status) {
+    case 'in_progress':
+      glyph = { text: '● ', hex: theme.accentHex }
+      text = { text: title, hex: theme.accentHex }
+      break
+    case 'done':
+      glyph = { text: '✓ ', hex: theme.diffAddedFg }
+      text = dim(title)
+      break
+    case 'skipped':
+      glyph = { text: '– ', hex: theme.mutedHex }
+      text = dim(title)
+      break
+    case 'failed':
+      glyph = { text: '✗ ', hex: theme.errorHex }
+      text = plain(title)
+      break
+    case 'pending':
+    default:
+      glyph = { text: '○ ', hex: theme.mutedHex }
+      text = plain(title)
+      break
+  }
+  return line(prefix, glyph, text)
+}

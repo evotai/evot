@@ -13,6 +13,8 @@ import { confirmationHint } from './confirmation-hint.js'
 import { line, block, plain, dim, colored, type ViewBlock, type StyledLine, type StyledSpan } from './types.js'
 import { finiteSize, spansWidth, truncateTailToWidth, truncateToWidth } from './width.js'
 import { backgroundChipLabel, BACKGROUND_PANEL_HINT_CHORD } from '../app/background/background-panel.js'
+import { createActiveItemsNavState, type ActiveItem, type ActiveItemsNavState } from '../app/background/active-items.js'
+import { buildActiveItemsBlocks } from './active-items.js'
 import { FORK_GLYPH, formatForkTrail } from './fork-trail.js'
 import { GAUGE_CELL, effortCellHex, effortLabel } from './model-effort.js'
 import { getTheme } from '../../ui/theme/index.js'
@@ -41,13 +43,18 @@ export interface PromptFooterVM {
   contextTokens: number
   contextWindow: number
   backgroundProcessCount: number
+  /** Live active items rendered inline beneath the composer (agy ActiveItemsModel parity). */
+  activeItems?: readonly ActiveItem[]
+  /** Focus/selection/scroll state for the inline active items strip. */
+  activeItemsNav?: ActiveItemsNavState
+  /** Total running + recent tasks available in `/tasks` (for the right-side footer indicator). */
+  totalBackgroundTasks?: number
   backgroundStopHint?: string
   backgroundStopPending?: boolean
+  /** Terminal height for bounding the inline active items window. */
+  rows?: number
   /**
-   * True when ↓ at the prompt opens the background panel.
-   *
-   * The chip names the gesture that works at this moment: ↓ is only wired up on
-   * an empty composer, so advertising it mid-sentence would be a lie.
+   * True when ↓ at the prompt enters the active items strip or opens the panel.
    */
   backgroundPanelDownAvailable: boolean
 }
@@ -61,6 +68,8 @@ export interface PromptFooterOptions {
    * border entirely.
    */
   modeShownAbove?: boolean
+  /** True when `buildPromptBlocks` already mounted the inline active items tray right below the composer rule. */
+  activeItemsRenderedAbove?: boolean
 }
 
 export function buildPromptFooterBlocks(
@@ -68,16 +77,30 @@ export function buildPromptFooterBlocks(
   options: PromptFooterOptions = {},
 ): ViewBlock[] {
   const blocks: ViewBlock[] = []
-  const chip = buildBackgroundChip(
-    input.backgroundProcessCount,
-    input.backgroundPanelDownAvailable,
-    finiteSize(input.columns, 80),
-    input.backgroundStopHint,
-    input.backgroundStopPending,
-  )
-  if (chip) blocks.push(block([chip]))
-  blocks.push(buildFooter(input, finiteSize(input.columns, 80), options.modeShownAbove ?? false))
-  const trail = buildForkTrail(input.forkTrail ?? [], finiteSize(input.columns, 80))
+  const columns = finiteSize(input.columns, 80)
+  const rows = finiteSize(input.rows ?? 24, 24)
+  if (!options.activeItemsRenderedAbove) {
+    if (input.activeItems && input.activeItems.length > 0) {
+      blocks.push(...buildActiveItemsBlocks(
+        input.activeItems,
+        input.activeItemsNav ?? createActiveItemsNavState(),
+        columns,
+        rows,
+        { stopHint: input.backgroundStopHint, stopPending: input.backgroundStopPending },
+      ))
+    } else if (input.activeItems === undefined) {
+      const chip = buildBackgroundChip(
+        input.backgroundProcessCount,
+        input.backgroundPanelDownAvailable,
+        columns,
+        input.backgroundStopHint,
+        input.backgroundStopPending,
+      )
+      if (chip) blocks.push(block([chip]))
+    }
+  }
+  blocks.push(buildFooter(input, columns, options.modeShownAbove ?? false))
+  const trail = buildForkTrail(input.forkTrail ?? [], columns)
   if (trail) blocks.push(block([trail]))
   blocks.push(block([line(plain(''))]))
   return blocks
@@ -257,7 +280,9 @@ function buildFooterCandidate(
       dashboard.push({ text, dim: true, link: input.dashboardUrl })
     }
   }
-  const right = dashboard.length && remote.length ? [...dashboard, dim(' │ '), ...remote] : [...dashboard, ...remote]
+  const taskBadge = tasksFooterBadge(input)
+  const rightGroups = [dashboard, remote, taskBadge].filter(group => group.length > 0)
+  const right = rightGroups.flatMap((group, index) => index === 0 ? group : [dim(' │ '), ...group])
 
   const buildLeft = (location: string): StyledSpan[] => {
     const groups: StyledSpan[][] = [[dim(location)]]
@@ -315,6 +340,19 @@ function thinkingBadge(level: string, levels: readonly string[] | undefined): St
     ...(empty ? [{ text: empty, hex: subtleHex }] : []),
     dim(` ${effortLabel(level).toLowerCase()}`),
   ]
+}
+
+function tasksFooterBadge(input: PromptFooterVM): StyledSpan[] {
+  const running = input.activeItems ? input.activeItems.length : input.backgroundProcessCount
+  const total = Math.max(running, input.totalBackgroundTasks ?? 0)
+  if (total <= 0) return []
+  // Only advertise `/tasks` when the inline strip or recent task tracking is active.
+  if (input.activeItems === undefined && input.totalBackgroundTasks === undefined) return []
+  const count = running > 0 ? running : total
+  const noun = count === 1 ? 'task' : 'tasks'
+  return running > 0
+    ? [runtime(`${count} ${noun}`), dim(' · /tasks')]
+    : [dim(`${count} ${noun} · /tasks`)]
 }
 
 function footerCandidateWidth(candidate: FooterCandidate): number {

@@ -6,12 +6,14 @@
 import { providerFailurePresentation } from '../../render/provider-error.js'
 import { formatCacheHitPercent } from '../../render/cache.js'
 import { spinnerFrames } from '../../ui/activity-frames.js'
+import { getChalk, getTheme } from '../../ui/theme/index.js'
 import { truncateAnsiToWidth, visibleWidth } from '../../ui/wrap.js'
 import { resolveRunInteraction, type RunInteractionState } from '../app/run/run-interaction.js'
 import { runStatusPresentation, type AwaitedTasks } from '../viewmodel/run-status.js'
 import { confirmationHintAnsi } from '../viewmodel/confirmation-hint.js'
 
 const SPINNER_FRAMES = spinnerFrames(process.platform, process.env.TERM)
+const STEP_SPINNER_FRAMES = ['⡇', '⠏', '⠛', '⠹', '⢸', '⣰', '⣤', '⣆'] as const
 const SLOW_THRESHOLD_MS = 8000
 // Actions that legitimately run long get wider thresholds so routine
 // execution is not painted red as "slow": bash commands regularly outlive 8s
@@ -281,6 +283,10 @@ export interface SpinnerFormatOptions {
   model?: string
   /** The tasks a blocking wait is on: named on the row, timed by their runtime. */
   awaitedTasks?: AwaitedTasks
+  /** High-level live phase focus from `update_focus` (overrides low-level tool action). */
+  focusLabel?: string
+  /** Inline checklist progress summary prefixed before the action label (e.g. `0/5 steps`). */
+  stepPrefix?: string
 }
 
 /** Surface-independent status and metrics. Only the terminal adds animation and key hints. */
@@ -302,14 +308,15 @@ export function spinnerDescription(
     ? humanDuration(options.awaitedTasks.elapsedMs) : undefined
   const slow = presentation.allowSlowWarning && isSlow(state, now)
 
-  const action = state.toolName ? toolActionLabel(state.toolName) : 'Working'
+  const focus = options.focusLabel?.trim()
+  const action = focus || (state.toolName ? toolActionLabel(state.toolName) : 'Working')
   let label: string
   switch (state.phase) {
     case 'executing':
       label = slow ? `${action} slow…` : `${action}…`
       break
     case 'waiting':
-      label = slow ? 'LLM slow…' : 'Waiting for model…'
+      label = focus ? `${focus}…` : (slow ? 'LLM slow…' : 'Waiting for model…')
       break
     case 'quota_waiting': {
       const seconds = Math.max(0, Math.ceil(((state.waitRetryAt ?? now) - now) / 1000))
@@ -373,9 +380,19 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
   const char = SPINNER_FRAMES[state.frame]!
   const interruptHint = options.hideInteractionHint ? '' : confirmationHintAnsi(presentation.hint, presentation.confirmationPending)
 
-  const content = slow
-    ? `\x1b[31m${char}\x1b[0m \x1b[31m${label}\x1b[0m\x1b[2m (${detail})`
-    : `\x1b[36m${char}\x1b[0m ${glimmerText(label, state.glimmerPos)}\x1b[2m (${detail})`
+  const stepPrefix = options.stepPrefix?.trim()
+  let content: string
+  if (stepPrefix) {
+    const stepChar = STEP_SPINNER_FRAMES[state.frame % STEP_SPINNER_FRAMES.length]!
+    const headline = `${stepPrefix} · ${label}`
+    content = slow
+      ? `\x1b[31m${stepChar}\x1b[0m  \x1b[31m${headline}\x1b[0m\x1b[2m (${detail})`
+      : `${stepChar}  ${stepGlimmerText(headline, state.glimmerPos)}\x1b[2m (${detail})`
+  } else {
+    content = slow
+      ? `\x1b[31m${char}\x1b[0m \x1b[31m${label}\x1b[0m\x1b[2m (${detail})`
+      : `\x1b[36m${char}\x1b[0m ${glimmerText(label, state.glimmerPos)}\x1b[2m (${detail})`
+  }
   if (options.columns === undefined) return `${content}${interruptHint}\x1b[0m`
   const columns = Number.isFinite(options.columns) ? Math.max(1, Math.floor(options.columns)) : 80
   const hintWidth = visibleWidth(interruptHint)
@@ -385,6 +402,18 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
     return `${truncateAnsiToWidth(content, columns - hintWidth)}${interruptHint}\x1b[0m`
   }
   return truncateAnsiToWidth(`${content}${interruptHint}\x1b[0m`, columns)
+}
+
+function stepGlimmerText(text: string, pos: number): string {
+  const chalk = getChalk()
+  const highlight = chalk.hex(getTheme().brandHex)
+  const start = pos - 1
+  const end = pos + 1
+  let result = ''
+  for (let i = 0; i < text.length; i++) {
+    result += i >= start && i <= end ? highlight(text[i]!) : `\x1b[2m${text[i]}\x1b[0m`
+  }
+  return result
 }
 
 function glimmerText(text: string, pos: number): string {

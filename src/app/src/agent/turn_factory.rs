@@ -39,15 +39,27 @@ impl TurnFactory for AgentTurnFactory {
         start: runtime::SegmentStart,
         allow_handoff: bool,
     ) -> Result<runtime::Segment> {
-        let (llm, previous_llm, input, resume) = match start {
-            runtime::SegmentStart::Prompt(input) => {
-                (self.llm.clone(), self.previous_llm.clone(), input, false)
-            }
+        let (llm, previous_llm, input, resume, submitted_messages) = match start {
+            runtime::SegmentStart::Prompt(input) => (
+                self.llm.clone(),
+                self.previous_llm.clone(),
+                input,
+                false,
+                None,
+            ),
             runtime::SegmentStart::Resume(transition) => (
                 transition.llm,
                 Some(transition.previous_llm),
                 Vec::new(),
                 true,
+                None,
+            ),
+            runtime::SegmentStart::Drained { llm, messages } => (
+                *llm,
+                self.previous_llm.clone(),
+                Vec::new(),
+                true,
+                Some(messages),
             ),
         };
         let handoff = self
@@ -77,6 +89,10 @@ impl TurnFactory for AgentTurnFactory {
                 resume,
             )
             .await?;
+        if let Some(messages) = submitted_messages {
+            turn.resume = false;
+            turn.submitted_messages = Some(messages);
+        }
         if self.live_thinking {
             let selection = self.selection.clone();
             let pinned = llm.clone();

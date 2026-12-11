@@ -172,6 +172,7 @@ async fn only_tasks_unknown_to_this_process_are_orphans() -> TestResult {
             command,
             command_text: "printf done".into(),
             description: None,
+            origin: Default::default(),
             tool_call_id: "fixture".into(),
             cwd: dir.path().to_path_buf(),
             timeout: std::time::Duration::from_secs(3),
@@ -179,6 +180,8 @@ async fn only_tasks_unknown_to_this_process_are_orphans() -> TestResult {
             tail_bytes: 4096,
             background_reason: Some(evot_engine::tools::BackgroundReason::Explicit),
             background_on_timeout: true,
+            is_daemon: false,
+            notification_timeout: None,
         })
         .await?;
     manager

@@ -13,6 +13,7 @@ pub use crate::agent::models::PinOutcome;
 pub use crate::agent::models::SelectionReload;
 pub use crate::agent::Agent;
 pub use crate::agent::BackgroundReason;
+pub use crate::agent::BackgroundWakeHandler;
 pub use crate::agent::ForkRequest;
 pub use crate::agent::ForkedAgent;
 pub use crate::agent::HostTools;

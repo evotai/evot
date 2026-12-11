@@ -355,6 +355,22 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
     }
     if (modelText === null) {
       deps.slashCtl.handleSlashInput(input)
+    } else if (!st.logMode && !imageBlocks && input.startsWith('!') && input.slice(1).trim().length > 0) {
+      // User-initiated `!command` runs locally in the background without burning
+      // an LLM turn, appearing in the inline active items tray & `/tasks` as `Type: User`.
+      const cmd = input.slice(1).trim()
+      deps.scrollback.commitSystem('sys-user-shell', `  ! ${cmd}`)
+      void deps.backgroundTerminals.startUserCommand(cmd).then(started => {
+        if (!started && !st.destroyed) {
+          deps.scrollback.commitSystem('sys-user-shell-err', '  Start a session first to run ! background commands.')
+          deps.renderer.requestRender()
+        }
+      }).catch(err => {
+        if (!st.destroyed) {
+          deps.scrollback.commitSystem('sys-user-shell-err', `  ! command failed: ${errorText(err)}`)
+          deps.renderer.requestRender()
+        }
+      })
     } else if (st.logMode) {
       // Preserve structured content on the initial fork query as on follow-ups.
       deps.slashCtl.runLogQuery(st.logMode, imageBlocks ? '' : modelText, imageBlocks ? JSON.stringify(imageBlocks) : undefined)

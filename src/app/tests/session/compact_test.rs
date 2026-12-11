@@ -44,6 +44,7 @@ async fn compact_session_persists_structured_item_with_summary_override() -> Tes
             summary_override: Some("LLM supplied summary".into()),
             summarizer: None,
             observer: None,
+            auxiliary_snapshot: None,
             settings: CompactSettings {
                 keep_recent_tokens: KEEP_RECENT_TOKENS,
                 context_window: 0,
@@ -210,6 +211,7 @@ async fn compact_after_clear_does_not_inherit_previous_summary() -> TestResult {
             summary_override: None,
             summarizer: None,
             observer: None,
+            auxiliary_snapshot: None,
             settings: CompactSettings {
                 keep_recent_tokens: KEEP_RECENT_TOKENS,
                 context_window: 0,
@@ -256,6 +258,7 @@ async fn compact_context_view_uses_latest_compact_boundary() -> TestResult {
             summary_override: Some("summary one".into()),
             summarizer: None,
             observer: None,
+            auxiliary_snapshot: None,
             settings: CompactSettings {
                 keep_recent_tokens: KEEP_RECENT_TOKENS,
                 context_window: 0,

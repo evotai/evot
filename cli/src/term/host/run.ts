@@ -12,6 +12,8 @@ import type { SessionTranscriptSync } from '../app/session/session-sync.js'
 import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { ShareNotices } from '../../session/share-notices.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
+import { advanceLiveProgress, isStepTrayOpen, type LiveProgressTracker } from '../app/progress/step-tray.js'
+import { assistantToolCalls } from '../app/run/assistant-content.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { RunInteraction, RunInteractionInput } from '../app/run/run-interaction.js'
@@ -231,7 +233,19 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // Notification-only wakeups continue the same user task; don't hide its
     // newly completed background work when the engine reads the result.
     const newPrompt = Boolean(text || contentJson || prebuiltStream)
-    if (newPrompt) deps.backgroundTerminals.beginRun()
+    if (newPrompt) {
+      if (!isStepTrayOpen(st.liveSteps, true)) {
+        st.liveSteps = []
+      }
+      st.liveFocus = null
+      deps.backgroundTerminals.beginRun()
+    }
+    let progressTracker: LiveProgressTracker = {
+      baseSteps: st.liveSteps,
+      baseFocus: st.liveFocus,
+      steps: st.liveSteps,
+      focus: st.liveFocus,
+    }
     st.composerRevision++
     const generation = beginRun(newPrompt)
     // Ordinary interactive turns can create a sandbox; an interrupted turn
@@ -376,10 +390,30 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (update.sessionRevoked) deps.cloudCtl.handleCloudSessionRevoked()
         deps.shareNotices.record(st.sessionId, update.noticeLines)
 
-        // Git commands run inside tool subprocesses. Refresh synchronously when
-        // any tool settles instead of waiting for the debounced HEAD watcher;
-        // otherwise the completed answer can still render the previous branch.
-        if (event.kind === 'tool_finished') deps.gitInfo.refresh()
+        // Sync live stepTray checklist & focus summary across both flushed
+        // turns (`committedContent`) and the active streaming assistant block.
+        if (update.committedContent.length > 0 || event.kind === 'tool_started' || event.kind === 'tool_finished') {
+          const next = advanceLiveProgress(
+            progressTracker,
+            update.committedContent,
+            st.streamMachine?.appState.currentAssistantContent ?? [],
+          )
+          if (next !== progressTracker) {
+            progressTracker = next
+            const changed = next.steps !== st.liveSteps || next.focus !== st.liveFocus
+            st.liveSteps = next.steps
+            st.liveFocus = next.focus
+            if (changed) deps.renderer.requestRender()
+          }
+        }
+
+        // Git commands and background tasks can change inside tool subprocesses.
+        // Refresh synchronously when any tool settles so the git branch and
+        // inline active items strip appear in the same frame with zero pop-in flash.
+        if (event.kind === 'tool_finished') {
+          deps.gitInfo.refresh()
+          deps.idle.syncBackgroundNow?.()
+        }
 
         // Request re-render on each delta so streaming text appears
         if (event.kind === 'assistant_delta') {
@@ -443,11 +477,16 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // Safety net for a run that ended without run_finished/error (e.g. the
         // stream just stopped). No-op when the run already settled above.
         deps.sessionHook.settleRun()
+        // Sync background tasks & wait state BEFORE flipping `isLoading` off
+        // and rendering the post-run frame, so there is never an intermediate
+        // empty frame that collapses then pops back 500ms later.
+        deps.idle.syncBackgroundNow?.()
         deps.idle.unfreezeTerminalTitle()
         deps.queueLifecycle.settled(st.streamRef, queueChain, completed)
         st.streamRef = null
         st.pendingModelHandoff = null
         st.isLoading = false
+        st.liveFocus = null
         st.activePrompt = null
         st.conversationTail.outcome = completed ? 'Completed' : 'Run failed · see the TUI'
         st.conversationTail.finishedRound = generation + st.remoteEpoch
@@ -500,6 +539,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     deps.queueLifecycle.pause(interruptedStream)
     st.streamRef = null
     st.isLoading = false
+    st.liveFocus = null
     st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }
@@ -528,6 +568,14 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.streamMachine = flushed.state
     st.appState = flushed.state.appState
     for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
+    if (flushed.committedContent.length > 0) {
+      const next = advanceLiveProgress(
+        { baseSteps: st.liveSteps, baseFocus: st.liveFocus, steps: st.liveSteps, focus: st.liveFocus },
+        flushed.committedContent,
+        [],
+      )
+      st.liveSteps = next.steps
+    }
     deps.scrollback.commitFlushResult(flushed)
   }
 
@@ -553,6 +601,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.streamRef = null
     st.pendingModelHandoff = null
     st.isLoading = false
+    st.liveFocus = null
     st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }
@@ -567,6 +616,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     deps.scrollback.commitRunFooter()
     deps.sessionSync?.absorbAfterInterrupt(st.sessionId)
     if (st.sessionId) deps.peerSync?.bind(st.sessionId)
+    deps.idle.syncBackgroundNow?.()
     deps.backgroundTerminals.parkUntilBackground()
     deps.sessionHook.settleRun()
   }

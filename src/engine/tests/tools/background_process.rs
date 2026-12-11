@@ -3,14 +3,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use evotengine::tools::normalize_step_title;
 use evotengine::tools::task_label;
 use evotengine::tools::BackgroundReason;
 use evotengine::tools::BashTool;
 use evotengine::tools::ProcessManager;
 use evotengine::tools::ProcessStatus;
+use evotengine::tools::ScheduleTimerTool;
 use evotengine::tools::StallPolicy;
+use evotengine::tools::TaskKind;
+use evotengine::tools::TaskListTool;
+use evotengine::tools::TaskOrigin;
 use evotengine::tools::TaskOutputTool;
 use evotengine::tools::TaskStopTool;
+use evotengine::tools::UpdateFocusTool;
+use evotengine::tools::UpdateStepsTool;
 use evotengine::types::AgentTool;
 use evotengine::types::Content;
 use evotengine::types::ToolContext;
@@ -50,17 +57,22 @@ pub fn text(result: &evotengine::ToolResult) -> String {
         .join("\n")
 }
 
-/// Contract used by historical CLI readers: field order and a one-line summary
-/// remain unchanged. Only the summary's free-form text gains the task purpose.
+/// Contract used by CLI readers: leading header fields and one-line summary
+/// remain in fixed order, with an optional additive `<output>...</output>`
+/// preview block before `</task-notification>`.
 fn strict_legacy_notification(text: &str) -> Result<&str, Box<dyn Error>> {
     let lines: Vec<_> = text.trim_end().lines().collect();
-    assert_eq!(lines.len(), 7, "{text}");
+    assert!(lines.len() >= 7, "{text}");
     assert_eq!(lines[0], "<task-notification>");
     assert!(lines[1].starts_with("<task-id>") && lines[1].ends_with("</task-id>"));
     assert_eq!(lines[2], "<status>completed</status>");
     assert_eq!(lines[3], "<exit-code>0</exit-code>");
     assert!(lines[5].starts_with("<output-file>") && lines[5].ends_with("</output-file>"));
-    assert_eq!(lines[6], "</task-notification>");
+    assert_eq!(*lines.last().unwrap(), "</task-notification>");
+    if lines.len() > 7 {
+        assert_eq!(lines[6], "<output>");
+        assert_eq!(lines[lines.len() - 2], "</output>");
+    }
     let summary = lines[4]
         .strip_prefix("<summary>")
         .and_then(|text| text.strip_suffix("</summary>"))
@@ -2982,6 +2994,7 @@ fn every_background_reason_serializes_under_the_name_the_tui_matches() {
         (BackgroundReason::TimeoutElapsed, "timeout_elapsed"),
         (BackgroundReason::UserRequested, "user_requested"),
         (BackgroundReason::MessageDelivery, "message_delivery"),
+        (BackgroundReason::TaskNotification, "task_notification"),
     ] {
         let encoded = match serde_json::to_string(&reason) {
             Ok(encoded) => encoded,
@@ -3188,9 +3201,9 @@ async fn the_running_limit_tells_the_model_how_to_free_a_slot() -> Result<(), Bo
 }
 
 #[tokio::test]
-async fn a_second_explicit_background_task_is_refused() -> Result<(), Box<dyn Error>> {
-    // One deliberate background task at a time. The refusal has to name the way
-    // out, or the model is left with a wall: wait, stop, or run it inline.
+async fn multiple_explicit_background_tasks_run_concurrently() -> Result<(), Box<dyn Error>> {
+    // Multiple independent background tasks (e.g. concurrent remote jobs) can
+    // launch side-by-side via `run_in_background: true`, matching agy CLI.
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
@@ -3203,29 +3216,22 @@ async fn a_second_explicit_background_task_is_refused() -> Result<(), Box<dyn Er
         .await?;
     let first_id = task_id(&first)?.to_string();
 
-    let refused = bash
+    let second = bash
         .execute(
             serde_json::json!({ "command": "sleep 30", "run_in_background": true }),
             context("bash", dir.path()),
         )
-        .await;
-    let message = match refused {
-        Err(error) => error.to_string(),
-        Ok(_) => return Err("a second explicit background task must be refused".into()),
-    };
-    assert!(
-        message.contains("task_output") && message.contains("task_stop"),
-        "the refusal must name how to proceed, got: {message}",
-    );
+        .await?;
+    let second_id = task_id(&second)?.to_string();
+    assert_ne!(first_id, second_id);
 
-    // The refusal must not disturb the task already running.
-    let snapshot = manager
-        .snapshot(&first_id)
-        .ok_or("first task disappeared")?;
-    assert_eq!(
-        snapshot.status,
-        ProcessStatus::RunningBackground(BackgroundReason::Explicit),
-    );
+    for id in [&first_id, &second_id] {
+        let snapshot = manager.snapshot(id).ok_or("task disappeared")?;
+        assert_eq!(
+            snapshot.status,
+            ProcessStatus::RunningBackground(BackgroundReason::Explicit),
+        );
+    }
 
     manager.terminate_all_and_wait(Duration::from_secs(5)).await;
     Ok(())
@@ -3474,4 +3480,1019 @@ fn stall_detection_is_on_by_default_and_runtime_owned() {
     );
     assert_eq!(StallPolicy::DEFAULT.quiet, Duration::from_secs(10 * 60));
     assert_eq!(StallPolicy::DEFAULT.hard_cap, Duration::from_secs(30 * 60));
+}
+
+#[tokio::test]
+async fn schedule_timer_fires_and_queues_wakeup_notification() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let tool = ScheduleTimerTool::new(manager.clone());
+
+    let result = tool
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 1,
+                "prompt": "Check deployment status",
+                "cancel_on": "never"
+            }),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let id = task_id(&result)?.to_string();
+    assert_eq!(result.details["kind"], "timer");
+    assert_eq!(result.details["command"], "1s timer");
+
+    let summary = manager.summary(&id).ok_or("missing timer summary")?;
+    assert_eq!(summary.kind, TaskKind::Timer);
+    assert!(summary.started_at_ms > 0);
+    assert_eq!(summary.timer_duration, Some(Duration::from_secs(1)));
+    assert_eq!(summary.timer_condition.as_deref(), Some("never"));
+    assert_eq!(
+        summary.timer_prompt.as_deref(),
+        Some("Check deployment status")
+    );
+
+    // Wait for natural expiry.
+    let final_snap = manager
+        .wait(&id, Duration::from_secs(3))
+        .await
+        .ok_or("missing final snap")?;
+    assert_eq!(final_snap.status, ProcessStatus::Completed);
+    assert_eq!(manager.pending_wake_notifications(), 1);
+
+    let notes = manager.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("Timer \"1s timer\" fired"),
+        "got: {}",
+        notes[0]
+    );
+    assert!(
+        notes[0].contains("Check deployment status"),
+        "got: {}",
+        notes[0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn schedule_timer_cancel_on_any_cancels_silently_when_shell_finishes(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let timer_tool = ScheduleTimerTool::new(manager.clone());
+
+    let started = bash
+        .execute(
+            serde_json::json!({"command": "sleep 0.25; echo ok", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&started)?.to_string();
+    assert!(
+        manager
+            .summary(&shell_id)
+            .ok_or("missing shell")?
+            .started_at_ms
+            > 0
+    );
+
+    let scheduled = timer_tool
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 60,
+                "prompt": "Check stalled build",
+                "cancel_on": "any"
+            }),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let timer_id = task_id(&scheduled)?.to_string();
+
+    // Wait for the shell to complete; timer must cancel early with NO extra notification.
+    manager.wait(&shell_id, Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let timer_snap = manager.snapshot(&timer_id).ok_or("missing timer")?;
+    assert_eq!(timer_snap.status, ProcessStatus::Killed);
+    assert!(!timer_snap.stopped_by_user);
+
+    // Only the shell completion notification is queued (no duplicate timer cancel notice).
+    let notes = manager.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains(&shell_id), "got: {}", notes[0]);
+    assert!(!notes[0].contains(&timer_id), "got: {}", notes[0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result<(), Box<dyn Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let timer_tool = ScheduleTimerTool::new(manager.clone());
+    let stop_tool = TaskStopTool::new(manager.clone());
+
+    let s1 = bash
+        .execute(
+            serde_json::json!({"command": "sleep 0.25", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let id1 = task_id(&s1)?.to_string();
+
+    // Start a second concurrent background shell via foreground yield so both
+    // shells run together while respecting BashTool's explicit-bg policy.
+    let yielding_bash = BashTool::new()
+        .with_process_manager(manager.clone())
+        .with_foreground_wait(Duration::from_millis(20));
+    let s2 = yielding_bash
+        .execute(
+            serde_json::json!({"command": "sleep 30"}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let id2 = task_id(&s2)?.to_string();
+
+    // Bind timer to s2 only.
+    let t2 = timer_tool
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 120,
+                "prompt": "Check s2",
+                "cancel_on": id2
+            }),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let timer2_id = task_id(&t2)?.to_string();
+
+    // Overlapping `any` or duplicate `id2` timer must be rejected.
+    let dup_any = timer_tool
+        .execute(
+            serde_json::json!({"duration_seconds": 60, "prompt": "dup", "cancel_on": "any"}),
+            context("schedule_timer", dir.path()),
+        )
+        .await;
+    assert!(dup_any.is_err());
+
+    let dup_id2 = timer_tool
+        .execute(
+            serde_json::json!({"duration_seconds": 60, "prompt": "dup", "cancel_on": id2}),
+            context("schedule_timer", dir.path()),
+        )
+        .await;
+    assert!(dup_id2.is_err());
+
+    // Unconditional `never` timer is allowed alongside conditional timer.
+    let t_never = timer_tool
+        .execute(
+            serde_json::json!({"duration_seconds": 120, "prompt": "Unconditional", "cancel_on": "never"}),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let never_id = task_id(&t_never)?.to_string();
+
+    // s1 finishing must NOT cancel timer bound to s2 or unconditional timer.
+    manager.wait(&id1, Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!manager
+        .snapshot(&timer2_id)
+        .ok_or("missing t2")?
+        .status
+        .is_terminal());
+    assert!(!manager
+        .snapshot(&never_id)
+        .ok_or("missing never")?
+        .status
+        .is_terminal());
+
+    // Active timers must NOT block starting an explicit background shell.
+    let s3 = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let id3 = task_id(&s3)?.to_string();
+    manager.stop(&id3).await;
+
+    // Stopping timer via task_stop succeeds cleanly.
+    let stopped = stop_tool
+        .execute(
+            serde_json::json!({"task_id": never_id}),
+            context("task_stop", dir.path()),
+        )
+        .await?;
+    assert_eq!(stopped.details["kind"], "timer");
+    assert_eq!(stopped.details["status"], "killed");
+
+    // Stopping s2 cancels timer2 cleanly (or user stopping timer2 records stopped_by_user).
+    let cancelled_by_user = manager.stop_by_user(&timer2_id).await.ok_or("missing t2")?;
+    assert_eq!(cancelled_by_user.status, ProcessStatus::Killed);
+    assert!(cancelled_by_user.stopped_by_user);
+
+    manager.stop(&id2).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_nudge_fires_when_background_shell_runs_without_timer() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(80)));
+    let bash = BashTool::new().with_process_manager(manager.clone());
+
+    let started = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&started)?.to_string();
+
+    manager.maybe_start_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(180)).await;
+
+    assert_eq!(manager.pending_wake_notifications(), 1);
+    let notes = manager.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("[Notice] The conversation has been idle for"),
+        "got: {}",
+        notes[0]
+    );
+    assert!(
+        notes[0].contains("background tasks still running"),
+        "got: {}",
+        notes[0]
+    );
+
+    manager.stop(&shell_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_nudge_defers_while_schedule_timer_is_active_and_fires_after_cancel(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(80)));
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let timer_tool = ScheduleTimerTool::new(manager.clone());
+
+    let started = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&started)?.to_string();
+
+    let scheduled = timer_tool
+        .execute(
+            serde_json::json!({"duration_seconds": 60, "prompt": "explicit check", "cancel_on": "any"}),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let timer_id = task_id(&scheduled)?.to_string();
+
+    manager.maybe_start_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    // Active explicit timer suppresses passive idle nudge.
+    assert_eq!(manager.pending_wake_notifications(), 0);
+
+    // Once the explicit timer is cancelled, the next idle window fires the nudge.
+    manager.stop(&timer_id).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    assert_eq!(manager.pending_wake_notifications(), 1);
+    let notes = manager.take_notifications();
+    assert!(notes[0].contains("[Notice] The conversation has been idle for"));
+
+    manager.stop(&shell_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stop_idle_nudge_cancels_pending_nudge_on_new_turn() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(120)));
+    let bash = BashTool::new().with_process_manager(manager.clone());
+
+    let started = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&started)?.to_string();
+
+    manager.maybe_start_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    manager.stop_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    assert_eq!(manager.pending_wake_notifications(), 0);
+    manager.stop(&shell_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completion_notification_embeds_output_and_middle_truncates_large_output(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+
+    // Short output is embedded verbatim so the model needs 0 extra tool calls.
+    let short = bash
+        .execute(
+            serde_json::json!({"command": "echo 'SWAP OK 42 rows'", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let short_id = task_id(&short)?.to_string();
+    manager.wait(&short_id, Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let notes = manager.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("<output>"), "got: {}", notes[0]);
+    assert!(notes[0].contains("SWAP OK 42 rows"), "got: {}", notes[0]);
+
+    // Large output is middle-truncated while preserving both head and tail.
+    let big = bash
+        .execute(
+            serde_json::json!({
+                "command": "printf 'HEAD_MARKER\\n'; python3 -c \"print('x'*10000)\"; printf 'TAIL_MARKER\\n'",
+                "run_in_background": true
+            }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let big_id = task_id(&big)?.to_string();
+    manager.wait(&big_id, Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let notes = manager.take_notifications();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("HEAD_MARKER"), "got: {}", notes[0]);
+    assert!(notes[0].contains("TAIL_MARKER"), "got: {}", notes[0]);
+    assert!(
+        notes[0].contains("from the middle of the output"),
+        "got: {}",
+        notes[0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn task_list_and_user_origin_background_tasks_work() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let timer_tool = ScheduleTimerTool::new(manager.clone());
+    let list_tool = TaskListTool::new(manager.clone());
+
+    let agent_task = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "description": "recluster job", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let agent_id = task_id(&agent_task)?.to_string();
+
+    let user_summary = manager
+        .start_user_command(
+            "echo user-local".into(),
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+        )
+        .await?;
+    assert_eq!(user_summary.origin, TaskOrigin::User);
+    manager
+        .wait(&user_summary.task_id, Duration::from_secs(3))
+        .await;
+    // User `!cmd` does not queue an LLM wakeup notification.
+    assert_eq!(manager.pending_wake_notifications(), 0);
+
+    let scheduled = timer_tool
+        .execute(
+            serde_json::json!({"duration_seconds": 300, "prompt": "check", "cancel_on": "any"}),
+            context("schedule_timer", dir.path()),
+        )
+        .await?;
+    let timer_id = task_id(&scheduled)?.to_string();
+
+    let listed = list_tool
+        .execute(serde_json::json!({}), context("task_list", dir.path()))
+        .await?;
+    let body = text(&listed);
+    assert!(body.contains(&agent_id), "got: {body}");
+    assert!(body.contains(&timer_id), "got: {body}");
+    assert!(!body.contains(&user_summary.task_id), "got: {body}");
+
+    let listed_all = list_tool
+        .execute(
+            serde_json::json!({"include_recent": true}),
+            context("task_list", dir.path()),
+        )
+        .await?;
+    assert!(text(&listed_all).contains(&user_summary.task_id));
+
+    manager.terminate_all_and_wait(Duration::from_secs(5)).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_steps_and_update_focus_validate_and_normalize() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let steps_tool = UpdateStepsTool::new(true);
+    let focus_tool = UpdateFocusTool::new();
+
+    assert_eq!(
+        normalize_step_title("Step 2:  Build   binary "),
+        "Build binary"
+    );
+    assert_eq!(normalize_step_title("0.1 Inspect schema"), "Inspect schema");
+    assert_eq!(normalize_step_title("P0: Fix race"), "Fix race");
+    assert_eq!(normalize_step_title("1. Merge branch"), "Merge branch");
+
+    let res = steps_tool
+        .execute(
+            serde_json::json!({
+                "steps": [
+                    { "title": "1. Inspect schema", "status": "done" },
+                    { "title": "Step 2: Run migration", "status": "in_progress" },
+                    { "title": "Verify results", "status": "pending" }
+                ]
+            }),
+            context("update_steps", dir.path()),
+        )
+        .await?;
+    assert_eq!(text(&res), "OK");
+    assert_eq!(res.details["steps"][0]["title"], "Inspect schema");
+    assert_eq!(res.details["steps"][1]["title"], "Run migration");
+
+    // Reject empty steps and >12 steps.
+    assert!(steps_tool
+        .execute(
+            serde_json::json!({"steps": []}),
+            context("update_steps", dir.path())
+        )
+        .await
+        .is_err());
+    let too_many = vec![serde_json::json!({"title": "a", "status": "pending"}); 13];
+    assert!(steps_tool
+        .execute(
+            serde_json::json!({"steps": too_many}),
+            context("update_steps", dir.path())
+        )
+        .await
+        .is_err());
+
+    let focus = focus_tool
+        .execute(
+            serde_json::json!({"focus": "  Inspecting   auth   flow  "}),
+            context("update_focus", dir.path()),
+        )
+        .await?;
+    assert_eq!(text(&focus), "OK");
+    assert_eq!(focus.details["focus"], "Inspecting auth flow");
+    assert!(focus_tool
+        .execute(
+            serde_json::json!({"focus": "   "}),
+            context("update_focus", dir.path())
+        )
+        .await
+        .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn notification_lists_remaining_agent_tasks_at_drain_time_and_formats_compaction_snapshot(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+
+    let spawn_bg = |cmd: &str, desc: &str| {
+        let manager = manager.clone();
+        let cwd = dir.path().to_path_buf();
+        let out = dir.path().to_path_buf();
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(cmd);
+        let cmd_text = cmd.to_string();
+        let desc = desc.to_string();
+        async move {
+            manager
+                .start(evotengine::tools::process::StartProcess {
+                    command,
+                    command_text: cmd_text,
+                    description: Some(desc),
+                    origin: TaskOrigin::Agent,
+                    tool_call_id: "call".into(),
+                    cwd,
+                    timeout: Duration::from_secs(30),
+                    output_dir: out,
+                    tail_bytes: 8192,
+                    background_reason: Some(BackgroundReason::Explicit),
+                    background_on_timeout: true,
+                    is_daemon: false,
+                    notification_timeout: None,
+                })
+                .await
+        }
+    };
+
+    let t1 = spawn_bg("echo t1-done", "Fast task").await?;
+    let t2 = spawn_bg("sleep 30", "Slow build <alpha>").await?;
+    let t3 = spawn_bg("sleep 30", "Slow tests").await?;
+    let user_task = manager
+        .start_user_command(
+            "sleep 30".into(),
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+        )
+        .await?;
+
+    let waited = manager.wait(&t1, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(waited.status, ProcessStatus::Completed);
+
+    let notifications = manager.take_notifications();
+    assert_eq!(notifications.len(), 1, "{notifications:?}");
+    let body = &notifications[0];
+    assert!(body.starts_with("<task-notification>\n<task-id>"));
+    assert!(body.ends_with("</task-notification>"));
+    assert_eq!(body.matches("<task-notification>").count(), 1);
+    assert_eq!(body.matches("</task-notification>").count(), 1);
+    assert_eq!(body.matches("<task-id>").count(), 1);
+    assert_eq!(body.matches("<status>").count(), 1);
+    assert!(body.contains("<remaining-tasks count=\"2\">"), "{body}");
+    assert!(body.contains(&t2), "{body}");
+    assert!(body.contains(&t3), "{body}");
+    assert!(body.contains("Slow build alpha"), "{body}");
+    assert!(!body.contains(&user_task.task_id), "{body}");
+
+    let snapshot = manager
+        .format_running_tasks_snapshot()
+        .expect("running tasks snapshot should be present");
+    assert!(
+        snapshot.starts_with("# Running Background Tasks"),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains(&t2), "{snapshot}");
+    assert!(snapshot.contains(&t3), "{snapshot}");
+    assert!(!snapshot.contains(&user_task.task_id), "{snapshot}");
+
+    let _ = manager.stop(&t2).await;
+    let _ = manager.stop(&t3).await;
+    let _ = manager.stop(&user_task.task_id).await;
+    let _ = manager.take_notifications();
+    assert!(manager.format_running_tasks_snapshot().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_task_output_yields_when_sibling_background_task_finishes(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+
+    let spawn_bg = |cmd: &str, desc: &str| {
+        let manager = manager.clone();
+        let cwd = dir.path().to_path_buf();
+        let out = dir.path().to_path_buf();
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(cmd);
+        let cmd_text = cmd.to_string();
+        let desc = desc.to_string();
+        async move {
+            manager
+                .start(evotengine::tools::process::StartProcess {
+                    command,
+                    command_text: cmd_text,
+                    description: Some(desc),
+                    origin: TaskOrigin::Agent,
+                    tool_call_id: "call".into(),
+                    cwd,
+                    timeout: Duration::from_secs(30),
+                    output_dir: out,
+                    tail_bytes: 8192,
+                    background_reason: Some(BackgroundReason::Explicit),
+                    background_on_timeout: true,
+                    is_daemon: false,
+                    notification_timeout: None,
+                })
+                .await
+        }
+    };
+
+    let slow = spawn_bg("sleep 30", "Slow build").await?;
+    let fast = spawn_bg("sleep 0.15; echo fast-ok", "Fast check").await?;
+    let tool = TaskOutputTool::new(manager.clone());
+    let started = Instant::now();
+    let result = tool
+        .execute(
+            serde_json::json!({ "task_id": slow, "block": true }),
+            context("task_output", dir.path()),
+        )
+        .await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "blocking wait should yield immediately once fast sibling finishes"
+    );
+    assert_eq!(result.details["retrieval_status"], "other_task_ready");
+    assert!(text(&result).contains("another background task finished"));
+    let slow_snap = manager.snapshot(&slow).ok_or("slow task missing")?;
+    assert!(!slow_snap.status.is_terminal());
+
+    let notices = manager.take_mid_turn_notifications();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&fast), "{notices:?}");
+    assert!(notices[0].contains(&slow), "{notices:?}");
+
+    let _ = manager.stop(&slow).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn notifications_sort_failures_first_defer_idle_nudge_mid_turn_and_coalesce_wakes(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+
+    let spawn_bg = |cmd: &str, desc: &str| {
+        let manager = manager.clone();
+        let cwd = dir.path().to_path_buf();
+        let out = dir.path().to_path_buf();
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(cmd);
+        let cmd_text = cmd.to_string();
+        let desc = desc.to_string();
+        async move {
+            manager
+                .start(evotengine::tools::process::StartProcess {
+                    command,
+                    command_text: cmd_text,
+                    description: Some(desc),
+                    origin: TaskOrigin::Agent,
+                    tool_call_id: "call".into(),
+                    cwd,
+                    timeout: Duration::from_secs(30),
+                    output_dir: out,
+                    tail_bytes: 8192,
+                    background_reason: Some(BackgroundReason::Explicit),
+                    background_on_timeout: true,
+                    is_daemon: false,
+                    notification_timeout: None,
+                })
+                .await
+        }
+    };
+
+    let wait_manager = manager.clone();
+    let waiter = tokio::spawn(async move {
+        wait_manager
+            .wait_for_wake_notification(Duration::from_millis(120), Duration::from_secs(5))
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    let ok_id = spawn_bg("sleep 0.04; echo green", "Green task").await?;
+    let fail_id = spawn_bg("sleep 0.09; echo boom; exit 7", "Red task").await?;
+    assert!(waiter.await?);
+    // Ensure both fast tasks are settled before asserting stable failure-first ordering.
+    let _ = manager.wait(&ok_id, Duration::from_secs(5)).await;
+    let _ = manager.wait(&fail_id, Duration::from_secs(5)).await;
+
+    let batch = manager.take_mid_turn_notifications();
+    assert_eq!(batch.len(), 2, "{batch:?}");
+    assert!(
+        batch[0].contains(&fail_id) && batch[0].contains("<status>failed</status>"),
+        "expected failure notification first: {batch:?}"
+    );
+    assert!(
+        batch[1].contains(&ok_id) && batch[1].contains("<status>completed</status>"),
+        "expected success notification second: {batch:?}"
+    );
+
+    // Passive idle nudge is `WhenIdle`: skipped by mid-turn drain, delivered at idle drain.
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(50)));
+    let slow = spawn_bg("sleep 30", "Background watcher").await?;
+    manager.maybe_start_idle_nudge();
+    assert!(
+        manager
+            .wait_for_wake_notification(Duration::ZERO, Duration::from_secs(2))
+            .await
+    );
+    assert!(manager.take_mid_turn_notifications().is_empty());
+    let idle_batch = manager.take_notifications();
+    assert_eq!(idle_batch.len(), 1, "{idle_batch:?}");
+    assert!(idle_batch[0].contains("has been idle"), "{idle_batch:?}");
+
+    let _ = manager.stop(&slow).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn foreground_bash_moves_to_background_when_sibling_task_finishes(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    let mut sibling_cmd = tokio::process::Command::new("sh");
+    sibling_cmd.arg("-c").arg("sleep 0.15; echo sibling-ok");
+    let sibling_id = manager
+        .start(evotengine::tools::process::StartProcess {
+            command: sibling_cmd,
+            command_text: "sleep 0.15; echo sibling-ok".into(),
+            description: Some("Sibling check".into()),
+            origin: TaskOrigin::Agent,
+            tool_call_id: "call-sibling".into(),
+            cwd: dir.path().to_path_buf(),
+            timeout: Duration::from_secs(30),
+            output_dir: dir.path().to_path_buf(),
+            tail_bytes: 8192,
+            background_reason: Some(BackgroundReason::Explicit),
+            background_on_timeout: true,
+            is_daemon: false,
+            notification_timeout: None,
+        })
+        .await?;
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let started = Instant::now();
+    let result = bash
+        .execute(
+            serde_json::json!({ "command": "sleep 30" }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "foreground bash should hand off to background once sibling completes"
+    );
+    assert_eq!(result.details["backgrounded"], true);
+    assert_eq!(result.details["background_reason"], "task_notification");
+    let fg_id = result.details["task_id"]
+        .as_str()
+        .ok_or("missing task_id")?
+        .to_string();
+    let fg_snap = manager.snapshot(&fg_id).ok_or("missing fg snapshot")?;
+    assert_eq!(
+        fg_snap.status,
+        ProcessStatus::RunningBackground(BackgroundReason::TaskNotification)
+    );
+
+    let notices = manager.take_mid_turn_notifications();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&sibling_id), "{notices:?}");
+    assert!(notices[0].contains(&fg_id), "{notices:?}");
+
+    let _ = manager.stop(&fg_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn notification_lease_releases_on_drop_and_removes_on_ack() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg("echo leased-ok");
+    let id = manager
+        .start(evotengine::tools::process::StartProcess {
+            command: cmd,
+            command_text: "echo leased-ok".into(),
+            description: Some("Lease target".into()),
+            origin: TaskOrigin::Agent,
+            tool_call_id: "call-lease".into(),
+            cwd: dir.path().to_path_buf(),
+            timeout: Duration::from_secs(30),
+            output_dir: dir.path().to_path_buf(),
+            tail_bytes: 8192,
+            background_reason: Some(BackgroundReason::Explicit),
+            background_on_timeout: true,
+            is_daemon: false,
+            notification_timeout: None,
+        })
+        .await?;
+    let _ = manager.wait(&id, Duration::from_secs(5)).await;
+    assert_eq!(manager.pending_notifications(), 1);
+
+    let (first_texts, first_lease) = manager.lease_notifications();
+    assert_eq!(first_texts.len(), 1);
+    assert!(first_texts[0].contains(&id));
+    assert_eq!(manager.pending_notifications(), 0);
+    assert!(manager.take_notifications().is_empty());
+
+    // Dropping without ack returns the notification to the queue for retry.
+    drop(first_lease);
+    assert_eq!(manager.pending_notifications(), 1);
+
+    let (second_texts, second_lease) = manager.lease_notifications();
+    assert_eq!(second_texts.len(), 1);
+    assert!(second_texts[0].contains(&id));
+    second_lease.ack();
+    assert_eq!(manager.pending_notifications(), 0);
+
+    // Checklist notification sync guideline lives on UpdateStepsTool using the tool-ref alias token.
+    let steps_tool = evotengine::tools::UpdateStepsTool::new(true);
+    assert!(steps_tool
+        .prompt_guidelines()
+        .iter()
+        .any(|line| line.contains("{{update_steps}}") && line.contains("<task-notification>")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn daemon_tasks_do_not_block_turn_or_trigger_idle_nudge_or_watchdog(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(50)));
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": "sleep 30",
+                "description": "Local dev server",
+                "wait_ms_before_async": 0,
+                "is_daemon": true,
+                "notification_timeout_seconds": 1
+            }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    assert_eq!(result.details["backgrounded"], true);
+    assert_eq!(result.details["is_daemon"], true);
+    assert!(result.details["notification_timeout_seconds"].is_null());
+    let daemon_id = result.details["task_id"]
+        .as_str()
+        .ok_or("missing daemon task_id")?
+        .to_string();
+
+    // Daemons do not count as finite running agent tasks and do not trigger idle nudges.
+    assert!(!manager.has_running_agent_tasks());
+    manager.maybe_start_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(manager.pending_notifications(), 0);
+
+    // task_list still surfaces the daemon explicitly.
+    let list_tool = evotengine::tools::TaskListTool::new(manager.clone());
+    let listed = list_tool
+        .execute(serde_json::json!({}), context("task_list", dir.path()))
+        .await?;
+    assert!(text(&listed).contains("[daemon/agent]"));
+    assert_eq!(listed.details["tasks"][0]["is_daemon"], true);
+
+    let _ = manager.stop(&daemon_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn notification_timeout_emits_still_running_without_losing_completion(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg("echo building; sleep 0.35; echo all-done");
+    let task_id = manager
+        .start(evotengine::tools::process::StartProcess {
+            command: cmd,
+            command_text: "echo building; sleep 0.35; echo all-done".into(),
+            description: Some("Slow build".into()),
+            origin: TaskOrigin::Agent,
+            tool_call_id: "call-watchdog".into(),
+            cwd: dir.path().to_path_buf(),
+            timeout: Duration::from_secs(30),
+            output_dir: dir.path().to_path_buf(),
+            tail_bytes: 8192,
+            background_reason: Some(BackgroundReason::Explicit),
+            background_on_timeout: true,
+            is_daemon: false,
+            notification_timeout: Some(Duration::from_millis(100)),
+        })
+        .await?;
+
+    assert!(
+        manager
+            .wait_for_wake_notification(Duration::ZERO, Duration::from_secs(2))
+            .await
+    );
+    let mid = manager.take_mid_turn_notifications();
+    assert_eq!(mid.len(), 1, "{mid:?}");
+    assert!(
+        mid[0].contains("Background command is still running after")
+            && mid[0].contains(&task_id)
+            && mid[0].contains("building"),
+        "{mid:?}"
+    );
+
+    // Completion notification must still arrive after the still-running alert was acked.
+    let final_snap = manager
+        .wait(&task_id, Duration::from_secs(5))
+        .await
+        .ok_or("missing final snapshot")?;
+    assert_eq!(final_snap.status, ProcessStatus::Completed);
+    let done = manager.take_mid_turn_notifications();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(
+        done[0].contains("<status>completed</status>") && done[0].contains("all-done"),
+        "{done:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_for_input_detection_and_task_send_input_roundtrip() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_input_prompt_quiet_duration(Duration::from_millis(80));
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let started = bash
+        .execute(
+            serde_json::json!({
+                "command": "printf 'Proceed? [y/N] '; read ans; echo \"got: $ans\"",
+                "description": "Interactive prompt",
+                "wait_ms_before_async": 0
+            }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let task_id = started.details["task_id"]
+        .as_str()
+        .ok_or("missing task_id")?
+        .to_string();
+
+    assert!(
+        manager
+            .wait_for_wake_notification(Duration::ZERO, Duration::from_secs(3))
+            .await
+    );
+    let prompt_notices = manager.take_mid_turn_notifications();
+    assert_eq!(prompt_notices.len(), 1, "{prompt_notices:?}");
+    assert!(
+        prompt_notices[0].contains("<status>waiting_for_input</status>")
+            && prompt_notices[0].contains("Proceed? [y/N]"),
+        "{prompt_notices:?}"
+    );
+    let summary = manager.summary(&task_id).ok_or("missing summary")?;
+    assert_eq!(summary.waiting_for_input.as_deref(), Some("Proceed? [y/N]"));
+
+    let send_tool = evotengine::tools::TaskSendInputTool::new(manager.clone());
+    let sent = send_tool
+        .execute(
+            serde_json::json!({
+                "task_id": task_id,
+                "input": "yes\n",
+                "close_stdin": true
+            }),
+            context("task_send_input", dir.path()),
+        )
+        .await?;
+    assert_eq!(sent.details["bytes_written"], 4);
+    assert_eq!(sent.details["close_stdin"], true);
+
+    let done = manager
+        .wait(&task_id, Duration::from_secs(5))
+        .await
+        .ok_or("missing completed snapshot")?;
+    assert_eq!(done.status, ProcessStatus::Completed);
+    assert!(done.output.contains("got: yes"), "output={:?}", done.output);
+    assert!(done.waiting_for_input.is_none());
+    Ok(())
+}
+
+#[test]
+fn input_prompt_detector_matches_interactive_prompts_and_rejects_logs() {
+    use evotengine::tools::process::detect_waiting_for_input;
+
+    assert_eq!(
+        detect_waiting_for_input("Do you want to continue? [Y/n] ", true).as_deref(),
+        Some("Do you want to continue? [Y/n]")
+    );
+    assert_eq!(
+        detect_waiting_for_input(
+            "Are you sure you want to continue connecting (yes/no/[fingerprint])?\n",
+            false
+        )
+        .as_deref(),
+        Some("Are you sure you want to continue connecting (yes/no/[fingerprint])?")
+    );
+    assert_eq!(
+        detect_waiting_for_input("\x1b[32m?\x1b[0m Enter project name: ", true).as_deref(),
+        Some("? Enter project name:")
+    );
+    assert_eq!(
+        detect_waiting_for_input("error: could not compile `evot`", true),
+        None
+    );
+    assert_eq!(detect_waiting_for_input("src/main.rs:42:5:", true), None);
+    assert_eq!(
+        detect_waiting_for_input("Listening on http://127.0.0.1:3000", true),
+        None
+    );
 }

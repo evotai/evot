@@ -207,6 +207,7 @@ async fn run(
         executor::ExecutionOptions {
             llm_policy,
             observer: None,
+            auxiliary_context: None,
             cancel,
         },
     )

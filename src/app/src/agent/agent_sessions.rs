@@ -31,6 +31,8 @@ impl Agent {
             storage: _,
             active_runs: _,
             session_lifecycle_gates: _,
+            wake_tasks: _,
+            background_wake_handler: _,
         } = self.as_ref();
 
         // Turns are built from the assembler's sections, so the fork's
@@ -45,6 +47,8 @@ impl Agent {
             storage: Arc::new(MemoryStorage::new()),
             active_runs: Arc::new(RunRegistry::default()),
             session_lifecycle_gates: SessionGates::new(),
+            wake_tasks: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            background_wake_handler: Arc::new(RwLock::new(None)),
         });
         Ok(ForkedAgent {
             agent: forked,

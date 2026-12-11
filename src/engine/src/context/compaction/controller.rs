@@ -52,6 +52,7 @@ pub struct CompactionController {
     /// compactions update the existing summary instead of restarting.
     state: CompactionState,
     observer: Option<CompactionObserver>,
+    auxiliary_snapshot: Option<AuxiliarySnapshotFn>,
 }
 
 impl CompactionController {
@@ -63,6 +64,7 @@ impl CompactionController {
             threshold_suppression: None,
             state: CompactionState::default(),
             observer: None,
+            auxiliary_snapshot: None,
         }
     }
 
@@ -76,6 +78,13 @@ impl CompactionController {
     /// Observe live phases for automatic compaction.
     pub fn with_observer(mut self, observer: CompactionObserver) -> Self {
         self.observer = Some(observer);
+        self
+    }
+
+    /// Attach a callback producing deterministic runtime sections appended after
+    /// each generated compaction summary.
+    pub fn with_auxiliary_snapshot(mut self, snapshot: AuxiliarySnapshotFn) -> Self {
+        self.auxiliary_snapshot = Some(snapshot);
         self
     }
 
@@ -562,6 +571,11 @@ impl CompactionController {
         minimum_first_kept: usize,
         cancel: CancellationToken,
     ) -> Option<CompactionStats> {
+        // Capture auxiliary runtime sections before temporarily removing the
+        // previous summary message so chained compactions keep `# Active Steps`
+        // when no newer `update_steps` tool call appeared after the last summary.
+        let auxiliary_context = self.auxiliary_snapshot.as_ref().and_then(|f| f(messages));
+
         // A resumed context already contains the previous summary as a user
         // message. Remove only the exact message recorded in state so the
         // summarizer receives it once via `previous_summary`, not again as
@@ -595,6 +609,7 @@ impl CompactionController {
             executor::ExecutionOptions {
                 llm_policy,
                 observer: self.observer.clone(),
+                auxiliary_context,
                 cancel: cancel.clone(),
             },
         )

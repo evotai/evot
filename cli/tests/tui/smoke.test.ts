@@ -1890,7 +1890,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const base = `http://127.0.0.1:${server.port}/v1`
       session = await startEvot(false, false, false, base, home => seedSuggestionService(home, base))
       session.write('Run authentication tests\x0d')
-      await session.waitFor('1 background shell running')
+      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+Run focused authentication tests\s+running/)
       session.write('\t')
       await session.waitForScreen(/Check authentication test progress\s+1\/2 ⇥/)
       expect(states[0]).toContain('"execution":"running"')
@@ -2298,7 +2298,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       releaseFirst.resolve()
       await session.waitFor('Model → smoke-other-model@smoke', 10_000)
       await session.waitFor('Switched and continued.')
-      await session.waitFor('1 background shell running')
+      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+Long-running fixture\s+running/)
       expect(models).toEqual(['smoke-model', 'smoke-other-model'])
     } finally {
       releaseFirst.resolve()
@@ -2324,8 +2324,8 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const { token } = await approveRemoteDevice(session, address)
       const snapshot=async (task?:string)=>(await (await fetch(address+'/state',{headers:{authorization:'Bearer '+token,...(task?{'x-evot-background':task}:{})}})).json()) as import('../../src/features/remote/protocol.js').RemoteSnapshot
       session.write('start a background task\x0d')
-      await session.waitFor('1 background shell running')
-      const active=await snapshot('list'); expect(active.background).toMatchObject({chip:'1 background shell running',subtitle:'1 active shell',tasks:[{title:'sleep 30',status:expect.stringContaining('running')}]})
+      await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+sleep 30\s+running/)
+      const active=await snapshot('list'); expect(active.background).toMatchObject({chip:'1 background shell running',subtitle:'1 running',tasks:[{title:'sleep 30',status:expect.stringContaining('running')}]})
       const card=active.messages.flatMap(m=>m.blocks??[]).concat(active.liveBlocks??[]).find(b=>b.kind==='tool')
       expect(card?.text).toContain('sleep 30'); expect(card?.text).not.toContain('\x1b')
       const output=(await snapshot(active.background!.tasks[0]!.id)).background?.output?.text
@@ -2337,7 +2337,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       session.write('\x1b')
       await session.waitFor('Interrupted.')
       await session.waitFor(/esc\s+twice\s+to\s+stop\s+all/)
-      expect(stripAnsi(session.outputSince())).toContain('1 background shell running')
+      expect(stripAnsi(session.outputSince())).toMatch(/●\s+\[\d\d:\d\d:\d\d\]\s+sleep 30\s+running/)
       session.checkpoint()
       session.write('\x1b')
       await session.waitFor(/esc\s+again\s+to\s+stop\s+all\s+1\s+task/)
@@ -2345,7 +2345,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const beforeStop = requests
       session.write('\x1b')
       await session.waitFor('Stopped 1 background terminal.')
-      const stopped=await snapshot(); expect(stopped.background).toBeUndefined(); expect(stopped.messages.some(m=>m.role==='notice' && m.text.includes('Stopped 1 background terminal.'))).toBe(true)
+      const stopped=await snapshot(); expect(stopped.background).toMatchObject({runningCount:0,chip:'',subtitle:'1 recent'}); expect(stopped.messages.some(m=>m.role==='notice' && m.text.includes('Stopped 1 background terminal.'))).toBe(true)
       await Bun.sleep(1200)
       expect(requests).toBe(beforeStop)
     } finally {

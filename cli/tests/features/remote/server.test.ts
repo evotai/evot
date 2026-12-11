@@ -11,11 +11,11 @@ import { parseRemoteAction, type RemoteSnapshot } from '../../../src/features/re
 test('remote task actions are semantic intents with a generation, not arbitrary key events', () => {
   const target = 'f'.repeat(64)
   const draftId = crypto.randomUUID()
-  for (const cmd of [{kind:'queue', text:'later', draftId}, {kind:'suggest'}, {kind:'cycle-effort',revision:'r'}, {kind:'pull-draft', draftId}, {kind:'steer', text:'hi', draftId}, {kind:'stop', askId:'a'}, {kind:'cancel-ask', id:'ask-a'}, {kind:'interrupt-ask', id:'ask-b'}, {kind:'stop-background', target}]) {
+  for (const cmd of [{kind:'queue', text:'later', draftId}, {kind:'suggest'}, {kind:'cycle-effort',revision:'r'}, {kind:'pull-draft', draftId}, {kind:'steer', text:'hi', draftId}, {kind:'stop', askId:'a'}, {kind:'cancel-ask', id:'ask-a'}, {kind:'interrupt-ask', id:'ask-b'}, {kind:'stop-background', target}, {kind:'stop-task', taskId:'task-123'}]) {
     expect(parseRemoteAction({...cmd, generation:7})).toEqual({...cmd, generation:7})
     expect(parseRemoteAction(cmd)).toBeNull()
   }
-  for (const cmd of [{kind:'cancel-ask'}, {kind:'cancel-ask', id:''}, {kind:'stop-background'}, {kind:'stop-background', target:'all'}, {kind:'pull-draft'}, {kind:'cycle-effort'}, {kind:'steer', text:'hi', draftId:9}, {kind:'background-shell'}, {kind:'release-wait'}, {kind:'keypress', key:'Ctrl+B'}])
+  for (const cmd of [{kind:'cancel-ask'}, {kind:'cancel-ask', id:''}, {kind:'stop-background'}, {kind:'stop-background', target:'all'}, {kind:'stop-task'}, {kind:'stop-task', taskId:''}, {kind:'stop-task', taskId:'../bad'}, {kind:'pull-draft'}, {kind:'cycle-effort'}, {kind:'steer', text:'hi', draftId:9}, {kind:'background-shell'}, {kind:'release-wait'}, {kind:'keypress', key:'Ctrl+B'}])
     expect(parseRemoteAction({...cmd, generation:7})).toBeNull()
 })
 

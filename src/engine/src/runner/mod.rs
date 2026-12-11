@@ -4,6 +4,7 @@ mod driver;
 pub(crate) mod event_sink;
 
 pub(crate) mod doom_loop;
+mod incomplete_steps_guard;
 mod llm_call;
 mod steer_framing;
 mod thinking_only_guard;
@@ -14,6 +15,7 @@ pub use config::AgentLoopConfig;
 pub use config::BeforeTurnFn;
 pub use config::ConvertToLlmFn;
 pub use config::GetMessagesFn;
+pub use config::HasRunningTasksFn;
 pub use config::ThinkingLevelFn;
 pub use config::TransformContextFn;
 pub use doom_loop::DoomLoopDetector;

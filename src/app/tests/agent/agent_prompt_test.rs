@@ -41,6 +41,8 @@ fn base_prompt_matches_pi_structure() {
     assert!(prompt.contains("Available tools:"));
     assert!(prompt.contains("Guidelines:"));
     assert!(prompt.contains("Be concise in your responses"));
+    assert!(prompt.contains("You are connected to a messaging system where you may receive messages from: background tasks, user-queued messages."));
+    assert!(prompt.contains("- A **user-queued message** is ready to be dequeued"));
     assert!(prompt.contains("Current working directory:"));
     assert!(!prompt.contains("Current date:"));
     assert!(!prompt.contains("<project_context>"));
@@ -384,6 +386,7 @@ fn pi_sections_match_pi_system_prompt_structure_and_identity() -> TestResult {
     assert!(prompt.contains("Additional tools may be available.\n</tools>"));
     assert!(prompt.contains("<rules>\n- Use bash for file operations like ls, rg, find"));
     assert!(prompt.contains("- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>"));
+    assert!(prompt.contains("<messaging>\nYou are connected to a messaging system where you may receive messages from: background tasks, user-queued messages."));
     assert!(prompt.contains("<addendum>\nCustom addendum\n</addendum>"));
     assert!(prompt.contains("<project_context>\nProject-specific instructions and guidelines:"));
     assert!(prompt.contains(

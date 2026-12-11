@@ -108,7 +108,7 @@ impl Agent {
             path_guard: Arc::new(PathGuard::open()),
             steering_queue: PromptQueue::new(),
             follow_up_queue: PromptQueue::new(),
-            steering_mode: QueueMode::OneAtATime,
+            steering_mode: QueueMode::All,
             follow_up_mode: QueueMode::OneAtATime,
             context_config: None,
             compaction_context: None,

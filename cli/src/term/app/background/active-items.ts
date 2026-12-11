@@ -1,0 +1,283 @@
+/**
+ * Pure state, sorting, windowing, and keyboard logic for the inline active
+ * items strip rendered directly beneath the composer (agy `ActiveItemsModel`
+ * parity).
+ */
+
+import type { BackgroundProcess } from '../../../native/contracts/results.js'
+import type { KeyEvent } from '../../../ui/keys.js'
+import { formatElapsed } from '../../../ui/format.js'
+import { taskTitle } from '../../../render/task-label.js'
+import { QUIET_NOTICE_MS, WAITING_MARK, sanitizeTerminalOutput } from './background-panel.js'
+
+export type ActiveItemKind = 'shell' | 'timer'
+
+export interface ActiveItem {
+  readonly id: string
+  readonly kind: ActiveItemKind
+  readonly startedAtMs: number
+  readonly label: string
+  readonly statusText: string
+  readonly tone: 'active' | 'warn' | 'muted'
+  readonly process: BackgroundProcess
+}
+
+export interface ActiveItemsNavState {
+  readonly focused: boolean
+  readonly selectedId: string | null
+  readonly scrollOffset: number
+}
+
+export function createActiveItemsNavState(): ActiveItemsNavState {
+  return { focused: false, selectedId: null, scrollOffset: 0 }
+}
+
+/**
+ * Visible row cap matching agy's `clamp(terminalHeight / 10, 1, 5)`.
+ * Never steals more than 5 rows from the transcript, and shrinks to 1 on very
+ * short panes.
+ */
+export function activeItemsVisibleCount(rows: number): number {
+  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : 24
+  return Math.max(1, Math.min(5, Math.floor(safeRows / 10)))
+}
+
+/** Remaining milliseconds on a running timer, clamped to 0. */
+export function timerRemainingMs(process: BackgroundProcess, driftMs = 0): number {
+  const total = process.timer_duration_ms ?? 0
+  if (total <= 0) return 0
+  const elapsed = Math.max(0, process.elapsed_ms + Math.max(0, driftMs))
+  return Math.max(0, total - elapsed)
+}
+
+/**
+ * Sort comparator: newest-started item first so newly spawned commands or
+ * timers immediately appear at the top of the strip.
+ */
+export function compareTasksNewestFirst(a: BackgroundProcess, b: BackgroundProcess): number {
+  const aStart = a.started_at_ms ?? 0
+  const bStart = b.started_at_ms ?? 0
+  if (aStart !== bStart) return bStart - aStart
+  // Legacy mocks without `started_at_ms`: smaller elapsed time means newer.
+  if (a.elapsed_ms !== b.elapsed_ms) return a.elapsed_ms - b.elapsed_ms
+  return a.task_id.localeCompare(b.task_id)
+}
+
+/**
+ * Project live detached background processes and running timers into the
+ * inline strip. Foreground shells stay on their running tool card so they are
+ * not double-counted.
+ */
+export function buildActiveItems(
+  processes: readonly BackgroundProcess[],
+  awaitedIds: readonly string[] = [],
+  driftMs = 0,
+): ActiveItem[] {
+  const live = processes
+    .filter(process => process.status === 'running')
+    .slice()
+    .sort(compareTasksNewestFirst)
+
+  return live.map((process): ActiveItem => {
+    const kind: ActiveItemKind = process.kind === 'timer' ? 'timer' : 'shell'
+    // Match agy's concise strip text: timers read simply as "10m timer" / "20m timer"
+    // (cancel condition & countdown live in L2 detail); shells use flattened command/title.
+    const label = kind === 'timer'
+      ? (sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim() || 'timer')
+      : sanitizeTerminalOutput(taskTitle(process))
+    const startedAtMs = process.started_at_ms ?? 0
+
+    if (kind === 'timer') {
+      return { id: process.task_id, kind, startedAtMs, label, statusText: 'running', tone: 'active', process }
+    }
+
+    if (process.waiting_for_input) {
+      return {
+        id: process.task_id,
+        kind,
+        startedAtMs,
+        label,
+        statusText: 'waiting for input',
+        tone: 'warn',
+        process,
+      }
+    }
+
+    const isAwaited = awaitedIds.includes(process.task_id)
+    if (process.is_daemon) {
+      return {
+        id: process.task_id,
+        kind,
+        startedAtMs,
+        label,
+        statusText: isAwaited ? `daemon · ${WAITING_MARK}` : 'daemon',
+        tone: 'active',
+        process,
+      }
+    }
+
+    const quietMs = (process.quiet_for_ms ?? 0) > 0 ? (process.quiet_for_ms ?? 0) + Math.max(0, driftMs) : 0
+    const quietSuffix = quietMs >= QUIET_NOTICE_MS ? ` · quiet ${formatElapsed(quietMs)}` : ''
+    if (isAwaited) {
+      return {
+        id: process.task_id,
+        kind,
+        startedAtMs,
+        label,
+        statusText: `running · ${WAITING_MARK}${quietSuffix}`,
+        tone: 'active',
+        process,
+      }
+    }
+    return {
+      id: process.task_id,
+      kind,
+      startedAtMs,
+      label,
+      statusText: `running${quietSuffix}`,
+      tone: quietSuffix ? 'warn' : 'active',
+      process,
+    }
+  })
+}
+
+export interface ActiveItemsWindow {
+  readonly start: number
+  readonly end: number
+  readonly aboveCount: number
+  readonly belowCount: number
+  readonly selectedIndex: number
+  readonly visibleLimit: number
+}
+
+/**
+ * Reconcile navigation state whenever items are added, reordered, or finish.
+ * Anchors selection by `selectedId` so insertions at the top never jump focus
+ * away from the item the user is inspecting.
+ */
+export function reconcileActiveItemsNav(
+  nav: ActiveItemsNavState,
+  items: readonly ActiveItem[],
+  rows: number,
+): ActiveItemsNavState {
+  if (items.length === 0) {
+    return nav.focused || nav.selectedId !== null || nav.scrollOffset !== 0
+      ? createActiveItemsNavState()
+      : nav
+  }
+  const visible = activeItemsVisibleCount(rows)
+  let selectedIndex = nav.selectedId ? items.findIndex(item => item.id === nav.selectedId) : -1
+  if (selectedIndex < 0) {
+    selectedIndex = Math.min(Math.max(0, nav.scrollOffset), items.length - 1)
+  }
+  const selectedId = items[selectedIndex]!.id
+  const scrollOffset = adjustActiveItemsScroll(nav.scrollOffset, selectedIndex, items.length, visible)
+  if (nav.selectedId === selectedId && nav.scrollOffset === scrollOffset) return nav
+  return { focused: nav.focused, selectedId, scrollOffset }
+}
+
+function adjustActiveItemsScroll(
+  currentOffset: number,
+  selectedIndex: number,
+  total: number,
+  visible: number,
+): number {
+  const maxStart = Math.max(0, total - visible)
+  let offset = Math.max(0, Math.min(currentOffset, maxStart))
+  if (selectedIndex < offset) offset = selectedIndex
+  else if (selectedIndex >= offset + visible) offset = selectedIndex - visible + 1
+  return Math.max(0, Math.min(offset, maxStart))
+}
+
+export function activeItemsWindow(
+  items: readonly ActiveItem[],
+  nav: ActiveItemsNavState,
+  rows: number,
+): ActiveItemsWindow {
+  const visibleLimit = activeItemsVisibleCount(rows)
+  if (items.length === 0) {
+    return { start: 0, end: 0, aboveCount: 0, belowCount: 0, selectedIndex: -1, visibleLimit }
+  }
+  const reconciled = reconcileActiveItemsNav(nav, items, rows)
+  const selectedIndex = reconciled.selectedId
+    ? Math.max(0, items.findIndex(item => item.id === reconciled.selectedId))
+    : 0
+  const start = reconciled.focused ? reconciled.scrollOffset : 0
+  const end = Math.min(items.length, start + visibleLimit)
+  return {
+    start,
+    end,
+    aboveCount: start,
+    belowCount: Math.max(0, items.length - end),
+    selectedIndex,
+    visibleLimit,
+  }
+}
+
+export function focusActiveItems(items: readonly ActiveItem[], rows: number): ActiveItemsNavState {
+  if (items.length === 0) return createActiveItemsNavState()
+  return reconcileActiveItemsNav({ focused: true, selectedId: items[0]!.id, scrollOffset: 0 }, items, rows)
+}
+
+export function blurActiveItems(nav: ActiveItemsNavState): ActiveItemsNavState {
+  if (!nav.focused) return nav
+  return { ...nav, focused: false }
+}
+
+export type ActiveItemsKeyAction =
+  | { kind: 'move'; nav: ActiveItemsNavState }
+  | { kind: 'blur'; nav: ActiveItemsNavState }
+  | { kind: 'view'; taskId: string }
+  | { kind: 'stop'; taskId: string }
+  | { kind: 'stop-all' }
+  | { kind: 'none' }
+
+/** Map a keypress while the inline active items strip owns keyboard focus. */
+export function decideActiveItemsKey(
+  event: KeyEvent,
+  nav: ActiveItemsNavState,
+  items: readonly ActiveItem[],
+  rows: number,
+): ActiveItemsKeyAction {
+  if (!nav.focused || items.length === 0) return { kind: 'none' }
+  const reconciled = reconcileActiveItemsNav(nav, items, rows)
+  const currentIndex = Math.max(0, items.findIndex(item => item.id === reconciled.selectedId))
+  const current = items[currentIndex]
+  const visible = activeItemsVisibleCount(rows)
+
+  if (event.type === 'escape') {
+    return { kind: 'blur', nav: blurActiveItems(reconciled) }
+  }
+  if (event.type === 'up' || (event.type === 'ctrl' && event.key === 'p') || event.type === 'scroll-up') {
+    if (currentIndex <= 0) {
+      return { kind: 'blur', nav: blurActiveItems(reconciled) }
+    }
+    const nextIndex = currentIndex - 1
+    const nextOffset = adjustActiveItemsScroll(reconciled.scrollOffset, nextIndex, items.length, visible)
+    return {
+      kind: 'move',
+      nav: { focused: true, selectedId: items[nextIndex]!.id, scrollOffset: nextOffset },
+    }
+  }
+  if (event.type === 'down' || (event.type === 'ctrl' && event.key === 'n') || event.type === 'scroll-down') {
+    const nextIndex = Math.min(items.length - 1, currentIndex + 1)
+    const nextOffset = adjustActiveItemsScroll(reconciled.scrollOffset, nextIndex, items.length, visible)
+    return {
+      kind: 'move',
+      nav: { focused: true, selectedId: items[nextIndex]!.id, scrollOffset: nextOffset },
+    }
+  }
+  if (event.type === 'enter') {
+    return current ? { kind: 'view', taskId: current.id } : { kind: 'none' }
+  }
+  if (event.type === 'shift-char' && event.char.toLowerCase() === 'x') {
+    return { kind: 'stop-all' }
+  }
+  if (event.type === 'char' && event.char === 'X') {
+    return { kind: 'stop-all' }
+  }
+  if (event.type === 'char' && event.char === 'x') {
+    return current ? { kind: 'stop', taskId: current.id } : { kind: 'none' }
+  }
+  return { kind: 'none' }
+}

@@ -63,12 +63,11 @@ impl RunRegistry {
     }
 
     /// Atomically check admission and enqueue. A separate contains/steer pair
-    /// can report success after completion removed the run.
+    /// can report success after completion removed the run or closed admission.
     pub fn try_steer(&self, session_id: &str, message: evot_engine::AgentMessage) -> bool {
         if let Some(run) = self.active.lock().get(session_id) {
-            if !run.completed.is_cancelled() && !run.handle.is_cancelled() {
-                run.handle.steer(message);
-                return true;
+            if !run.completed.is_cancelled() {
+                return run.handle.try_steer(message);
             }
         }
         false

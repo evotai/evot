@@ -120,6 +120,8 @@ export interface RemoteSnapshot {
   active?: boolean
   input: 'send' | 'steer' | null
   expanded?: boolean
+  /** Live windowed step checklist (mirrors TUI `stepTray`); older hosts omit it. */
+  steps?: RemoteSteps
   background?: RemoteBackground
   /** TUI queue order and state. Only the submitting page can supply the original preview.
    * No terminal input, expanded text, attachments or private task arguments. */
@@ -135,11 +137,36 @@ export interface RemoteSnapshot {
   canStop: boolean
   ask: { id: string; questions: RemoteQuestion[] } | null
 }
+export interface RemoteStepItem {
+  title: string
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed'
+}
+export interface RemoteSteps {
+  progress: string
+  items: readonly RemoteStepItem[]
+  earlier?: number
+  more?: number
+}
+export interface RemoteBackgroundTask {
+  id: string
+  kind?: 'shell' | 'timer'
+  live?: boolean
+  isDaemon?: boolean
+  waitingForInput?: string
+  startedAtMs?: number
+  clock?: string
+  title: string
+  detail?: string
+  status?: string
+  tone?: 'active' | 'warn' | 'muted'
+  activity?: string
+}
 export interface RemoteBackground {
   chip: string
   subtitle?: string
-  tasks: { id: string; title: string; detail?: string; status?: string; activity?: string }[]
-  output?: { id: string; text: string }
+  runningCount?: number
+  tasks: RemoteBackgroundTask[]
+  output?: { id: string; kind?: 'shell' | 'timer'; live?: boolean; meta?: string[]; text: string }
 }
 /** A photo from the phone, already scaled down there; the engine resizes further if needed. */
 export interface RemoteImage { mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'; data: string }
@@ -151,6 +178,8 @@ export type RemoteAction = { generation: number } & (
   | { kind: 'suggest' }
   | { kind: 'stop'; askId?: string }
   | { kind: 'stop-background'; target: string }
+  | { kind: 'stop-task'; taskId: string }
+  | { kind: 'send-task-input'; taskId: string; input: string; closeStdin?: boolean }
   | { kind: 'tool-view'; expanded: boolean }
   | { kind: 'select-model'; spec: string; effort?: string; revision: string }
   | { kind: 'answer'; id: string; answers: string[] }
@@ -192,6 +221,18 @@ export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (kind === 'suggest') return { kind, generation }
   if (kind === 'stop-background' && 'target' in value && typeof value.target === 'string' && /^[0-9a-f]{64}$/.test(value.target))
     return { kind, generation, target: value.target }
+  if (kind === 'stop-task' && 'taskId' in value && typeof value.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.taskId))
+    return { kind, generation, taskId: value.taskId }
+  if (kind === 'send-task-input' && 'taskId' in value && typeof value.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.taskId)) {
+    const rawInput = (value as Record<string, unknown>).input
+    const rawClose = (value as Record<string, unknown>).closeStdin
+    if (rawClose !== undefined && typeof rawClose !== 'boolean') return null
+    const inputStr = rawInput === undefined ? '' : rawInput
+    if (typeof inputStr !== 'string' || inputStr.length > 4096) return null
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(inputStr)) return null
+    if (!inputStr.length && rawClose !== true) return null
+    return { kind, generation, taskId: value.taskId, input: inputStr, ...(rawClose ? { closeStdin: true } : {}) }
+  }
   if (kind === 'select-model' && plain(spec) && plain(revision) && (effort === undefined || plain(effort))) {
     return { kind, generation, spec, effort, revision }
   }

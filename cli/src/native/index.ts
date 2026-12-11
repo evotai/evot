@@ -196,6 +196,23 @@ export class Agent {
     return decodeResult(this.raw.backgroundProcesses(sessionId), results.backgroundProcesses)
   }
 
+  async startUserBackgroundProcess(sessionId: string, command: string): Promise<BackgroundProcess | null> {
+    if (!this.raw.startUserBackgroundProcess) return null
+    const json = await this.raw.startUserBackgroundProcess(sessionId, command)
+    return decodeResult(json, results.backgroundProcess)
+  }
+
+  async sendBackgroundProcessInput(
+    sessionId: string,
+    taskId: string,
+    input: string,
+    closeStdin = false,
+  ): Promise<BackgroundProcess | null> {
+    if (!this.raw.sendBackgroundProcessInput) return null
+    const json = await this.raw.sendBackgroundProcessInput(sessionId, taskId, input, closeStdin)
+    return decodeResult(json, results.backgroundProcess)
+  }
+
   async stopBackgroundProcess(sessionId: string, taskId: string): Promise<BackgroundProcess | null> {
     const json = await this.raw.stopBackgroundProcess(sessionId, taskId)
     return json ? decodeResult(json, results.backgroundProcess) : null
@@ -242,6 +259,11 @@ export class Agent {
 
   pendingProcessWakeNotifications(sessionId: string): number {
     return this.raw.pendingProcessWakeNotifications(sessionId)
+  }
+
+  waitForProcessWake(sessionId: string, coalesceMs = 100, timeoutMs = 5000): Promise<boolean> {
+    if (typeof this.raw.waitForProcessWake !== 'function') return Promise.resolve(false)
+    return this.raw.waitForProcessWake(sessionId, coalesceMs, timeoutMs)
   }
 
   /** Kill every background process synchronously. Safe to call before fastExit,

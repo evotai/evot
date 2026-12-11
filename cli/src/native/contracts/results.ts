@@ -30,9 +30,19 @@ export const queuedPrompt = object({ id: text, version: uint, message: record })
 export const queuedPrompts = array(queuedPrompt)
 export const backgroundProcess = object({
   task_id: text, command: text, cwd: text, output_path: text,
+  kind: optional(oneOf('shell', 'timer')),
+  origin: optional(oneOf('agent', 'user')),
   description: optional(nullable(text)), recent_output: optional(array(text)), quiet_for_ms: optional(uint),
   status: oneOf('running_foreground', 'running', 'completed', 'failed', 'killed'),
-  exit_code: nullable(integer), elapsed_ms: uint, output_file_truncated: boolean, stopped_by_user: boolean,
+  exit_code: nullable(integer), started_at_ms: optional(uint), elapsed_ms: uint,
+  timer_duration_ms: optional(nullable(uint)),
+  timer_condition: optional(nullable(text)),
+  timer_prompt: optional(nullable(text)),
+  cancelled_early: optional(boolean),
+  output_file_truncated: boolean, stopped_by_user: boolean,
+  is_daemon: optional(boolean),
+  waiting_for_input: optional(nullable(text)),
+  notification_timeout_secs: optional(nullable(uint)),
 })
 export const backgroundProcesses = array(backgroundProcess)
 export const compactionPhase = oneOf('pruning', 'planning', 'remote', 'local_fallback', 'local', 'complete')

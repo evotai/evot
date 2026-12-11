@@ -23,6 +23,8 @@ import { isCompactWidth } from '../../ui/compact-width.js'
 import { createFrame, type RuleLabels } from './frame.js'
 import { promptMode, promptModeLabels, promptModeStyle } from './prompt-mode.js'
 import { buildPromptFooterBlocks, type PromptFooterVM } from './prompt-footer.js'
+import { activeItemsRowCount, buildActiveItemsBlocks } from './active-items.js'
+import { createActiveItemsNavState } from '../app/background/active-items.js'
 import { rowMarker } from './selector-row.js'
 import { line, block, plain, dim, type ViewBlock, type StyledLine, type StyledSpan } from './types.js'
 import { finiteSize, truncateToWidth, truncateTailToWidth, wrapTextByWidth } from './width.js'
@@ -156,12 +158,25 @@ export function buildPromptBlocks(input: PromptVMInput, options: PromptLayoutOpt
   const modeLabels = promptModeLabels(input)
   const frame = createFrame(columns, { rows })
 
-  const operationHint = input.inputHint ?? (visibleSuggestion(input) ? composerGuidance(input).operationHint : undefined)
-  const visual = buildInputLines(input, frame.contentWidth, columns)
+  const stripFocused = Boolean(input.activeItemsNav?.focused && (input.activeItems?.length ?? 0) > 0)
+  const effectiveInput = stripFocused ? { ...input, active: false } : input
+  const operationHint = stripFocused
+    ? undefined
+    : effectiveInput.inputHint ?? (visibleSuggestion(effectiveInput) ? composerGuidance(effectiveInput).operationHint : undefined)
+  const visual = buildInputLines(effectiveInput, frame.contentWidth, columns)
   const maxInputRows = Math.max(MAX_INPUT_ROWS_FLOOR, Math.floor(rows * MAX_INPUT_ROWS_RATIO))
   const start = Math.max(0, Math.min(visual.cursorIndex - maxInputRows + 1, visual.lines.length - maxInputRows))
   const end = Math.min(visual.lines.length, start + maxInputRows)
   const inputRows = visual.lines.slice(start, end)
+
+  const stripRows = input.activeItems !== undefined
+    ? activeItemsRowCount(
+        input.activeItems,
+        input.activeItemsNav ?? createActiveItemsNavState(),
+        rows,
+        { stopHint: input.backgroundStopHint, stopPending: input.backgroundStopPending },
+      )
+    : (input.backgroundProcessCount > 0 ? 1 : 0)
 
   const completionBudget = Math.max(0, rows
     - (options.reservedAboveRows ?? 0)
@@ -170,7 +185,7 @@ export function buildPromptBlocks(input: PromptVMInput, options: PromptLayoutOpt
     - inputRows.length
     - (frame.framed ? 1 : 0)
     - (input.exitHint ? 1 : 0)
-    - (input.backgroundProcessCount > 0 ? 1 : 0)
+    - stripRows
     - (operationHint ? 1 : 0)
     - 2) // repository footer + trailing blank; background status is budgeted above
   const completionLines = buildCompletionLines(
@@ -215,13 +230,26 @@ export function buildPromptBlocks(input: PromptVMInput, options: PromptLayoutOpt
   }
   if (frame.ruled) blocks.push(block([frame.bottom({ lead: overflowLabel('↓', visual.lines.length - end) })]))
 
+  // Active items tray sits immediately underneath the composer's bottom rule,
+  // closed by its own matching horizontal rule (exact agy CLI layout).
+  const hasInlineStrip = Boolean(input.activeItems && input.activeItems.length > 0)
+  if (hasInlineStrip) {
+    blocks.push(...buildActiveItemsBlocks(
+      input.activeItems!,
+      input.activeItemsNav ?? createActiveItemsNavState(),
+      columns,
+      rows,
+      { stopHint: input.backgroundStopHint, stopPending: input.backgroundStopPending, closingRule: frame.ruled },
+    ))
+  }
+
   if (input.exitHint) blocks.push(block([line(confirmationHint(truncateToWidth('  Press Ctrl+C again to exit', columns), true))]))
   // The border label carries the mode whenever it is drawn, so the footer only
   // repeats it on terminals too short for a border.
   if (operationHint) {
     blocks.push(block([line(dim(truncateToWidth(`  ${operationHint}`, columns)))]))
   }
-  blocks.push(...buildPromptFooterBlocks(input, { modeShownAbove: frame.ruled }))
+  blocks.push(...buildPromptFooterBlocks(input, { modeShownAbove: frame.ruled, activeItemsRenderedAbove: hasInlineStrip }))
   return blocks
 }
 

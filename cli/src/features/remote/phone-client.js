@@ -2,6 +2,7 @@ import { paintChangesButton, reviewNavigation } from './phone-review.js';
 import { questionPanel } from './phone-ask.js';
 import { inlineCommandGhost, installTouchDraft } from './phone-draft.js';
 import { backgroundPanel } from './phone-background.js';
+import { stepTray } from './phone-steps.js';
 import { runInterrupt } from './phone-interrupt.js';
 import { turnStartFeedback } from './phone-turn-start.js';
 import { registerActivityMarks } from './phone-activity.js';
@@ -45,7 +46,7 @@ const compactComposer = $('compactComposer');
 const prompts = promptPreview({load:async (session,before) => {
   const params = new URLSearchParams({session}); if (before != null) params.set('before',String(before));
   return (await api('/prompts?'+params)).json();
-}, previous:$('previousTurn'), older:$('olderPrompt'), next:$('nextTurn'), use:$('usePrompt'), close:$('closePrompt'), panel:$('promptPreview'), label:$('promptPosition'), body:$('promptText'), apply:text => { $('draft').focus(); setDraft(text); }});
+}, previous:$('previousTurn'), panel:$('promptPreview'), list:$('promptList'), apply:text => { $('draft').focus(); setDraft(text); }});
 const transcript = conversationScroll({chat:$('chat'), seat:$('seat'), editor:$('composerContent'),
   dock:compactComposer, write:$('writeMessage'), writeLabel:$('writeLabel'), jump:$('jump'), draft:messageField, isComposing:() => tab.composing, compactChanged:value => { shortcuts.setCompact(value); tab.setCompact(value); prompts.setCompact(value); }});
 const askPanel = questionPanel($('questions'), action);
@@ -86,10 +87,22 @@ function selectTarget(id, session) {
   reminder.select(nav.target);
   terminal = nav.target?.terminal ?? null;
 }
-const background = backgroundPanel(document, () => {
-  etag = '';
-  return refresh();
-});
+const steps = stepTray($('stepTray'));
+const background = backgroundPanel(
+  document,
+  () => {
+    etag = '';
+    return refresh();
+  },
+  (taskId) => {
+    if (!view) return;
+    void action({ kind: 'stop-task', taskId });
+  },
+  (taskId, input, closeStdin) => {
+    if (!view) return;
+    void action({ kind: 'send-task-input', taskId, input, ...(closeStdin ? { closeStdin: true } : {}) });
+  },
+);
 function clearDraft() { $('draft').value = ''; photos.clear(); resize(); }
 function draftEmpty() { return !messageField.value && !tab.composing; }
 function currentSuggestion(empty = draftEmpty()) {
@@ -115,10 +128,10 @@ const pickers = createPickers({ api, changed:() => resize(),
     if (current) { notice('Already in this session.'); return; }
     void choose(id, session, folder);
   },
-  selectModel:(spec, fromButton) => {
+  selectModel:(spec, fromButton, effort) => {
     if (!view) return;
     const submitted = $('draft').value;
-    void action({kind:'select-model', generation:view.generation, revision:view.models.revision, spec}, () => {
+    void action({kind:'select-model', generation:view.generation, revision:view.models.revision, spec, ...(effort !== undefined ? { effort } : {})}, () => {
       if (!fromButton && $('draft').value === submitted) setDraft('');
     });
   },
@@ -130,7 +143,6 @@ const pickers = createPickers({ api, changed:() => resize(),
 const commands = commandMenu($('draft'), $('commandMenu'), resize, pickers);
 const tab = composerTab($('draft'),$('tabKey'), {commands, changed:resize, queue:() => submitMessage('queue'),
   suggest:() => action({kind:'suggest'}), disarm:shortcuts.disarm});
-$('useSuggestion').onclick = () => tab.accept();
 const viewer = photoViewer($('photoPreview')), sentPhotos = messagePhotos();
 const outbox = [], renderQueue = queueStrip($('promptQueue'),viewer.thumbnail);
 const photos = imageTray({ thumbnail:viewer.thumbnail, tray: $('attachments'), input: $('imageInput'), button: $('attach'),
@@ -249,6 +261,7 @@ function paired(yes) {
     overview.reset();
     clearOutbox(); photos.clear();
     background.render(null);
+    steps.render(null);
     place(null);
     $('threadTitle').textContent = 'evot remote';
     $('history').replaceChildren();
@@ -266,6 +279,7 @@ function paired(yes) {
     $('statusDetail').textContent = '';
     $('welcome').hidden = true;
     background.render(null);
+    steps.render(null);
     place(null);
     $('threadTitle').textContent = 'Session';
     $('chatLoading').hidden = false;
@@ -298,7 +312,6 @@ function controls() {
   $('send').ariaLabel = $('send').title = candidate ? 'Send suggestion' : input === 'steer' ? 'Steer active run' : 'Send message';
   const hint = $('draftHint'), text = draftHintText(empty, connected ? view : null, preview, queuedCount - paused);
   if (hint.textContent !== text) hint.textContent = text;
-  $('useSuggestion').hidden = !candidate || busy || messageField.readOnly;
   hint.hidden = !text;
   hint.toggleAttribute('data-preview', !!preview);
   const commandHint = renderCommandGhost(commands.hint);
@@ -331,7 +344,6 @@ function models(m) {
   $('modelLabel').textContent = shown.label || 'Model';
   $('compactModel').textContent = shown.label;
   $('modelButton').title = shown.option?.spec || shown.spec;
-  // One button, one baseline: "Claude Opus 5.5 · High ⌄". The level is chosen in the model panel.
   const effort = shown.levels.length ? titleCase(shown.effort) : '';
   $('effortLabel').textContent = effort;
   $('effortLabel').hidden = !effort;
@@ -346,15 +358,18 @@ function setLinkStatus(label, spinning = false) {
 }
 function paintRunStatus() {
   const pending = stopping.pending ? 'Stopping…' : starting.label || runningCommand?.label;
-  const label = linkStatus?.label ?? pending ?? view?.status ?? '';
+  const baseLabel = linkStatus?.label ?? pending ?? view?.status ?? '';
+  const stepPrefix = !linkStatus && !pending && view?.steps?.progress ? `${view.steps.progress} · ` : '';
+  const label = stepPrefix ? `${stepPrefix}${baseLabel || 'Working…'}` : baseLabel;
   if ($('status').textContent !== label) $('status').textContent = label;
   $('statusDetail').textContent = linkStatus || pending ? '' : view?.statusDetail ?? '';
   const busyHost = !!view && !view.input && !view.ask;
-  const showStatus = !!linkStatus || !!pending || !!view?.active || busyHost || (!!label && label !== 'Ready' && label !== 'Completed');
+  const showStatus = !!linkStatus || !!pending || !!view?.active || !!view?.steps?.items?.length || busyHost || (!!baseLabel && baseLabel !== 'Ready' && baseLabel !== 'Completed');
   $('activity').toggleAttribute('data-running', linkStatus?.spinning ?? (!!pending || (!!view?.active && !view.ask)));
   const line = document.querySelector('.run-line');
   line.toggleAttribute('data-connection', !!linkStatus);
   line.toggleAttribute('data-active', showStatus);
+  line.toggleAttribute('data-has-steps', !!view?.steps?.items?.length && !linkStatus && !pending);
 }
 function render(s) {
   if (expectSessionSwitch && (expectSessionSwitch.terminal !== terminal || Date.now() > expectSessionSwitch.until)) {
@@ -377,6 +392,7 @@ function render(s) {
   if (view?.sessionId && view.sessionId !== s.sessionId) {
     $('draft').value = ''; $('draft').rows = 1; clearOutbox(); photos.clear(); askPanel.render(null, null, true);
     background.render(null);
+    steps.render(null);
     transcript.latest();
   }
   recovery.reset();
@@ -398,6 +414,7 @@ function render(s) {
   models(s.models);
   place(s.place);
   background.render(s.background);
+  steps.render(s.steps);
   overview.observe(s, terminal, !s.ask && !stopping.pending);
   settleOutbox(s);
   const offset = s.messageOffset ?? 0;
@@ -782,6 +799,8 @@ async function action(payload, done, failed, command = false, dispatch = message
       answer: ['Sending answers…', 'Answers sent.'],
       'pull-draft': ['Pulling back pending message…', 'Pulled back · not sent.'],
       'stop-background': ['Stopping background tasks…', 'Stop requested.'],
+      'stop-task': ['Stopping task…', 'Stop requested.'],
+      'send-task-input': ['Sending input…', 'Input sent.'],
       'tool-view': ['Updating details…', 'Details updated.'],
     }[payload.kind === 'pull-steer' ? 'pull-draft' : payload.kind];
   // The queue strip is the feedback for a steer/follow-up. HTTP admission is not consumption.

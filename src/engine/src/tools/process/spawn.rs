@@ -60,6 +60,17 @@ impl SpawnedChild {
         self.pgid
     }
 
+    pub(crate) fn stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        #[cfg(unix)]
+        {
+            self.child.stdin.take()
+        }
+        #[cfg(not(unix))]
+        {
+            self.child.inner().stdin.take()
+        }
+    }
+
     pub(crate) fn stdout(&mut self) -> Option<tokio::process::ChildStdout> {
         #[cfg(unix)]
         {

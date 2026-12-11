@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use parking_lot::RwLock;
+use tokio_util::sync::CancellationToken;
 
 use super::request::ExecutionLimits;
 use super::run::registry::RunRegistry;
@@ -22,6 +25,10 @@ use crate::session::SessionGates;
 // Agent
 // ---------------------------------------------------------------------------
 
+/// Callback invoked when the backend idle wake scheduler opens a continuation
+/// run for completed background tasks on a session with no external UI watcher.
+pub type BackgroundWakeHandler = Arc<dyn Fn(String, super::run::Run) + Send + Sync>;
+
 pub struct Agent {
     pub(super) selection: Arc<ModelSelection>,
     pub(super) model_catalog_config: RwLock<Arc<Config>>,
@@ -34,6 +41,18 @@ pub struct Agent {
     /// Fixed sharded gates linearize start/clear/delete per session without
     /// retaining one lock per historical session.
     pub(super) session_lifecycle_gates: SessionGates,
+    /// Per-session cancellation tokens for armed backend idle wake waiters.
+    pub(super) wake_tasks: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Optional subscriber invoked when the backend wakes an idle session.
+    pub(super) background_wake_handler: Arc<RwLock<Option<BackgroundWakeHandler>>>,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        for (_, cancel) in self.wake_tasks.lock().drain() {
+            cancel.cancel();
+        }
+    }
 }
 
 impl Agent {
@@ -68,6 +87,8 @@ impl Agent {
             storage,
             active_runs: Arc::new(RunRegistry::default()),
             session_lifecycle_gates: SessionGates::new(),
+            wake_tasks: Arc::new(Mutex::new(HashMap::new())),
+            background_wake_handler: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -83,6 +104,27 @@ impl Agent {
     }
 
     // -- configuration (fluent setters) --------------------------------------
+
+    /// Register (or clear) the handler receiving backend-scheduled continuation
+    /// runs opened when background tasks settle on an idle session that has no
+    /// interactive external wake watcher (such as the TUI REPL).
+    pub fn set_background_wake_handler(
+        self: &Arc<Self>,
+        handler: Option<BackgroundWakeHandler>,
+    ) -> Arc<Self> {
+        *self.background_wake_handler.write() = handler;
+        Arc::clone(self)
+    }
+
+    /// Enable self-driving backend continuation runs for headless sessions with
+    /// no attached UI subscriber, draining each woken run until it finishes and
+    /// persists to storage.
+    pub fn enable_headless_background_wake(self: &Arc<Self>) -> Arc<Self> {
+        let handler: BackgroundWakeHandler = Arc::new(|_session_id, mut run| {
+            tokio::spawn(async move { while run.next().await.is_some() {} });
+        });
+        self.set_background_wake_handler(Some(handler))
+    }
 
     pub fn with_system_prompt(self: &Arc<Self>, prompt: impl Into<String>) -> Arc<Self> {
         let prompt = prompt.into();

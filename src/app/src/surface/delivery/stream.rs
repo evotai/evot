@@ -6,6 +6,7 @@ use super::traits::MessageSink;
 use crate::agent::Run;
 use crate::base::error::Result;
 use crate::session::conversation::RunEventPayload;
+use crate::types::AssistantBlock;
 
 pub struct StreamDeliveryConfig {
     /// Minimum chars before sending the first message.
@@ -67,6 +68,11 @@ struct ProgressiveState<'a> {
     text_offset: usize,
     last_sent_end: usize,
     continuation: bool,
+    /// True while streaming the turn immediately following a mid-run injected
+    /// message (e.g. a user steer). When that turn also emits tool calls to
+    /// continue unfinished work, sealing its text on `AssistantCompleted`
+    /// separates the steer reply from the original task's final answer.
+    in_steered_reply: bool,
 }
 
 impl<'a> ProgressiveState<'a> {
@@ -84,6 +90,7 @@ impl<'a> ProgressiveState<'a> {
             text_offset: 0,
             last_sent_end: 0,
             continuation: false,
+            in_steered_reply: false,
         }
     }
 
@@ -118,6 +125,33 @@ impl<'a> ProgressiveState<'a> {
             self.continuation = true;
         }
     }
+
+    /// Finalize the current message (removing trailing progress indicators) and
+    /// start a fresh message slot for subsequent replies.
+    async fn seal_current_message(&mut self) {
+        let visible = &self.text_buf[self.text_offset..];
+        let final_text = truncate_safe(visible, self.max_len);
+        if !final_text.trim().is_empty() {
+            match self.msg_id.take() {
+                Some(ref id) if self.max_edits == 0 || self.edit_count < self.max_edits => {
+                    if let Err(e) = self.sink.edit_text(self.chat_id, id, &final_text).await {
+                        tracing::warn!(error = %e, "delivery: seal edit failed, sending new message");
+                        let _ = self.sink.send_text(self.chat_id, &final_text).await;
+                    }
+                }
+                _ => {
+                    let _ = self.sink.send_text(self.chat_id, &final_text).await;
+                }
+            }
+        } else {
+            self.msg_id = None;
+        }
+        self.text_offset = self.text_buf.len();
+        self.last_sent_end = self.text_buf.len();
+        self.tool_status.clear();
+        self.edit_count = 0;
+        self.continuation = false;
+    }
 }
 
 /// Progressive delivery: send first, then edit in-place.
@@ -133,6 +167,31 @@ async fn deliver_progressive(
 
     while let Some(event) = run.next().await {
         match &event.payload {
+            RunEventPayload::LlmCallStarted {
+                turn,
+                attempt: 0,
+                injected_count,
+                ..
+            } if *turn > 1 && *injected_count > 0 => {
+                state.seal_current_message().await;
+                state.in_steered_reply = true;
+            }
+
+            RunEventPayload::AssistantCompleted { content, .. } => {
+                if state.in_steered_reply {
+                    let has_text = content.iter().any(|block| {
+                        matches!(block, AssistantBlock::Text { text } if !text.trim().is_empty())
+                    });
+                    let has_tool_calls = content
+                        .iter()
+                        .any(|block| matches!(block, AssistantBlock::ToolCall { .. }));
+                    if has_text && has_tool_calls {
+                        state.seal_current_message().await;
+                    }
+                    state.in_steered_reply = false;
+                }
+            }
+
             RunEventPayload::AssistantDelta {
                 content_type,
                 delta,
@@ -217,7 +276,7 @@ async fn deliver_progressive(
     Ok(state.text_buf)
 }
 
-/// Non-edit delivery: collect everything, send once.
+/// Non-edit delivery: send one message per separated reply boundary, and once at EOF.
 async fn deliver_final(
     sink: &dyn MessageSink,
     chat_id: &str,
@@ -225,25 +284,61 @@ async fn deliver_final(
     max_len: usize,
 ) -> Result<String> {
     let mut text_buf = String::new();
+    let mut text_offset = 0;
+    let mut in_steered_reply = false;
     while let Some(event) = run.next().await {
-        if let RunEventPayload::AssistantDelta {
-            content_type,
-            delta,
-            ..
-        } = &event.payload
-        {
-            if matches!(
+        match &event.payload {
+            RunEventPayload::LlmCallStarted {
+                turn,
+                attempt: 0,
+                injected_count,
+                ..
+            } if *turn > 1 && *injected_count > 0 => {
+                let prior = &text_buf[text_offset..];
+                if !prior.trim().is_empty() {
+                    let _ = sink
+                        .send_text(chat_id, &truncate_safe(prior, max_len))
+                        .await;
+                }
+                text_offset = text_buf.len();
+                in_steered_reply = true;
+            }
+            RunEventPayload::AssistantCompleted { content, .. } if in_steered_reply => {
+                let has_text = content.iter().any(|block| {
+                    matches!(block, AssistantBlock::Text { text } if !text.trim().is_empty())
+                });
+                let has_tool_calls = content
+                    .iter()
+                    .any(|block| matches!(block, AssistantBlock::ToolCall { .. }));
+                if has_text && has_tool_calls {
+                    let reply = &text_buf[text_offset..];
+                    if !reply.trim().is_empty() {
+                        let _ = sink
+                            .send_text(chat_id, &truncate_safe(reply, max_len))
+                            .await;
+                    }
+                    text_offset = text_buf.len();
+                }
+                in_steered_reply = false;
+            }
+            RunEventPayload::AssistantDelta {
+                content_type,
+                delta,
+                ..
+            } if matches!(
                 content_type,
                 crate::session::conversation::AssistantContentType::Text
-            ) && !delta.is_empty()
+            ) && !delta.is_empty() =>
             {
                 text_buf.push_str(delta);
             }
+            _ => {}
         }
     }
 
-    if !text_buf.is_empty() {
-        let final_text = truncate_safe(&text_buf, max_len);
+    let remaining = &text_buf[text_offset..];
+    if !remaining.is_empty() {
+        let final_text = truncate_safe(remaining, max_len);
         let _ = sink.send_text(chat_id, &final_text).await;
     }
 

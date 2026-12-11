@@ -17,6 +17,10 @@ import {
   stopOneMessage,
 } from './background-processes.js'
 import {
+  buildActiveItems,
+  type ActiveItem,
+} from './active-items.js'
+import {
   backgroundChipLabel,
   backgroundOutputViewport,
   scrollBackgroundOutput,
@@ -28,6 +32,7 @@ import {
   decideBackgroundPanelAction,
   focusedPanelTarget,
   formatPanelActivity,
+  formatTaskClock,
   isLiveStatus,
   PANEL_EMPTY_MESSAGE,
   refreshBackgroundOutputState,
@@ -39,12 +44,15 @@ import {
 /** The slice of the native agent this controller needs. */
 export interface BackgroundTerminalsClient {
   backgroundProcesses(sessionId: string): BackgroundProcess[]
+  startUserBackgroundProcess?(sessionId: string, command: string): Promise<BackgroundProcess | null>
+  sendBackgroundProcessInput?(sessionId: string, taskId: string, input: string, closeStdin?: boolean): Promise<BackgroundProcess | null>
   stopBackgroundProcess(sessionId: string, taskId: string): Promise<BackgroundProcess | null>
   stopAllBackgroundProcesses(sessionId: string): Promise<BackgroundProcess[]>
   backgroundForegroundProcesses(sessionId: string): number
   backgroundForegroundProcessesForMessage(sessionId: string): number
   blockingTaskWaits(sessionId: string): number
   pendingProcessWakeNotifications(sessionId: string): number
+  waitForProcessWake?(sessionId: string, coalesceMs?: number, timeoutMs?: number): Promise<boolean>
   releaseBlockingTaskWaits(sessionId: string): number
   killAllBackgroundProcessesNow(): number
 }
@@ -158,8 +166,12 @@ export class BackgroundTerminals {
   /** Read activity only while the list is open, never on idle spinner frames. */
   private withActivity(state: SelectorState): SelectorState {
     const items = state.items.map(item => {
+      if (item.header || !item.id) return item
       const process = this.processes.find(process => process.task_id === item.id)
       if (!process) return item
+      if (process.kind === 'timer') {
+        return { ...item, activity: formatPanelActivity(undefined, process) }
+      }
       if (process.output_file_truncated) return { ...item, activity: 'Output file capped — preview is incomplete' }
       const lines = sanitizeTerminalOutput(this.readOutput(process)).trimEnd().split('\n')
       return { ...item, activity: formatPanelActivity(lines.reverse().find(line => line.trim()), process) }
@@ -279,25 +291,148 @@ export class BackgroundTerminals {
     await this.pending
   }
 
-  /** Footer count: backgrounded work only. */
+  /** Footer count: backgrounded work (detached shells + active timers). */
   runningCount(): number {
     return this.visibleSession === this.deps.sessionId() ? runningBackgroundCount(this.processes) : 0
   }
 
-  /** Read-only projection of the very same panel. Opening a phone view never
-   * steals focus on the Mac. Read output only on explicit inspection, and only
-   * for a process owned by the visible session (never a caller-supplied path). */
+  /** Total live + recent tasks visible in `/tasks` for the current session. */
+  visibleTaskCount(): number {
+    if (this.visibleSession !== this.deps.sessionId()) return 0
+    return this.processes.length
+  }
+
+  /** Live active items projected for the inline strip beneath the composer. */
+  activeItems(): ActiveItem[] {
+    if (this.visibleSession !== this.deps.sessionId()) return []
+    const drift = this.polledAt > 0 ? Math.max(0, this.now() - this.polledAt) : 0
+    return buildActiveItems(this.processes, this.awaited(), drift)
+  }
+
+  /** Launch a user-initiated `!command` locally in the background (origin = user). */
+  async startUserCommand(command: string): Promise<BackgroundProcess | null> {
+    const sessionId = this.deps.sessionId()
+    if (!sessionId || !this.deps.client.startUserBackgroundProcess) return null
+    const started = await this.deps.client.startUserBackgroundProcess(sessionId, command)
+    if (started) {
+      this.refresh(false)
+      this.deps.requestRender()
+    }
+    return started
+  }
+
+  /** Stop or cancel a single task by id (e.g. from the inline active items strip). */
+  stopTask(taskId: string): void {
+    const process = this.processes.find(candidate => candidate.task_id === taskId)
+    if (!process || !isLiveStatus(process.status)) return
+    this.track(this.stopFromPanel(taskId))
+  }
+
+  /** Deliver stdin text (and optional EOF) to a running shell task (e.g. from remote web UI). */
+  sendTaskInput(taskId: string, input: string, closeStdin = false): void {
+    const sessionId = this.deps.sessionId()
+    if (!sessionId || !this.deps.client.sendBackgroundProcessInput) return
+    const process = this.processes.find(candidate => candidate.task_id === taskId)
+    if (!process || process.kind === 'timer' || !isLiveStatus(process.status)) return
+    const send = this.deps.client.sendBackgroundProcessInput.bind(this.deps.client)
+    this.track((async () => {
+      try {
+        await send(sessionId, taskId, input, closeStdin)
+      } catch {
+        // Task may have finished concurrently; the refresh below reconciles state.
+      } finally {
+        this.refresh(false)
+      }
+    })())
+  }
+
+  /** Open the L2 task/timer detail view directly (1-hop from the inline strip). */
+  openTaskDetail(taskId: string, returnToPrompt = true): boolean {
+    const process = this.processes.find(candidate => candidate.task_id === taskId)
+    if (!process) return false
+    const panel = this.deps.panelState()
+    this.returnPanel = returnToPrompt ? null : (panel?.kind === 'selector' ? panel.state : null)
+    const output = process.kind === 'timer' ? '' : this.readOutput(process)
+    this.latestOutput = output
+    this.deps.openPanel(outputPanel(createBackgroundOutputState(process, output, returnToPrompt)))
+    if (process.kind !== 'timer' && isLiveStatus(process.status)) {
+      this.subscribeOutput(process)
+    } else {
+      this.dispose()
+    }
+    return true
+  }
+
+  /** Open the full `/tasks` panel (Running + Recent). */
+  openTasksPanel(): void {
+    if (!this.deps.sessionId()) {
+      this.deps.commit('none', '  No active session or background terminals.')
+      return
+    }
+    this.refresh()
+    const processes = this.processes
+    this.returnPanel = null
+    if (processes.length === 0) {
+      this.deps.commit('none', `  ${PANEL_EMPTY_MESSAGE}.`)
+      return
+    }
+    this.deps.openPanel(listPanel(this.withActivity(createBackgroundPanelState(processes, this.awaited()))))
+  }
+
+  /** Read-only projection of the very same panel (Running + Recent + Timers).
+   * Opening a phone view never steals focus on the Mac. Read output only on
+   * explicit inspection, and only for a process owned by the visible session. */
   presentation(view?:string) {
     if (!this.visibleSession || this.visibleSession !== this.deps.sessionId()) return undefined
-    const processes=this.panelProcesses().filter(p=>isLiveStatus(p.status))
+    const processes = this.processes
     if (!processes.length) return undefined
-    const count=this.runningCount(), panel=createBackgroundPanelState(processes,this.awaited())
-    const list=view==='list' ? this.withActivity(panel) : panel
-    const tasks=list.items.slice(0,64).map(i=>({id:i.id!,title:i.label,detail:i.detail?.slice(0,512),status:i.status?.text,activity:i.activity?.slice(-256)}))
-    const selected=processes.find(p=>p.task_id===view)
-    const output=selected ? formatLiveOutputView(createBackgroundOutputState(selected,this.readOutput(selected))).join('\n') : undefined
-    return {chip:count ? backgroundChipLabel(count) : '',subtitle:panel.subtitle,tasks,
-      output:selected && output ? {id:selected.task_id,text:output.length<16384 ? output : output.slice(0,1024)+'\n…\n'+output.slice(-15350)} : undefined}
+    const running = this.runningCount()
+    const awaited = this.awaited()
+    const drift = this.polledAt > 0 ? Math.max(0, this.now() - this.polledAt) : 0
+    const activeById = new Map(buildActiveItems(processes, awaited, drift).map(item => [item.id, item]))
+    const panel = createBackgroundPanelState(processes, awaited)
+    const list = view === 'list' ? this.withActivity(panel) : panel
+    const byId = new Map(processes.map(p => [p.task_id, p]))
+    const tasks = list.items.filter(i => !i.header && i.id).slice(0, 64).map(i => {
+      const p = byId.get(i.id!)
+      const active = activeById.get(i.id!)
+      const live = p ? isLiveStatus(p.status) : false
+      const kind: 'shell' | 'timer' = p?.kind === 'timer' ? 'timer' : 'shell'
+      const startedAtMs = p?.started_at_ms
+      const clock = startedAtMs ? formatTaskClock(startedAtMs) : undefined
+      return {
+        id: i.id!,
+        kind,
+        live,
+        ...(p?.is_daemon ? { isDaemon: true } : {}),
+        ...(p?.waiting_for_input ? { waitingForInput: p.waiting_for_input } : {}),
+        ...(startedAtMs ? { startedAtMs } : {}),
+        ...(clock ? { clock } : {}),
+        title: active?.label ?? i.label,
+        ...(i.detail ? { detail: i.detail.slice(0, 512) } : {}),
+        status: active?.statusText ?? i.status?.text,
+        ...(active?.tone ? { tone: active.tone } : {}),
+        ...(i.activity ? { activity: i.activity.slice(-256) } : {}),
+      }
+    })
+    const selected = view && view !== 'list' ? processes.find(p => p.task_id === view) : undefined
+    const detailState = selected
+      ? createBackgroundOutputState(selected, selected.kind === 'timer' ? '' : this.readOutput(selected))
+      : undefined
+    const rawOutput = detailState ? formatLiveOutputView(detailState).join('\n') : undefined
+    return {
+      chip: running ? backgroundChipLabel(running) : '',
+      subtitle: panel.subtitle,
+      runningCount: running,
+      tasks,
+      output: selected && detailState && rawOutput ? {
+        id: selected.task_id,
+        kind: detailState.kind,
+        live: isLiveStatus(selected.status),
+        ...(detailState.metaLines.length ? { meta: detailState.metaLines } : {}),
+        text: rawOutput.length < 16384 ? rawOutput : rawOutput.slice(0, 1024) + '\n…\n' + rawOutput.slice(-15350),
+      } : undefined,
+    }
   }
 
   /** The backgrounded shells of the visible session, for prompts that must
@@ -468,7 +603,7 @@ export class BackgroundTerminals {
         if (panel?.kind === 'background-output') {
           this.refreshOutputView(panel.state, next, sessionChanged ? [] : previous)
         } else if (panel) {
-          this.showListOrClose(this.withActivity(refreshBackgroundPanelState(panel.state, this.panelProcesses(), this.awaited())))
+          this.showListOrClose(this.withActivity(refreshBackgroundPanelState(panel.state, next, this.awaited())))
         }
       }
       this.announceSettled(sessionChanged ? [] : previous, next)
@@ -501,35 +636,14 @@ export class BackgroundTerminals {
       this.deps.updatePanel(null)
       return
     }
-    if (!this.deps.sessionId()) {
-      this.deps.commit('none', '  No active session or background terminals.')
-      return
-    }
-    this.refresh()
-    const processes = this.panelProcesses()
-    this.returnPanel = null
-    // An empty panel has nothing to manage; say so in one line and stay at
-    // the prompt instead of making the user dismiss an overlay.
-    if (!processes.some(process => isLiveStatus(process.status))) {
-      this.deps.commit('none', `  ${PANEL_EMPTY_MESSAGE}.`)
-      return
-    }
-    if (processes.length === 1) {
-      const process = processes[0]!
-      this.deps.openPanel(outputPanel(createBackgroundOutputState(process, this.readOutput(process), true)))
-      this.subscribeOutput(process)
-    } else {
-      this.deps.openPanel(listPanel(this.withActivity(createBackgroundPanelState(processes, this.awaited()))))
-    }
+    this.openTasksPanel()
   }
 
   /**
-   * Show the task list, or hand the screen back when nothing is live: the
-   * list only shows running tasks, so an empty one is a dead end. Used by
-   * every path that would otherwise leave an empty list on screen.
+   * Show the task list, or hand the screen back when nothing is tracked.
    */
   private showListOrClose(panel: SelectorState): void {
-    if (panel.items.length === 0) {
+    if (!panel.items.some(item => !item.header)) {
       this.dispose()
       this.deps.updatePanel(null)
       return
@@ -628,19 +742,14 @@ export class BackgroundTerminals {
     if (following) this.refreshOutputView(next, this.processes)
   }
 
-  /** Open a full-width live tail without writing snapshots into history. */
+  /** Open a full-width live detail/output view without writing snapshots into history. */
   private openOutputView(taskId: string): void {
-    const process = this.processes.find(candidate => candidate.task_id === taskId)
-    if (!process) return
-    const panel = this.deps.panelState()
-    this.returnPanel = panel?.kind === 'selector' ? panel.state : null
-    this.deps.updatePanel(outputPanel(createBackgroundOutputState(process, this.readOutput(process))))
-    this.subscribeOutput(process)
+    this.openTaskDetail(taskId, false)
   }
 
   /**
    * Leave the live tail the way the user came in: back to the prompt when the
-   * view was opened directly, otherwise back to the list with the task focused.
+   * view was opened directly, otherwise back to `/tasks` with the task focused.
    */
   private leaveOutputView(state: BackgroundOutputState): void {
     this.dispose()
@@ -650,46 +759,18 @@ export class BackgroundTerminals {
     }
     const taskId = state.taskId
     const panel = this.withActivity(this.returnPanel
-      ? refreshBackgroundPanelState(this.returnPanel, this.panelProcesses(), this.awaited())
-      : createBackgroundPanelState(this.panelProcesses(), this.awaited()))
+      ? refreshBackgroundPanelState(this.returnPanel, this.processes, this.awaited())
+      : createBackgroundPanelState(this.processes, this.awaited()))
     this.showListOrClose(taskId ? selectorFocusOn(panel, item => item.id === taskId) : panel)
   }
 
   /**
-   * The watched task finished: hand the screen back.
+   * Refresh an open live detail/output view from the latest process snapshot.
    *
-   * A live tail exists to watch work in progress; once the work is done, leaving
-   * the overlay up means an extra keypress for every task the user ever watched
-   * to completion. The final output goes into the transcript first, because the
-   * list only shows live tasks and this is the output's last way on screen. The
-   * view returns to the list while other tasks are still running, otherwise all
-   * the way to the prompt (an empty list has nothing left to manage).
-   */
-  private settleOutputView(state: BackgroundOutputState, process: BackgroundProcess): void {
-    if (!this.announced.has(process.task_id)) {
-      this.announced.add(process.task_id)
-      this.deps.commit('settled', settledOutputSnapshot(process, this.readOutput(process)), settledNoticeCard(process))
-      if (!process.stopped_by_user) this.wakeArmed = true
-    }
-    const othersLive = this.panelProcesses().some(candidate =>
-      candidate.task_id !== process.task_id && isLiveStatus(candidate.status))
-    if (othersLive) {
-      this.leaveOutputView(state)
-    } else {
-      this.dispose()
-      this.deps.updatePanel(null)
-    }
-    this.deps.requestRender()
-  }
-
-  /**
-   * Refresh an open live tail from the latest process snapshot and file.
-   *
-   * `previous` is the task list from the last poll; a task seen live there and
-   * settled now closes the view (see `settleOutputView`). Output-file events
-   * pass no list, so only the status poll can trigger the close. A viewport
-   * frozen by scrolling up is left alone: the user is reading, and the view
-   * still updates its status line so they can leave when they are done.
+   * When the watched task transitions from live to terminal while the user is
+   * viewing it, the view stays open and flips its status header in place so
+   * output never vanishes mid-read. The settled notice is still committed to
+   * the transcript and completion wake is still armed as normal.
    */
   private refreshOutputView(
     state: BackgroundOutputState,
@@ -700,17 +781,26 @@ export class BackgroundTerminals {
     const process = processes.find(candidate => candidate.task_id === taskId)
     if (!process) {
       this.dispose()
-      this.showListOrClose(this.withActivity(createBackgroundPanelState(this.panelProcesses(), this.awaited())))
+      this.showListOrClose(this.withActivity(createBackgroundPanelState(this.processes, this.awaited())))
       return
     }
     const wasLive = previous.some(candidate => candidate.task_id === taskId && isLiveStatus(candidate.status))
-    if (wasLive && !isLiveStatus(process.status) && state.scrollOffset === undefined) {
-      this.settleOutputView(state, process)
-      return
+    if (wasLive && !isLiveStatus(process.status)) {
+      this.dispose()
+      if (process.kind !== 'timer') {
+        this.latestOutput = this.readOutput(process)
+      }
+      if (!this.announced.has(process.task_id)) {
+        this.announced.add(process.task_id)
+        this.deps.commit('settled', settledNoticeMessage(process), settledNoticeCard(process))
+        if (!process.stopped_by_user) this.wakeArmed = true
+      }
     }
-    const next = refreshBackgroundOutputState(state, process, this.latestOutput)
+    const next = refreshBackgroundOutputState(state, process, process.kind === 'timer' ? '' : this.latestOutput)
     const previousText = formatLiveOutputView(state), nextText = formatLiveOutputView(next)
     const unchanged = state.hints.length === next.hints.length
+      && state.metaLines.length === next.metaLines.length
+      && state.metaLines.every((line, index) => line === next.metaLines[index])
       && previousText.length === nextText.length
       && previousText.every((line, index) => line === nextText[index])
     if (!unchanged) this.deps.updatePanel(outputPanel(next))
@@ -813,8 +903,18 @@ export class BackgroundTerminals {
     for (const process of newlySettled(previous, next)) {
       if (this.announced.has(process.task_id)) continue
       this.announced.add(process.task_id)
+      // Conditional timers cancelled silently (early-cancelled when a matching
+      // task finished, or cancelled by the model) leave the strip without
+      // printing a noise line into the transcript (exact agy behavior).
+      if (
+        process.kind === 'timer'
+        && process.status === 'killed'
+        && !process.stopped_by_user
+      ) {
+        continue
+      }
       this.deps.commit('settled', settledNoticeMessage(process), settledNoticeCard(process))
-      if (!process.stopped_by_user) this.wakeArmed = true
+      if (!process.stopped_by_user && process.origin !== 'user') this.wakeArmed = true
     }
     // Forget ids the engine has reclaimed so the set cannot grow without bound
     // over a long session. A reclaimed task can never transition again.
@@ -885,6 +985,57 @@ export class BackgroundTerminals {
     }
     this.warnedFor = null
     return false
+  }
+
+  /**
+   * Event-driven idle completion watcher backed by Rust's coalesced `Notify`.
+   * Supplements the 500ms refresh job so idle sessions wake right after a task
+   * settles (grouping burst exits within 100ms) instead of waiting for the next
+   * poll tick. No-op when the host port does not implement `waitForProcessWake`.
+   */
+  startWakeLoop(coalesceMs = 100, timeoutMs = 5000): () => void {
+    const wait = this.deps.client.waitForProcessWake
+    if (typeof wait !== 'function') return () => {}
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const pause = (ms: number) => new Promise<void>(resolve => {
+      timer = setTimeout(() => {
+        timer = null
+        resolve()
+      }, ms)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+    })
+    const loop = async () => {
+      while (!stopped) {
+        const sessionId = this.deps.sessionId()
+        if (!sessionId || this.deps.runInFlight?.() || this.isStopping()) {
+          await pause(150)
+          continue
+        }
+        let woke = false
+        try {
+          woke = await wait.call(this.deps.client, sessionId, coalesceMs, timeoutMs)
+        } catch {
+          await pause(250)
+          continue
+        }
+        if (stopped) break
+        if (woke && this.deps.sessionId() === sessionId) {
+          this.refresh(true)
+          // Yield briefly so a blocked wakeup (e.g. active overlay or disarmed
+          // post-interrupt queue) cannot tight-loop while notices stay queued.
+          await pause(100)
+        }
+      }
+    }
+    void loop()
+    return () => {
+      stopped = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
   }
 
   /**

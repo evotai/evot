@@ -97,7 +97,7 @@ test('a session row note stays short: the time today, then the day', () => {
   expect(shortAge(0, now)).toBe('')
 })
 
-test('the model panel heads its list with the shown model\'s thinking levels, the pending switch included', () => {
+test('the effort picker lists the shown model\'s thinking levels, the pending switch included', () => {
   const models = { active:'a:one', effort:'high', pending:null, options:[
     { spec:'a:one', label:'One', group:'a', levels:['low','high'], warning:'' }, { spec:'b:two', label:'Two', group:'b', levels:[], warning:'' },
   ] }
@@ -106,6 +106,8 @@ test('the model panel heads its list with the shown model\'s thinking levels, th
   const picked: string[] = []
   const pickers = createPickers({ api: async () => ({ json: async () => ({}) }), changed(){}, choose(){}, selectModel(){},
     selectEffort: (level: string) => { picked.push(level) }, selection: () => ({ terminal:null, session:null }) })
-  expect(pickers.list({ kind:'model', query:'' }, { models }).levels).toHaveLength(2)
+  const effortList = pickers.list({ kind:'effort', query:'' }, { models })
+  expect(effortList.rows.map(r => [r.value, r.current])).toEqual([['low', false], ['high', true]])
+  expect(pickers.list({ kind:'effort', query:'' }, { models: { ...models, pending:{ spec:'b:two' } } }).rows).toEqual([])
   pickers.effort('low'); expect(picked).toEqual(['low'])
 })

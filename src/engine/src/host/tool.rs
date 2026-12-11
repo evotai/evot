@@ -56,6 +56,10 @@ impl AgentTool for HostTool {
         self.spec.ends_turn
     }
 
+    fn can_run_concurrently(&self) -> bool {
+        false
+    }
+
     async fn execute(
         &self,
         params: serde_json::Value,

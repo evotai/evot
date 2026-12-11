@@ -43,8 +43,8 @@ describe('stripTaskSetup', () => {
 })
 
 describe('taskCommandLabel', () => {
-  test('a script that stays multi-line after setup names itself a script', () => {
-    expect(taskCommandLabel('cd /w\ncargo build\ncargo test')).toBe('script (2 lines)')
+  test('a multi-line script collapses onto a single readable line instead of an opaque count', () => {
+    expect(taskCommandLabel('cd /w\ncargo build\ncargo test')).toBe('cargo build cargo test')
   })
 
   test('setup on its own lines leaves a one-line command', () => {
@@ -59,6 +59,12 @@ describe('taskTitle', () => {
 
   test('without one, the command label does', () => {
     expect(taskTitle({ command: 'cd /w && cargo clippy', description: null })).toBe('cargo clippy')
+  })
+
+  test('timers display their label and early-cancel condition', () => {
+    expect(taskTitle({ kind: 'timer', command: '10m timer', timer_condition: 'never' })).toBe('10m timer')
+    expect(taskTitle({ kind: 'timer', command: '10m timer', timer_condition: 'any' })).toBe('10m timer (cancels on any task)')
+    expect(taskTitle({ kind: 'timer', command: '5m timer', timer_condition: 'abcdef12-3456' })).toBe('5m timer (cancels on abcdef12)')
   })
 })
 

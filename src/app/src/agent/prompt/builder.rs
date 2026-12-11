@@ -75,12 +75,47 @@ pub struct SystemPrompt {
     sections: Vec<Section>,
 }
 
+/// Verbatim messaging section from agy (`MessagingSection`), parameterized by
+/// the message sources available in this turn.
+fn messaging_text(has_background_tasks: bool) -> String {
+    let (sources, triggers) = if has_background_tasks {
+        (
+            "background tasks, user-queued messages",
+            "- A **background task** completes or sends you a notification\n\
+             - A **user-queued message** is ready to be dequeued",
+        )
+    } else {
+        (
+            "user-queued messages",
+            "- A **user-queued message** is ready to be dequeued",
+        )
+    };
+    format!(
+        "You are connected to a messaging system where you may receive messages from: {sources}.\n\
+         \n\
+         ## Receiving Messages\n\
+         \n\
+         You receive messages automatically at the start of each invocation. All messages are \
+         delivered in full directly into your context — no manual retrieval is needed.\n\
+         \n\
+         ## Reactive Wakeup (No Polling Needed)\n\
+         \n\
+         The system automatically resumes your execution when:\n\
+         {triggers}\n\
+         \n\
+         This means you do **NOT** need to poll in a loop while waiting for messages or updates. \
+         After launching anything that performs work asynchronously, you may continue other work \
+         or simply stop by calling no more tools. The system will notify you when there is \
+         something to process."
+    )
+}
+
 impl SystemPrompt {
     /// Build the static system-prompt base used for every turn.
     ///
     /// This is the process-constant prefix: tool-aware identity, guidelines,
-    /// project context, working directory, then the cache boundary. Per-turn
-    /// content (mode, sandbox, variables) is appended separately by
+    /// messaging, project context, working directory, then the cache boundary.
+    /// Per-turn content (mode, sandbox, variables) is appended separately by
     /// [`super::dynamic_sections`] and lands after the boundary.
     pub fn base(
         cwd: &str,
@@ -89,6 +124,7 @@ impl SystemPrompt {
     ) -> (String, Vec<Section>) {
         Self::with_tool_set_for_model(cwd, tools, model)
             .with_tool_guidance()
+            .with_messaging()
             .with_project_context()
             .with_environment_static()
             .with_dynamic_boundary()
@@ -224,6 +260,15 @@ impl SystemPrompt {
         self.sections.push(Section {
             name: "guidelines",
             text: lines.join("\n"),
+        });
+        self
+    }
+
+    /// Append the static messaging/queued-message guidance section.
+    pub fn with_messaging(mut self) -> Self {
+        self.sections.push(Section {
+            name: "messaging",
+            text: messaging_text(self.has_bash),
         });
         self
     }
@@ -411,6 +456,11 @@ impl SystemPrompt {
             sections.push(Section {
                 name: "guidelines",
                 text: wrap_xml_section("rules", &rules.join("\n")),
+            });
+
+            sections.push(Section {
+                name: "messaging",
+                text: wrap_xml_section("messaging", &messaging_text(has_bash)),
             });
 
             let addenda: Vec<&str> = base_sections
