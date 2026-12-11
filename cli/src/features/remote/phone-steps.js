@@ -4,9 +4,9 @@
 
 const GLYPHS = {
   in_progress: '●',
-  done: '●',
-  skipped: '○',
-  failed: '●',
+  done: '✓',
+  skipped: '–',
+  failed: '✗',
   pending: '○',
 };
 

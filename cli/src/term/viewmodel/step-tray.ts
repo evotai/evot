@@ -3,11 +3,13 @@
  * directly beneath the merged spinner line during multi-step runs:
  *
  *   ✻ 0/4 steps · Running command…
- *     ⎿  ● Active step title          (solid accent dot + accent text)
+ *     ⎿  ✓ Completed step title       (green check + dim text)
+ *        ● Active step title          (solid accent dot + accent text; several may be active)
  *        ○ Pending step title         (hollow muted circle + default text)
- *        ● Completed step title       (solid green dot + dim text)
- *        ○ Skipped step title         (hollow muted circle + dim text)
- *        ● Failed step title          (solid red dot + default text)
+ *        – Skipped step title         (muted dash + dim text)
+ *        ✗ Failed step title          (red cross + default text)
+ *
+ * Glyph set matches agy CLI's `stepTray.renderTreeRows` (✓ ● ○ – ✗).
  */
 
 import { getTheme } from '../../ui/theme/index.js'
@@ -93,15 +95,15 @@ function renderStepRow(
       text = { text: title, hex: theme.accentHex }
       break
     case 'done':
-      glyph = { text: '● ', hex: theme.diffAddedFg }
+      glyph = { text: '✓ ', hex: theme.diffAddedFg }
       text = dim(title)
       break
     case 'skipped':
-      glyph = { text: '○ ', hex: theme.mutedHex }
+      glyph = { text: '– ', hex: theme.mutedHex }
       text = dim(title)
       break
     case 'failed':
-      glyph = { text: '● ', hex: theme.errorHex }
+      glyph = { text: '✗ ', hex: theme.errorHex }
       text = plain(title)
       break
     case 'pending':
