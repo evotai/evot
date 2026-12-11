@@ -143,9 +143,8 @@ async fn injected_http_tools_use_session_headers_schema_permissions_and_raw_name
             _ => None,
         })
         .ok_or("missing tools")?;
-    assert!(tools
-        .iter()
-        .any(|t| t.name == WATCH && t.parameters == schema()));
+    assert!(tools.iter().any(|t| t.name == WATCH
+        && t.parameters == evot_engine::tools::activity::with_activity(schema())));
     assert!(tools
         .iter()
         .any(|t| t.name == LINK && t.description == "Link a PR"));

@@ -253,15 +253,17 @@ describe('buildOutputBlocks', () => {
       }
     })
 
-    test('a tool call landing after live reasoning keeps the reasoning window in place', () => {
-      const live = renderPlainWithColumns(assistantMessageToOutputLines(longBlock, false, { streaming: true }), 80)
-      const after = assistantMessageToOutputLines([
+    test('reasoning that leads to a tool call folds into it; the expanded view keeps it', () => {
+      const content = [
         ...longBlock,
-        { type: 'tool_call', contentIndex: 1, toolCall: { id: 'c', name: 'read', args: { path: 'a' }, status: 'running' } },
-      ], false, { streaming: true })
-      const plain = renderPlainWithColumns(after, 80)
-      expect(plain.startsWith(`${live}\n\n`)).toBe(true)
-      expect(plain).toContain('◫ read')
+        { type: 'tool_call' as const, contentIndex: 1, toolCall: { id: 'c', name: 'read', args: { path: 'a' }, status: 'running' as const } },
+      ]
+      const compact = renderPlainWithColumns(assistantMessageToOutputLines(content, false, { streaming: true }), 80)
+      expect(compact).not.toContain('reasoning row')
+      expect(compact).toContain('◫ read')
+      const expanded = renderPlainWithColumns(assistantMessageToOutputLines(content, true, { streaming: true }), 80)
+      expect(expanded).toContain('reasoning row 20')
+      expect(expanded.indexOf('reasoning row 20')).toBeLessThan(expanded.indexOf('◫ read'))
     })
 
     test('real text appends below reasoning, while empty deltas leave its tail untouched', () => {
@@ -330,7 +332,7 @@ describe('buildOutputBlocks', () => {
         toolCall: { id: 'call-1', name: 'read', args: { path: 'a' }, status: 'done' },
       },
       { type: 'text', contentIndex: 2, text: 'answer' },
-    ])
+    ], true)
     const plain = stripAnsi(blocksToLines(buildOutputBlocks(output)).join('\n'))
 
     expect(plain).toContain('✻ plan')

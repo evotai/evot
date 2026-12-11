@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod bash;
 pub mod explore;
 pub mod file;
@@ -43,7 +44,6 @@ pub use progress::latest_active_steps;
 pub use progress::normalize_step_title;
 pub use progress::StepItem;
 pub use progress::StepStatus;
-pub use progress::UpdateFocusTool;
 pub use progress::UpdateStepsTool;
 pub use sandbox::check_available;
 pub use sandbox::SandboxSupport;

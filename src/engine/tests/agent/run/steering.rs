@@ -657,7 +657,7 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
             system_prompt: "fixture".into(),
             messages: Vec::new(),
             tools: vec![
-                Box::new(evotengine::tools::UpdateStepsTool::new(false)),
+                Box::new(evotengine::tools::UpdateStepsTool::new()),
                 Box::new(ProgressTool),
             ],
             cwd: std::path::PathBuf::new(),
@@ -717,7 +717,7 @@ async fn incomplete_steps_guard_nudges_once_when_idle_and_skips_when_background_
         let mut context = AgentContext {
             system_prompt: "fixture".into(),
             messages: Vec::new(),
-            tools: vec![Box::new(evotengine::tools::UpdateStepsTool::new(true))],
+            tools: vec![Box::new(evotengine::tools::UpdateStepsTool::new())],
             cwd: std::path::PathBuf::new(),
             path_guard: Arc::new(PathGuard::open()),
             prompt_cache_key: None,

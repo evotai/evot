@@ -7,7 +7,8 @@ import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems, 
 import { refreshTaskModelWindow } from '../../features/task/model-picker.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { type Agent, type QueryStream, type SessionMeta, privacySessionTags } from '../../native/index.js'
-import { messagesToOutputLines, type OutputLine } from '../../render/output.js'
+import { messagesToOutputLines } from '../../render/history.js'
+import type { OutputLine } from '../../render/output.js'
 import { transcriptToMessages } from '../../session/transcript.js'
 import { type CloudSessionSync, cloudBadge, mergeRemoteSessions } from '../../session/cloud-sessions.js'
 import type { SessionHook } from '../../session/hook.js'
@@ -183,7 +184,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       }
       const messages = transcriptToMessages(transcript)
       st.liveSteps = latestChecklistFromMessages(messages)
-      st.liveFocus = null
       // Reject phone input based on the pre-resume snapshot.
       deps.remoteCtl.sessionChanged()
       st.conversationTail.replace(messages, Date.parse(session.updated_at) || 0)

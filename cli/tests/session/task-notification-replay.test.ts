@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { replayUserText } from '../../src/session/task-notification.js'
 import { transcriptToMessages } from '../../src/session/transcript.js'
-import { messagesToOutputLines } from '../../src/render/output.js'
+import { messagesToOutputLines } from '../../src/render/history.js'
 import { buildOutputBlocks } from '../../src/term/viewmodel/output.js'
 import { blocksToLines } from '../../src/term/viewmodel/types.js'
 import stripAnsi from 'strip-ansi'

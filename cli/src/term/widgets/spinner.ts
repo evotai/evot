@@ -282,8 +282,10 @@ export interface SpinnerFormatOptions {
   model?: string
   /** The tasks a blocking wait is on: named on the row, timed by their runtime. */
   awaitedTasks?: AwaitedTasks
-  /** High-level live phase focus from `update_focus` (overrides low-level tool action). */
-  focusLabel?: string
+  /** Last line of the newest thinking block, shown instead of `Thinking…` (agy `LastThinkingSnippet`). */
+  thinkingLabel?: string
+  /** The running call's model-written `activity`, shown instead of the generic tool action. */
+  actionLabel?: string
   /** Inline checklist progress summary prefixed before the action label (e.g. `0/5 steps`). */
   stepPrefix?: string
   /** Wall-clock start of the active run, shown alongside phase duration once phases advance. */
@@ -309,15 +311,16 @@ export function spinnerDescription(
     ? humanDuration(options.awaitedTasks.elapsedMs) : undefined
   const slow = presentation.allowSlowWarning && isSlow(state, now)
 
-  const focus = options.focusLabel?.trim()
-  const action = focus || (state.toolName ? toolActionLabel(state.toolName) : 'Working')
+  // Like agy's `activityCandidate`: the row names what is happening right now,
+  // in the model's words when it gave them (the call's activity, the thinking line).
+  const action = options.actionLabel?.trim() || (state.toolName ? toolActionLabel(state.toolName) : 'Working')
   let label: string
   switch (state.phase) {
     case 'executing':
       label = slow ? `${action} slow…` : `${action}…`
       break
     case 'waiting':
-      label = focus ? `${focus}…` : (slow ? 'LLM slow…' : 'Waiting for model…')
+      label = slow ? 'LLM slow…' : 'Waiting for model…'
       break
     case 'quota_waiting': {
       const seconds = Math.max(0, Math.ceil(((state.waitRetryAt ?? now) - now) / 1000))
@@ -355,7 +358,7 @@ export function spinnerDescription(
       break
     }
     case 'thinking':
-      label = slow ? 'Stream stalled…' : 'Thinking…'
+      label = slow ? 'Stream stalled…' : `${options.thinkingLabel?.trim() || 'Thinking'}…`
       break
     case 'responding':
       label = slow ? 'Stream stalled…' : 'Responding…'

@@ -121,7 +121,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     st.sessionId = null
     st.activeItemsNav = createActiveItemsNavState()
     st.liveSteps = []
-    st.liveFocus = null
     deps.btw?.dismiss()
     st.conversationTail.replace([])
     st.lastLineage = []

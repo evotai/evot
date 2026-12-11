@@ -3,7 +3,7 @@ import { buildCommandPrompt, commandDisplay, parseCommandPrompt } from '../../sr
 import { replayUserText } from '../../src/session/task-notification.js'
 import { buildLoopStartPrompt, buildLoopWakeupPrompt } from '../../src/features/loop/prompt.js'
 import { transcriptToMessages } from '../../src/session/transcript.js'
-import { messagesToOutputLines } from '../../src/render/output.js'
+import { messagesToOutputLines } from '../../src/render/history.js'
 
 describe('command envelope', () => {
   test('round-trips name, input and instructions', () => {

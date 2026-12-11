@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { replayUserInput } from '../../src/session/user-input.js'
 import { transcriptToMessages } from '../../src/session/transcript.js'
-import { messagesToOutputLines } from '../../src/render/output.js'
+import { messagesToOutputLines } from '../../src/render/history.js'
 import { SuggestionContext } from '../../src/term/app/suggestion/index.js'
 import type { TranscriptItem } from '../../src/native/index.js'
 

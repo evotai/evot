@@ -5,17 +5,17 @@ import { assistantContentToOutputLines } from '../../../src/render/assistant.js'
 import {
   advanceLiveProgress,
   countSteps,
-  deriveLiveProgress,
-  extractFocusFromToolCall,
+  deriveLiveSteps,
   extractStepsFromToolCall,
   formatStepProgressLabel,
   isStepTrayOpen,
   latestChecklistFromMessages,
   normalizeStepTitle,
   stepTrayWindowRange,
-  type LiveProgressTracker,
+  liveProgressFrom,
   type StepItem,
 } from '../../../src/term/app/progress/step-tray.js'
+import { thinkingStatusSnippet } from '../../../src/term/app/run/assistant-content.js'
 import { createInitialState } from '../../../src/term/app/run/state.js'
 import { createStreamMachineState, reduceRunEvent } from '../../../src/term/app/run/stream.js'
 import { BackgroundTerminals } from '../../../src/term/app/background/background-terminals.js'
@@ -37,7 +37,7 @@ function toolBlock(index: number, call: Partial<UIToolCall> & { id: string; name
   }
 }
 
-describe('stepTray (`update_steps` + `update_focus`)', () => {
+describe('stepTray (`update_steps`)', () => {
   test('auto-opens while running with incomplete steps and collapses when all done/skipped or idle', () => {
     const running: StepItem[] = [
       { title: 'Inspect schema', status: 'done' },
@@ -189,17 +189,26 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
     expect(latestChecklistFromMessages(nextRequest)).toEqual([])
   })
 
-  test('deriveLiveProgress rolls back to turn baseline when a speculative update_steps call fails validation', () => {
+  test('deriveLiveSteps rolls back to turn baseline when a speculative update_steps call fails validation', () => {
     const baseline: StepItem[] = [{ title: 'Existing step', status: 'in_progress' }]
     const tooMany = Array.from({ length: 13 }, (_, i) => ({ title: `S${i}`, status: 'pending' }))
-    expect(deriveLiveProgress(baseline, 'Checking logs', [
+    expect(deriveLiveSteps(baseline, [
       { id: 'c1', name: 'update_steps', args: { steps: tooMany }, status: 'running' },
-    ])).toEqual({ steps: baseline, focus: 'Checking logs' })
+    ])).toBe(baseline)
 
-    const errored = deriveLiveProgress(baseline, 'Checking logs', [
+    expect(deriveLiveSteps(baseline, [
       { id: 'c2', name: 'update_steps', args: { steps: [{ title: 'Temp', status: 'pending' }] }, status: 'error' },
-    ])
-    expect(errored).toEqual({ steps: baseline, focus: 'Checking logs' })
+    ])).toBe(baseline)
+  })
+
+  test('a consumed user message rebases on an empty list until the model resends update_steps', () => {
+    const old: StepItem[] = [{ title: 'Audit code', status: 'done' }, { title: 'Patch bug', status: 'in_progress' }]
+    const cleared = liveProgressFrom([])
+    // An unrelated steer: the new turn has no update_steps, so the old list stays hidden.
+    expect(advanceLiveProgress(cleared, [], [{ type: 'text', contentIndex: 0, text: 'Answering' }]).steps).toEqual([])
+    // A related steer: the model resends the full list and the tray comes back.
+    const resent = toolBlock(0, { id: 's9', name: 'update_steps', status: 'done', details: { steps: old } })
+    expect(advanceLiveProgress(cleared, [[resent]], []).steps).toEqual(old)
   })
 
   test('normalizeStepTitle strips leading numbering/labels for speculative tool_started updates', () => {
@@ -210,7 +219,7 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
   })
 
   test('advanceLiveProgress latches committed steps when turn flush clears liveContent and supports dynamic re-planning', () => {
-    const initial: LiveProgressTracker = { baseSteps: [], baseFocus: null, steps: [], focus: null }
+    const initial = liveProgressFrom([])
     const v1Block = toolBlock(0, {
       id: 's1',
       name: 'update_steps',
@@ -318,27 +327,37 @@ describe('stepTray (`update_steps` + `update_focus`)', () => {
     expect(woken).toBe(1)
   })
 
-  test('extracts steps and focus from validated details and updates spinner focus label', () => {
+  test('extracts steps from validated details; the status line shows the action, never update_focus', () => {
     const stepsCall: UIToolCall = {
       id: 'c1', name: 'update_steps', args: {}, status: 'done',
       result: 'OK', details: { steps: [{ title: 'Merge branch', status: 'in_progress' }] },
     }
     expect(extractStepsFromToolCall(stepsCall)).toEqual([{ title: 'Merge branch', status: 'in_progress' }])
 
-    const focusCall: UIToolCall = {
-      id: 'c2', name: 'update_focus', args: { focus: 'Inspecting auth flow' }, status: 'done',
-      result: 'OK', details: { focus: 'Inspecting auth flow' },
-    }
-    expect(extractFocusFromToolCall(focusCall)).toBe('Inspecting auth flow')
-
     const spin = setSpinnerPhase(createSpinnerState(), 'executing', 'bash')
-    const line = stripAnsi(formatSpinnerLine(spin, spin.phaseStartedAt + 3000, undefined, { focusLabel: 'Inspecting auth flow' }))
-    expect(line).toContain('Inspecting auth flow…')
+    const line = stripAnsi(formatSpinnerLine(spin, spin.phaseStartedAt + 3000, undefined, { stepPrefix: '1/3 steps' }))
+    expect(line).toContain('1/3 steps · ')
+    expect(line).not.toContain('Inspecting')
+  })
+
+  test('thinking phase shows the last line of the newest thinking block (agy LastThinkingSnippet)', () => {
+    const content: UIAssistantBlock[] = [
+      { type: 'thinking', contentIndex: 0, text: 'old idea' },
+      { type: 'text', contentIndex: 1, text: 'Checked.' },
+      { type: 'thinking', contentIndex: 2, text: '**Planning the fix**\n\n- Reading `run.ts` loop:\n\n' },
+    ]
+    expect(thinkingStatusSnippet(content)).toBe('Reading run.ts loop')
+    expect(thinkingStatusSnippet([{ type: 'text', contentIndex: 0, text: 'hi' }])).toBeUndefined()
+
+    const spin = setSpinnerPhase(createSpinnerState(), 'thinking')
+    const at = spin.phaseStartedAt + 1000
+    expect(stripAnsi(formatSpinnerLine(spin, at, undefined, { thinkingLabel: 'Reading run.ts loop' }))).toContain('Reading run.ts loop…')
+    expect(stripAnsi(formatSpinnerLine(spin, at))).toContain('Thinking…')
   })
 })
 
-describe('progress meta-tool filtering (individual tool cards preserved)', () => {
-  test('keeps consecutive commands as individual tool cards while hiding update_focus/update_steps in compact mode', () => {
+describe('progress meta-tool filtering', () => {
+  test('folds consecutive commands into one card while hiding progress meta-tools in compact mode', () => {
     const blocks: UIAssistantBlock[] = [
       toolBlock(0, { id: 'u1', name: 'update_focus', args: { focus: 'Checking cluster' } }),
       toolBlock(1, { id: 'b1', name: 'bash', args: { command: 'echo first' } }),
@@ -347,6 +366,7 @@ describe('progress meta-tool filtering (individual tool cards preserved)', () =>
 
     const compact = assistantContentToOutputLines(blocks, false)
     const compactText = compact.map(l => l.text).join('\n')
+    expect(compactText).toContain('Worked  2 commands')
     expect(compactText).toContain('echo first')
     expect(compactText).toContain('echo second')
     expect(compactText).not.toContain('update focus')

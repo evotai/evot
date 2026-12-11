@@ -98,7 +98,8 @@ impl DoomLoopDetector {
             .iter()
             .map(|(_id, name, args)| ToolCallSignature {
                 name: name.to_lowercase(),
-                args_canonical: canonical_json(args),
+                // A reworded `activity` is still the same call.
+                args_canonical: canonical_json(&crate::tools::activity::without_activity(args)),
             })
             .collect()
     }

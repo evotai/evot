@@ -16,10 +16,11 @@ import { renderMarkdown, renderThinkingMarkdown } from './markdown.js'
 import { colorizeUnifiedDiffRows, type DiffRowKind } from './diff.js'
 import { truncate, formatDuration, formatElapsed, formatWallClock, humanBytes, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
 import { stripTaskSetup } from './task-label.js'
+import { toolActivity } from './tool-activity.js'
 import { formatCompactionCompleted } from './verbose.js'
 import { earlyWakeFromResult } from './loop-early-wake.js'
 import { countPlan, formatPlanCounts, formatPlanRows, parsePlanRecord, planProgressFromResult } from './loop-plan.js'
-import type { EventCard, EventText, UICompaction, UIMessage, UIToolCall, VerboseEvent } from './message-types.js'
+import type { EventCard, EventText, UICompaction, UIToolCall } from './message-types.js'
 
 // ---------------------------------------------------------------------------
 // Tool presentation — icon + primary argument per tool, followed by a stable
@@ -190,7 +191,9 @@ function toolCallHeadline(
   options?: { failed?: boolean },
 ): OutputLine {
   const primary = toolPrimaryArg(name, args, previewCommand, expanded, options)
-  return cardHeadline(genId('tool'), toolGlyph(name).icon, toolDisplayName(name), primary)
+  // The model's own phrase for the call ("Running unit tests") names it best.
+  const title = toolActivity({ args }) ?? toolDisplayName(name)
+  return cardHeadline(genId('tool'), toolGlyph(name).icon, title, primary)
 }
 
 function toolDraftText(args: Record<string, unknown>, keys: string[]): string {
@@ -423,7 +426,7 @@ function stampPrivacyCard(lines: OutputLine[], state: ToolCardState): OutputLine
 
 let nextId = 0
 
-function genId(prefix: string): string {
+export function genId(prefix: string): string {
   return `${prefix}-${nextId++}`
 }
 
@@ -980,10 +983,10 @@ export function buildSystem(text: string): OutputLine[] {
 }
 
 // ---------------------------------------------------------------------------
-// Convert UIMessages to OutputLines (for resume)
+// Compaction boundary (live and replayed, see `history.ts`)
 // ---------------------------------------------------------------------------
 
-function buildCompactionLines(compaction: UICompaction, expanded: boolean): OutputLine[] {
+export function buildCompactionLines(compaction: UICompaction, expanded: boolean): OutputLine[] {
   const messagesEvicted = Math.max(0, compaction.messagesBefore - compaction.messagesAfter)
   const details = formatCompactionCompleted({
     reason: compaction.reason,
@@ -1027,112 +1030,6 @@ export function withoutRedundantErrorTail<T extends EventText>(event: T, known: 
   if (!known || card?.kind !== 'llm' || errorTailOf(event) !== known) return event
   const { error: _error, ...rest } = card
   return { ...event, text: event.text.replace(/\n\s*error\s+[\s\S]+$/u, ''), card: rest }
-}
-
-export function messagesToOutputLines(messages: UIMessage[], expanded: boolean = false): OutputLine[] {
-  const lines: OutputLine[] = []
-  for (const msg of messages) {
-    if (msg.privacyCard) {
-      lines.push(...buildSavedPrivacyCard(msg.privacyCard))
-      continue
-    }
-    if (msg.compaction) {
-      lines.push(...buildCompactionLines(msg.compaction, expanded))
-      continue
-    }
-    if (msg.role === 'system') {
-      lines.push({ id: genId('system'), kind: 'system', text: msg.text })
-      continue
-    }
-    if (msg.role === 'user') {
-      const userLines = buildUserMessage(msg.text, msg.timestamp)
-      // Replay uses zero for unavailable timestamps. Never display epoch time
-      // (08:00 AM in UTC+8) as though the user sent their message then.
-      if (!Number.isFinite(msg.timestamp) || msg.timestamp <= 0) {
-        for (const line of userLines) delete line.timestamp
-      }
-      lines.push(...userLines)
-      continue
-    }
-
-    // Replay the same always-visible event cards as the live stream — which
-    // means collapsing a retry storm the same way. The live path drops the
-    // repeats before they reach scrollback; a stored transcript still holds
-    // every attempt, so resuming a session would bring the wall of duplicate
-    // 529s back. Rendering is the only thing filtered here: the events stay in
-    // the transcript, so no stored data changes meaning.
-    if (msg.verboseEvents) {
-      let retryCardShown = false
-      let lastErrorShown: string | null = null
-      // Mirrors the live hold: a call's first failure and its first retry wait
-      // for the next attempt. Recovered, they are dropped; failed again, they
-      // show once and the rest of the storm stays collapsed.
-      let held: VerboseEvent[] = []
-      let heldRetry = false
-      const show = (evt: VerboseEvent) => {
-        if (!isVisibleEvent(evt)) return
-        const card = withoutRedundantErrorTail(evt, lastErrorShown).card
-        if (card) lines.push(...buildEventCard(card))
-        lastErrorShown = errorTailOf(evt) ?? lastErrorShown
-      }
-      const release = () => {
-        for (const evt of held) show(evt)
-        held = []
-        heldRetry = false
-      }
-      for (const evt of msg.verboseEvents) {
-        // A re-attempt's start belongs to the storm it retries.
-        if (evt.kind === 'llm_call' && (evt.attempt ?? 0) > 0) continue
-        const isRetry = evt.kind === 'llm_retry'
-        const isFailedCall = evt.kind === 'llm_completed' && evt.card?.kind === 'llm' && evt.card.mark === '✗'
-
-        if (isRetry || isFailedCall) {
-          // Spinner-only attempts never claim the visible retry slot. A
-          // failed completion can still settle an earlier, unrelated retry.
-          if (!isVisibleEvent(evt)) {
-            if (isFailedCall) release()
-            continue
-          }
-          if (heldRetry) {
-            release()
-            continue
-          }
-          if (retryCardShown && held.length === 0) continue
-          if (isRetry) {
-            retryCardShown = true
-            heldRetry = true
-          }
-          held.push(evt)
-          continue
-        }
-        // Anything else — a successful call, a compaction — ends the storm,
-        // so a later independent failure is announced rather than swallowed.
-        if (heldRetry && evt.kind === 'llm_completed' && !evt.card) held = []
-        release()
-        retryCardShown = false
-        lastErrorShown = null
-        show(evt)
-      }
-      // Assistant messages close on the reply's completion, so a retry still
-      // held here is the attempt that produced this message's content.
-      if (heldRetry && (msg.content?.length || msg.text.trim())) held = []
-      release()
-    }
-
-    if (msg.content) {
-      for (const block of [...msg.content].sort((a, b) => a.contentIndex - b.contentIndex)) {
-        if (block.type === 'thinking') {
-          lines.push(...buildThinkingLines(block.text, { expanded }))
-        }
-        else if (block.type === 'text') lines.push(...buildAssistantLines(block.text))
-        else lines.push(...buildToolCard(block.toolCall))
-      }
-    } else if (msg.text.trim()) {
-      // Legacy UI messages created before ordered assistant content existed.
-      lines.push(...buildAssistantLines(msg.text))
-    }
-  }
-  return lines
 }
 
 // ---------------------------------------------------------------------------

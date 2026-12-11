@@ -48,3 +48,34 @@ fn write_and_edit_keep_path_ahead_of_the_body() {
         );
     }
 }
+
+/// The wire schema leads with `activity`, so the UI can name a call while its
+/// other arguments are still streaming; the tool's own order follows.
+#[test]
+fn activity_leads_the_wire_schema_and_is_stripped_before_execution() {
+    use evotengine::tools::activity::with_activity;
+    use evotengine::tools::activity::without_activity;
+
+    let schema = with_activity(WriteFileTool::new().parameters_schema());
+    let properties: Vec<&str> = schema["properties"]
+        .as_object()
+        .map(|props| props.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(properties[..3], ["activity", "path", "content"]);
+    assert_eq!(
+        schema["required"],
+        serde_json::json!(["activity", "path", "content"])
+    );
+
+    // Idempotent: a second pass neither duplicates nor reorders.
+    assert_eq!(with_activity(schema.clone()), schema);
+    // A schema without properties gains both lists.
+    let bare = with_activity(serde_json::json!({"type": "object"}));
+    assert_eq!(bare["required"], serde_json::json!(["activity"]));
+
+    let args = serde_json::json!({"activity": "Writing notes", "path": "a.md", "content": "x"});
+    assert_eq!(
+        without_activity(&args),
+        serde_json::json!({"path": "a.md", "content": "x"})
+    );
+}

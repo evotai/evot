@@ -1,11 +1,6 @@
 import { buildAssistantLines, buildThinkingLines, buildToolCard, type OutputLine } from './output.js'
-import { buildExploreGroupCard, isExploreToolName } from './tool-group.js'
-import type { UIAssistantBlock, UIToolCall } from './message-types.js'
-
-function isProgressMetaToolName(name: string): boolean {
-  const n = name.toLowerCase()
-  return n === 'update_steps' || n === 'updatesteps' || n === 'update_focus' || n === 'updatefocus'
-}
+import { buildToolGroupCard, segmentContent } from './tool-group.js'
+import type { UIAssistantBlock } from './message-types.js'
 
 /**
  * Per-block render cache for the live (still-streaming) assistant message.
@@ -77,42 +72,15 @@ export function assistantContentToOutputLines(
     )
   }
 
-  // Compact mode: hide internal progress meta-tools (`update_steps`, `update_focus`)
-  // and group 2+ consecutive read-only explore calls into one scannable card while
-  // keeping commands (`bash`) and mutations (`edit`, `write`) as independent cards.
-  const out: OutputLine[] = []
-  let i = 0
-  while (i < ordered.length) {
-    const block = ordered[i]!
-    if (block.type === 'tool_call' && isProgressMetaToolName(block.toolCall.name)) {
-      i++
-      continue
+  // Compact mode: the work between two replies folds into one card per run
+  // (see `segmentContent`); prose and file changes keep their own blocks.
+  return segmentContent(ordered).flatMap(segment => {
+    if (segment.kind === 'block') {
+      return renderBlockCached(segment.block, false, streaming && ordered[last] === segment.block)
     }
-    if (block.type === 'tool_call' && isExploreToolName(block.toolCall.name)) {
-      const group: UIToolCall[] = [block.toolCall]
-      let j = i + 1
-      while (j < ordered.length) {
-        const next = ordered[j]!
-        if (next.type === 'tool_call' && isProgressMetaToolName(next.toolCall.name)) {
-          j++
-          continue
-        }
-        if (next.type === 'tool_call' && isExploreToolName(next.toolCall.name)) {
-          group.push(next.toolCall)
-          j++
-          continue
-        }
-        break
-      }
-      if (group.length >= 2) {
-        out.push(...buildExploreGroupCard(group))
-        i = j
-        continue
-      }
-    }
-    out.push(...renderBlockCached(block, false, streaming && i === last))
-    i++
-  }
-  return out
+    if (segment.calls.length > 1) return buildToolGroupCard(segment.calls)
+    const only = segment.blocks.find(block => block.type === 'tool_call' && block.toolCall === segment.calls[0])!
+    return renderBlockCached(only, false, false)
+  })
 }
 

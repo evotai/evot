@@ -1186,3 +1186,72 @@ async fn test_parallel_partitions_exclusive_tools_without_overlap() {
         "edit_1 must finish before edit_2 starts: {log:?}"
     );
 }
+
+/// The model writes `activity` for the UI; the tool must receive its own
+/// arguments only, and the started event keeps the phrase for display.
+#[tokio::test]
+async fn activity_is_shown_in_events_but_never_reaches_the_tool() {
+    struct Capture(std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>);
+
+    #[async_trait::async_trait]
+    impl AgentTool for Capture {
+        fn name(&self) -> &str {
+            "probe"
+        }
+        fn label(&self) -> &str {
+            "probe"
+        }
+        fn description(&self) -> &str {
+            "probe"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {"target": {"type": "string"}},
+                "required": ["target"],
+                "additionalProperties": false
+            })
+        }
+        async fn execute(
+            &self,
+            params: serde_json::Value,
+            _ctx: ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(params);
+            Ok(ToolResult {
+                content: vec![Content::Text { text: "ok".into() }],
+                details: serde_json::Value::Null,
+                retention: Retention::Normal,
+            })
+        }
+    }
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let output = TestHarness::new()
+        .responses(vec![
+            MockResponse::ToolCalls(vec![MockToolCall {
+                name: "probe".into(),
+                arguments: serde_json::json!({"activity": "Probing target", "target": "x"}),
+            }]),
+            MockResponse::Text("done".into()),
+        ])
+        .tool_boxed(Box::new(Capture(seen.clone())))
+        .run("probe it")
+        .await;
+
+    output.assert_completed();
+    assert!(
+        output.tool_errors().is_empty(),
+        "the stripped call must validate"
+    );
+    let received = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(received, Some(serde_json::json!({"target": "x"})));
+    let started = output.events.iter().find_map(|event| match event {
+        AgentEvent::ToolExecutionStart { args, .. } => Some(args.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        started.and_then(|args| args["activity"].as_str().map(str::to_string)),
+        Some("Probing target".into())
+    );
+}

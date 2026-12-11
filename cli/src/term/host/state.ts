@@ -110,8 +110,6 @@ export interface ReplState {
   activeItemsNav: ActiveItemsNavState
   /** Live multi-step checklist from `update_steps` for the current turn. */
   liveSteps: StepItem[]
-  /** Live phase focus summary from `update_focus` for the current turn. */
-  liveFocus: string | null
   overlay: OverlayState
   commandWindowPreview: CommandWindowPreview | null
   commandWindowPreviewGeneration: number
@@ -269,7 +267,6 @@ export function createReplState(model: string, cwd: string): ReplState {
     exitHintTimer: null,
     activeItemsNav: createActiveItemsNavState(),
     liveSteps: [],
-    liveFocus: null,
     overlay: { kind: 'none' },
     commandWindowPreview: null,
     commandWindowPreviewGeneration: 0,

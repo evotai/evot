@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { buildToolCard } from '../../../../src/render/output.js'
+import { buildToolGroupCard } from '../../../../src/render/tool-group.js'
 import type { UIToolCall } from '../../../../src/render/message-types.js'
 import { ConversationTail, assistantRow, diffRows } from '../../../../src/term/app/remote/conversation.js'
 import chalk from 'chalk'
@@ -30,6 +31,19 @@ const calls: UIToolCall[] = [
   { id: '7', name: 'edit', status: 'done', args: { path: 'a.ts' }, details: { diff: '@@ -1 +1 @@\n-old\n+new' } },
   { id: '8', name: 'ask_user', status: 'done', args: { questions: [] } },
 ]
+/** The phone's card for a run of TUI lines. */
+function remoteCard(rows: ReturnType<typeof buildToolCard>) {
+  const diff = rows.flatMap((r) => (r.diffText !== undefined ? diffRows(r.diffText, r.diffGutter) : []))
+  return rows.length
+    ? [{
+        kind: 'tool',
+        state: rows[0]!.toolCard!.state,
+        // A patch travels as rows, not as card text.
+        text: rows.filter((r) => r.diffText === undefined).map((r) => stripVTControlCharacters(r.text)).join('\n'),
+        ...(diff.length ? { diff } : {}),
+      }]
+    : []
+}
 test('live, committed and resumed tools reuse compact and expanded TUI display and suppression rules', () => {
   const content = calls.map((toolCall, contentIndex) => ({ type: 'tool_call' as const, contentIndex, toolCall }))
   const history = new ConversationTail(),
@@ -37,24 +51,14 @@ test('live, committed and resumed tools reuse compact and expanded TUI display a
   history.appendAssistant(content)
   resumed.replace([{ id: 'a', timestamp: 1, role: 'assistant', text: '', content }])
   for (const expanded of [false, true]) {
-    const expected = calls.flatMap((call) => {
-      const rows = buildToolCard(call, expanded)
-      const diff = rows.flatMap((r) => (r.diffText !== undefined ? diffRows(r.diffText, r.diffGutter) : []))
-      return rows.length
-        ? [
-            {
-              kind: 'tool',
-              state: rows[0]!.toolCard!.state,
-              // A patch travels as rows, not as card text.
-              text: rows.filter((r) => r.diffText === undefined).map((r) => stripVTControlCharacters(r.text)).join('\n'),
-              ...(diff.length ? { diff } : {}),
-            },
-          ]
-        : []
-    })
+    // Compact: the run of calls folds into one card; the edit keeps its diff card; ask_user has none.
+    const expected = expanded
+      ? calls.flatMap((call) => remoteCard(buildToolCard(call, true)))
+      : [...remoteCard(buildToolGroupCard(calls.slice(0, 6))), ...remoteCard(buildToolCard(calls[6]!, false))]
     expect(assistantRow(content, expanded)?.blocks).toEqual(expected)
+    // A failed poll's own card is an error; inside a run it is an ✗ row of a card still running.
     const failedPoll = expected.find(block => block.text.includes('failed · exit 66'))
-    expect(failedPoll?.state).toBe('error')
+    expect(failedPoll?.state).toBe(expanded ? 'error' : 'pending')
     expect(history.view(expanded)[0]?.blocks).toEqual(expected)
     expect(resumed.view(expanded)[0]?.blocks).toEqual(expected)
   }

@@ -222,6 +222,13 @@ pub trait AgentTool: Send + Sync {
         true
     }
 
+    /// Whether calls carry the model-written `activity` phrase that names the
+    /// call in the UI (see `tools::activity`). Off for tools the user never
+    /// sees as a call, such as the step checklist.
+    fn takes_activity(&self) -> bool {
+        true
+    }
+
     /// Resolve the tool name to present to a given model.
     fn resolve_name(&self, model: &str) -> String {
         let model_lower = model.to_lowercase();

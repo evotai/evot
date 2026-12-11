@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import { assistantContentToOutputLines } from '../../../src/render/assistant.js'
 import type { UIAssistantBlock, UIToolCall } from '../../../src/render/message-types.js'
-import { buildExploreGroupCard, isExploreToolName } from '../../../src/render/tool-group.js'
+import { buildToolGroupCard, segmentContent, splitTrailingWork } from '../../../src/render/tool-group.js'
 import { BtwController } from '../../../src/term/app/btw/session.js'
 import { TextDripBuffer, cutAtCodePointBoundary } from '../../../src/term/app/run/text-drip.js'
 import { buildBtwCardBlocks } from '../../../src/term/viewmodel/btw-card.js'
@@ -23,31 +23,43 @@ function callBlock(index: number, call: Partial<UIToolCall> & { id: string; name
   }
 }
 
-describe('card-style explore tool grouping', () => {
-  test('groups 2+ consecutive read/search calls into one card showing concrete targets and outcomes', () => {
+describe('work between replies folds into one card', () => {
+  test('groups consecutive calls of any kind, titled by each call\'s activity, with concrete targets', () => {
     const blocks: UIAssistantBlock[] = [
-      callBlock(0, { id: 'r1', name: 'read', args: { path: 'src/a.rs', offset: 1, limit: 50 }, result: 'line1\nline2', durationMs: 400 }),
-      callBlock(1, { id: 'g1', name: 'grep', args: { pattern: 'ProcessManager', path: 'src/' }, details: { matches: 12 }, durationMs: 700 }),
-      callBlock(2, { id: 'b1', name: 'bash', args: { command: 'cargo test' }, result: 'ok' }),
+      { type: 'thinking', contentIndex: 0, text: 'Let me look around' },
+      callBlock(1, { id: 'r1', name: 'read', args: { activity: 'Reading runner', path: 'src/a.rs', offset: 1, limit: 50 }, result: 'line1\nline2', durationMs: 400 }),
+      callBlock(2, { id: 'g1', name: 'grep', args: { pattern: 'ProcessManager', path: 'src/' }, durationMs: 700 }),
+      callBlock(3, { id: 'b1', name: 'bash', args: { activity: 'Running unit tests', command: 'cargo test' }, result: 'ok', details: { exit_code: 0 } }),
+      callBlock(4, { id: 'e1', name: 'edit', args: { path: 'src/a.rs' }, details: { diff: '@@ -1 +1 @@\n-old\n+new' } }),
+      { type: 'text', contentIndex: 5, text: 'Done.' },
     ]
 
     const compact = assistantContentToOutputLines(blocks, false)
     const compactText = compact.map(l => l.text).join('\n')
-    expect(compactText).toContain('Explored')
-    expect(compactText).toContain('1 read, 1 search')
-    expect(compactText).toContain('read src/a.rs:1-50 · 2 lines')
-    expect(compactText).toContain('grep "ProcessManager" in src/ · 12 matches')
-    expect(compactText).toContain('cargo test')
+    expect(compactText).toContain('Worked  1 read, 1 search, 1 command')
+    expect(compactText).toContain('✓ Reading runner  src/a.rs:1-50 · 2 lines')
+    expect(compactText).toContain('✓ grep  "ProcessManager" in src/')
+    expect(compactText).toContain('✓ Running unit tests  cargo test')
+    // Reasoning that led to the calls folds into them; the edit keeps its own diff card.
+    expect(compactText).not.toContain('Let me look around')
+    expect(compact.some(l => l.diffText !== undefined)).toBe(true)
 
-    // Every line in the grouped card carries toolCard membership edges.
     const groupLines = compact.filter(l => l.id.startsWith('group-r1'))
     expect(groupLines[0]?.toolCard).toEqual({ state: 'success', first: true, last: false })
     expect(groupLines.at(-1)?.toolCard).toEqual({ state: 'success', first: false, last: true })
 
-    // Expanded mode (`ctrl+o`) restores individual full cards.
+    // Expanded mode (`ctrl+o`) restores the reasoning and individual full cards.
     const expandedText = assistantContentToOutputLines(blocks, true).map(l => l.text).join('\n')
-    expect(expandedText).not.toContain('Explored')
-    expect(expandedText).toContain('src/a.rs')
+    expect(expandedText).not.toContain('Worked')
+    expect(expandedText).toContain('Let me look around')
+  })
+
+  test('a lone call keeps its own card, titled by its activity', () => {
+    const text = assistantContentToOutputLines([
+      callBlock(0, { id: 'b1', name: 'bash', args: { activity: 'Checking git status', command: 'git status' }, result: 'clean' }),
+    ]).map(l => stripAnsi(l.text)).join('\n')
+    expect(text).toContain('Checking git status  git status')
+    expect(text).not.toContain('Worked')
   })
 
   test('prioritizes failed and running items when capping compact rows and marks card state accurately', () => {
@@ -58,15 +70,26 @@ describe('card-style explore tool grouping', () => {
       status: i === 1 ? 'error' : i === 7 ? 'running' : 'done',
       result: i === 1 ? 'File not found' : 'ok',
     }))
-    const lines = buildExploreGroupCard(calls)
+    const lines = buildToolGroupCard(calls)
     const text = lines.map(l => l.text).join('\n')
     expect(lines[0]?.toolCard?.state).toBe('pending')
-    expect(text).toContain('file-1.ts · File not found')
-    expect(text).toContain('file-7.ts · running')
+    expect(text).toContain('Exploring  8 reads')
+    expect(text).toContain('✗ read  file-1.ts · failed · File not found')
+    expect(text).toContain('● read  file-7.ts · running')
     expect(text).toContain('… +2 more')
-    expect(isExploreToolName('read')).toBe(true)
-    expect(isExploreToolName('bash')).toBe(false)
-    expect(isExploreToolName('edit')).toBe(false)
+  })
+
+  test('the trailing work of a turn stays open; prose and standalone cards settle', () => {
+    const read = callBlock(1, { id: 'r1', name: 'read', args: { path: 'a' } })
+    expect(splitTrailingWork([{ type: 'text', contentIndex: 0, text: 'Looking.' }, read])).toEqual({
+      settled: [{ type: 'text', contentIndex: 0, text: 'Looking.' }], work: [read],
+    })
+    const edit = callBlock(2, { id: 'e1', name: 'edit', args: { path: 'a' } })
+    expect(splitTrailingWork([read, edit]).work).toEqual([])
+    expect(splitTrailingWork([{ type: 'thinking', contentIndex: 0, text: 'hmm' }]).work).toEqual([])
+    // Reasoning between calls stays with them.
+    const thinking: UIAssistantBlock = { type: 'thinking', contentIndex: 3, text: 'next' }
+    expect(segmentContent([read, thinking, callBlock(4, { id: 'r2', name: 'grep', args: {} })]).map(s => s.kind)).toEqual(['work'])
   })
 })
 

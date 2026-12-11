@@ -111,10 +111,10 @@ pub(crate) fn build_tools(
     t.push(Box::new(EditFileTool::new()));
     t.push(Box::new(WriteFileTool::new()));
 
-    // Progress & phase communication tools (matching agy's update_steps + update_focus).
+    // The live step checklist (agy's update_steps). The finer-grained status
+    // comes from each call's own `activity` phrase.
     if policy.background_processes {
-        t.push(Box::new(UpdateFocusTool::new()));
-        t.push(Box::new(UpdateStepsTool::new(true)));
+        t.push(Box::new(UpdateStepsTool::new()));
     }
 
     // evot-specific tools, appended after the pi-aligned core set.
@@ -200,6 +200,9 @@ impl evot_engine::AgentTool for SharedTool {
     }
     fn can_run_concurrently(&self) -> bool {
         self.0.can_run_concurrently()
+    }
+    fn takes_activity(&self) -> bool {
+        self.0.takes_activity()
     }
     async fn execute(
         &self,

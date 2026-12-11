@@ -1,7 +1,9 @@
 /**
  * Pure state derivation and sliding-window logic for the live multi-step
- * checklist tray (`update_steps`) and phase focus (`update_focus`), matching
- * agy CLI's `cli/model/prompt_steps.go` (`latestChecklist`, `isOpen`, `windowRange`).
+ * checklist tray (`update_steps`), matching agy CLI's `cli/model/prompt_steps.go`
+ * (`latestChecklist`, `isOpen`, `windowRange`). The finer-grained status comes
+ * from each call's own `activity` phrase; transcripts from before that still
+ * carry `update_focus` calls, which stay hidden.
  */
 
 import type { UIAssistantBlock, UIMessage, UIToolCall } from '../../../render/message-types.js'
@@ -117,26 +119,16 @@ export function extractStepsFromToolCall(call: UIToolCall): StepItem[] | null {
   return parseStepsArray(call.args?.steps)
 }
 
-/** Extract focus phrase from an `update_focus` tool call. */
-export function extractFocusFromToolCall(call: UIToolCall): string | null {
-  if (call.status === 'error' || !isUpdateFocusToolName(call.name)) return null
-  const fromDetails = call.details && typeof call.details === 'object'
-    ? (call.details as Record<string, unknown>).focus
-    : undefined
-  const raw = typeof fromDetails === 'string' ? fromDetails : call.args?.focus
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.replace(/\s+/g, ' ').trim()
-  return trimmed || null
-}
-
 /**
  * Derive the latest checklist from a session transcript by scanning backward
  * for the most recent non-error `update_steps` tool call (or an `# Active Steps`
  * snapshot carried across a compaction boundary when no newer tool call exists).
  *
  * Matches agy CLI's `model.latestChecklist`: scanning stops at the most recent
- * user prompt (`msg.role === 'user'`), so checklists from earlier user requests
- * never bleed into a new request even if they had unfinished or failed items.
+ * user-authored prompt (agy: `CORTEX_STEP_SOURCE_USER_EXPLICIT`). Runtime input
+ * (task notifications, engine guards) replays as `system` or is dropped, so it
+ * never resets the checklist, while an earlier request's unfinished list never
+ * bleeds into a new one.
  */
 export function latestChecklistFromMessages(messages: readonly UIMessage[]): StepItem[] {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -185,32 +177,25 @@ function parseActiveStepsFromSummary(summary: string): StepItem[] | null {
 }
 
 /**
- * Recompute live checklist and focus phrase for the active assistant turn from
- * the turn-start baseline plus non-error tool calls seen so far. Rolling from
- * the baseline prevents a speculative `tool_started` payload that later fails
+ * Recompute the live checklist for the active assistant turn from the
+ * turn-start baseline plus non-error tool calls seen so far. Rolling from the
+ * baseline prevents a speculative `tool_started` payload that later fails
  * validation from leaving stale/invalid steps displayed.
  */
-export function deriveLiveProgress(
-  baseSteps: readonly StepItem[],
-  baseFocus: string | null,
-  calls: readonly UIToolCall[],
-): { steps: StepItem[]; focus: string | null } {
-  let steps: StepItem[] = baseSteps as StepItem[]
-  let focus = baseFocus
-  for (const call of calls) {
-    const nextSteps = extractStepsFromToolCall(call)
-    if (nextSteps) steps = nextSteps
-    const nextFocus = extractFocusFromToolCall(call)
-    if (nextFocus) focus = nextFocus
-  }
-  return { steps, focus }
+export function deriveLiveSteps(baseSteps: readonly StepItem[], calls: readonly UIToolCall[]): StepItem[] {
+  let steps = baseSteps as StepItem[]
+  for (const call of calls) steps = extractStepsFromToolCall(call) ?? steps
+  return steps
 }
 
 export interface LiveProgressTracker {
   readonly baseSteps: StepItem[]
-  readonly baseFocus: string | null
   readonly steps: StepItem[]
-  readonly focus: string | null
+}
+
+/** A tracker whose baseline is `steps`, e.g. at run start or after a consumed user message. */
+export function liveProgressFrom(steps: StepItem[]): LiveProgressTracker {
+  return { baseSteps: steps, steps }
 }
 
 function toolCallsFromBlocks(blocks: readonly UIAssistantBlock[]): UIToolCall[] {
@@ -222,12 +207,12 @@ function toolCallsFromBlocks(blocks: readonly UIAssistantBlock[]): UIToolCall[] 
 }
 
 /**
- * Advance committed and speculative checklist/focus state from one reducer
- * output. Folding `committedContent` before reading `liveContent` ensures that
- * when `reduceRunEvent` flushes the final settled tool call of a turn out of
- * `currentAssistantContent`, the accepted `update_steps` / `update_focus` state
- * stays latched instead of reverting to the pre-turn baseline, while a failed
- * speculative call still rolls back cleanly.
+ * Advance committed and speculative checklist state from one reducer output.
+ * Folding `committedContent` before reading `liveContent` ensures that when
+ * `reduceRunEvent` flushes the final settled tool call of a turn out of
+ * `currentAssistantContent`, the accepted `update_steps` state stays latched
+ * instead of reverting to the pre-turn baseline, while a failed speculative
+ * call still rolls back cleanly.
  */
 export function advanceLiveProgress(
   tracker: LiveProgressTracker,
@@ -235,27 +220,10 @@ export function advanceLiveProgress(
   liveContent: readonly UIAssistantBlock[],
 ): LiveProgressTracker {
   let baseSteps = tracker.baseSteps
-  let baseFocus = tracker.baseFocus
-  for (const blocks of committedContent) {
-    const calls = toolCallsFromBlocks(blocks)
-    if (calls.length === 0) continue
-    const next = deriveLiveProgress(baseSteps, baseFocus, calls)
-    baseSteps = next.steps
-    baseFocus = next.focus
-  }
-  const liveCalls = toolCallsFromBlocks(liveContent)
-  const live = liveCalls.length > 0
-    ? deriveLiveProgress(baseSteps, baseFocus, liveCalls)
-    : { steps: baseSteps, focus: baseFocus }
-  if (
-    baseSteps === tracker.baseSteps
-    && baseFocus === tracker.baseFocus
-    && live.steps === tracker.steps
-    && live.focus === tracker.focus
-  ) {
-    return tracker
-  }
-  return { baseSteps, baseFocus, steps: live.steps, focus: live.focus }
+  for (const blocks of committedContent) baseSteps = deriveLiveSteps(baseSteps, toolCallsFromBlocks(blocks))
+  const steps = deriveLiveSteps(baseSteps, toolCallsFromBlocks(liveContent))
+  if (baseSteps === tracker.baseSteps && steps === tracker.steps) return tracker
+  return { baseSteps, steps }
 }
 
 /** Format compact inline counter shared by the merged spinner row and standalone tray header. */

@@ -6,6 +6,7 @@ import type { ActivityController } from './activity.js'
 import { formatLoopWaitLine } from '../../features/loop/wait-line.js'
 import type { Agent } from '../../native/index.js'
 import { assistantMessageToOutputLines } from '../../render/assistant.js'
+import { liveDisplayContent } from '../app/run/stream.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
 import { buildUserMessage, type OutputLine } from '../../render/output.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
@@ -164,7 +165,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       return lines.length > 0 ? buildOutputBlocks(lines, { prevKind, columns: deps.renderer.termCols }) : []
     }
     const content = st.streamMachine?.pendingSwitch?.content
-      ?? st.streamMachine?.appState.currentAssistantContent ?? EMPTY_ASSISTANT_CONTENT
+      ?? (st.streamMachine ? liveDisplayContent(st.streamMachine) : EMPTY_ASSISTANT_CONTENT)
     // Only provider deltas are provisional. The entire partial message stays in
     // the dynamic zone and is reparsed on every content delta, matching pi: a
     // growing table can update its rows and column geometry through line diffs.

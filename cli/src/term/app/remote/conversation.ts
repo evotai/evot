@@ -7,6 +7,7 @@ import { colorizeUnifiedDiffRows } from '../../../render/diff.js'
 import { markdownToHtml } from '../../../markdown/render/html.js'
 import type { UIAssistantBlock, UIMessage } from '../../../render/message-types.js'
 import { assistantContentToOutputLines } from '../../../render/assistant.js'
+import { segmentContent } from '../../../render/tool-group.js'
 import { hasReasoningContent } from '../../../render/output.js'
 import { isLegacyContextSummary } from '../../../session/user-input.js'
 
@@ -58,31 +59,56 @@ export function diffRows(patch: string, gutter = 0): RemoteDiffRow[] {
   if (rows.length > shown.length) shown.push({ kind: 'ellipsis', code: [{ text: `… ${rows.length - shown.length} more lines in the TUI` }] })
   return shown
 }
-function toolCard(block: UIAssistantBlock, expanded: boolean): RemoteBlock | null {
-  const cache = cards[expanded ? 1 : 0],
-    cached = cache.get(block)
-  if (cached !== undefined) return cached
-  const lines = assistantContentToOutputLines([block], expanded),
-    state = lines[0]?.toolCard?.state
+function cardFromLines(lines: readonly OutputLine[]): RemoteBlock | null {
+  const state = lines[0]?.toolCard?.state
   // ask_user, for example, owns its question UI instead of a card. A Write/Edit
   // patch travels as rows, so the phone can lay it out the way the TUI does.
   const text = lines.filter((l) => l.diffText === undefined).map((l) => displayText(l.text)).join('\n')
   const diff = lines.flatMap((l) => (l.diffText !== undefined ? diffRows(l.diffText, l.diffGutter) : []))
-  const card: RemoteBlock | null = state
+  return state
     ? { kind: 'tool', state, text: text.length <= MAX_TEXT ? text : text.slice(0, 3072) + '\n…\n' + text.slice(-5115),
         ...(diff.length ? { diff } : {}) }
     : null
+}
+function toolCard(block: UIAssistantBlock, expanded: boolean): RemoteBlock | null {
+  const cache = cards[expanded ? 1 : 0],
+    cached = cache.get(block)
+  if (cached !== undefined) return cached
+  const card = cardFromLines(assistantContentToOutputLines([block], expanded))
   cache.set(block, card)
   return card
+}
+/** A run of calls folds into one card, exactly as the TUI's compact view shows it. */
+function workCard(blocks: UIAssistantBlock[]): RemoteBlock | null {
+  const last = blocks.at(-1)!
+  const cached = workCards.get(last)
+  // Blocks are immutable, so identical members mean an identical card.
+  if (cached && cached.blocks.length === blocks.length && cached.blocks.every((b, i) => b === blocks[i])) return cached.card
+  const card = cardFromLines(assistantContentToOutputLines(blocks))
+  workCards.set(last, { blocks, card })
+  return card
+}
+const workCards = new WeakMap<UIAssistantBlock, { blocks: UIAssistantBlock[]; card: RemoteBlock | null }>()
+
+/** Display units, newest last: each block on its own when expanded; grouped work in compact. */
+function displayUnits(content: readonly UIAssistantBlock[], expanded: boolean): Array<{ block: UIAssistantBlock } | { work: UIAssistantBlock[] }> {
+  const ordered = [...content].sort((a, b) => a.contentIndex - b.contentIndex)
+  if (expanded) return ordered.map((block) => ({ block }))
+  return segmentContent(ordered).map((segment) => {
+    if (segment.kind === 'block') return { block: segment.block }
+    if (segment.calls.length > 1) return { work: segment.blocks }
+    return { block: segment.blocks.find((b) => b.type === 'tool_call' && b.toolCall === segment.calls[0])! }
+  })
 }
 export function assistantRow(content: readonly UIAssistantBlock[], expanded = false): RemoteMessage | null {
   const blocks: RemoteBlock[] = [],
     budget = { text: MAX_TEXT, thinking: MAX_TEXT, tool: MAX_TEXT * 2, diff: MAX_TEXT * 3 }
-  for (const b of [...content].sort((a, b) => b.contentIndex - a.contentIndex)) {
+  for (const unit of displayUnits(content, expanded).reverse()) {
     if (blocks.length === 32) break
-    if (b.type === 'tool_call') {
+    const b = 'block' in unit ? unit.block : undefined
+    if (!b || b.type === 'tool_call') {
       if (budget.tool <= 0) continue
-      const card = toolCard(b, expanded)
+      const card = b ? toolCard(b, expanded) : workCard((unit as { work: UIAssistantBlock[] }).work)
       if (card?.kind === 'tool') {
         // Patches have their own budget; past it, older cards keep their header only.
         const size = card.diff ? JSON.stringify(card.diff).length : 0

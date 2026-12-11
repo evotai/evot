@@ -1,5 +1,6 @@
 import type { Agent, ManualCompactionOutcome } from '../../native/index.js'
-import { type OutputLine, messagesToOutputLines } from '../../render/output.js'
+import { messagesToOutputLines } from '../../render/history.js'
+import type { OutputLine } from '../../render/output.js'
 import { resumeElidedLine, selectResumeMessages } from '../../session/session-view.js'
 import { transcriptToMessages } from '../../session/transcript.js'
 import { isLegacyContextSummary } from '../../session/user-input.js'

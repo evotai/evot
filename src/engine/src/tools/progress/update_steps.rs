@@ -17,27 +17,7 @@ use crate::types::ToolResult;
 const MAX_STEPS: usize = 12;
 const ACTIVE_STEPS_HEADING: &str = "# Active Steps";
 
-const DESCRIPTION_WITH_FOCUS: &str = "\
-Shows the user a live checklist of the steps you are carrying out.
-
-When to use:
-- Call it once you have committed to an ordered list of 3 to 12 distinct steps for the current request, whatever their source: an approved plan, a list the user gave you, a skill's procedure, or steps you worked out yourself.
-- Skip it for requests that take 1-2 steps, pure questions, and open-ended exploration where you cannot name the steps yet (use update_focus for that). Never invent steps just to fill the list.
-
-How to use:
-- Always send the full list. Each call replaces the previous one, so to re-plan, send the new list. Keep steps in the order you do them: when you split or add a step, put it where it happens, not at the end.
-- Mark the step you are working on \"in_progress\"; the rest are \"pending\", \"done\", \"skipped\" or \"failed\". When you work on several steps at once (for example, parallel subagents), mark each of them \"in_progress\".
-- Call it in parallel with the first tool call of a step, so it adds no extra turn: once at the start (first step in_progress), then each time you move on (mark the finished step done and the next one in_progress in the same call).
-- When the last step is finished, call it once more with every step done before writing your final reply.
-- Each time you mark a step done, tell the user in one or two sentences what you did and what comes next, in your message alongside that call.
-
-Titles:
-- Short and imperative (2-6 words), in plain words the user would use, e.g. \"Merge branch into main\".
-- No numbers, IDs or labels from your plan (\"0.1\", \"Step 2:\", \"P0\"), and no code identifiers unless the user named them.
-- Aim for 3 to 8 steps; group small tasks into one step rather than listing each.
-- Keep using update_focus for the finer-grained activity inside a step.";
-
-const DESCRIPTION_WITHOUT_FOCUS: &str = "\
+const DESCRIPTION: &str = "\
 Shows the user a live checklist of the steps you are carrying out.
 
 When to use:
@@ -166,13 +146,12 @@ fn strip_numeric_prefix(s: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-pub struct UpdateStepsTool {
-    with_focus_hint: bool,
-}
+#[derive(Default)]
+pub struct UpdateStepsTool;
 
 impl UpdateStepsTool {
-    pub fn new(with_focus_hint: bool) -> Self {
-        Self { with_focus_hint }
+    pub fn new() -> Self {
+        Self
     }
 }
 
@@ -191,11 +170,12 @@ impl AgentTool for UpdateStepsTool {
     }
 
     fn description(&self) -> &str {
-        if self.with_focus_hint {
-            DESCRIPTION_WITH_FOCUS
-        } else {
-            DESCRIPTION_WITHOUT_FOCUS
-        }
+        DESCRIPTION
+    }
+
+    /// The checklist renders in the step tray, never as a call.
+    fn takes_activity(&self) -> bool {
+        false
     }
 
     fn prompt_snippet(&self) -> Option<&str> {

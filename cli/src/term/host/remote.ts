@@ -239,7 +239,8 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         : undefined),
       expanded: st.expanded,
       ...(st.remoteSessionSearch ? { sessionSearch: st.remoteSessionSearch } : {}),
-      ...(isStepTrayOpen(st.liveSteps, !!activity) ? (() => {
+      // Same gate as the terminal tray (`frame.ts`): an open checklist of the running request.
+      ...(isStepTrayOpen(st.liveSteps, st.isLoading) ? (() => {
         const win = stepTrayWindowRange(st.liveSteps)
         return {
           steps: {

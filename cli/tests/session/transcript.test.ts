@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { messagesToOutputLines } from '../../src/render/output.js'
+import { messagesToOutputLines } from '../../src/render/history.js'
 import { transcriptToMessages } from '../../src/session/transcript.js'
 import { assistantMessageToOutputLines } from '../../src/render/assistant.js'
 import { buildOutputBlocks } from '../../src/term/viewmodel/output.js'
@@ -89,7 +89,9 @@ describe('transcript conversion', () => {
 
     expect(messages[0]?.text).toBe('answer')
     expect(messages[0]?.content?.map(block => block.type)).toEqual(['thinking', 'tool_call', 'text'])
-    expect(messagesToOutputLines(messages).map(line => line.kind)).toContain('thinking')
+    // Compact replay folds reasoning that led to a call into that call; expanded keeps it.
+    expect(messagesToOutputLines(messages).map(line => line.kind)).not.toContain('thinking')
+    expect(messagesToOutputLines(messages, true).map(line => line.kind)).toContain('thinking')
   })
 
   test('resumed reasoning folds in the compact view and is lifted in the expanded view', () => {

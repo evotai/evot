@@ -20,7 +20,11 @@ pub(super) fn build_tool_definitions(context: &AgentContext, model: &str) -> Vec
         .map(|tool| ToolDefinition {
             name: tool.resolve_name(model),
             description: crate::tools::resolve_tool_refs(tool.description(), &context.tools, model),
-            parameters: tool.parameters_schema(),
+            parameters: if tool.takes_activity() {
+                crate::tools::activity::with_activity(tool.parameters_schema())
+            } else {
+                tool.parameters_schema()
+            },
         })
         .collect()
 }
@@ -398,6 +402,13 @@ async fn run_tool_once(
     ctx: ToolContext,
     idle_clock: Option<&crate::context::IdleClock>,
 ) -> (ToolResult, bool) {
+    // Step 0: The `activity` phrase is for the UI; the tool never sees it.
+    let args = &if tool.takes_activity() {
+        crate::tools::activity::without_activity(args)
+    } else {
+        args.clone()
+    };
+
     // Step 1: Normalize parameter aliases (file_path → path, etc.)
     let mut normalized = match tool.parameter_aliases() {
         Some(aliases) => crate::tools::validation::normalize_aliases(args, aliases),

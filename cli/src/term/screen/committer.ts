@@ -12,6 +12,12 @@ export interface CommitterDeps {
   requestRender: () => void
   /** Called after an in-place edit, so the append-only render cache rebuilds. */
   invalidateHistory: () => void
+  /**
+   * Live output that must reach scrollback before anything else does: the open
+   * work run of the streaming reply. Drained at the start of every append, so
+   * a notice or a steered message never lands above work that happened first.
+   */
+  drainLive?: () => { compact: OutputLine[]; expanded: OutputLine[] } | null
 }
 
 /**
@@ -74,6 +80,11 @@ export class Committer {
    * would store — and later share — a second copy of every tool error.
    */
   commitDual(compact: OutputLine[], expanded: OutputLine[]): void {
+    const live = this.deps.drainLive?.()
+    if (live) {
+      compact = [...live.compact, ...compact]
+      expanded = [...live.expanded, ...expanded]
+    }
     if (!compact.length && !expanded.length) return
     const previous = this.deps.compactLines.at(-1)
     appendAll(this.deps.compactLines, compact)
@@ -94,6 +105,7 @@ export class Committer {
   }
 
   commitStatus(line: OutputLine): boolean {
+    this.commitDual([], []) // release live work first, as every append does
     const replaced = replaceOrPushStatusLine(this.deps.compactLines, line)
     replaceOrPushStatusLine(this.deps.expandedLines, line)
     if (replaced) this.deps.invalidateHistory()
@@ -114,6 +126,7 @@ export class Committer {
    */
   commitUnlogged(lines: OutputLine[]): void {
     if (lines.length === 0) return
+    this.commitDual([], []) // release live work first, as every append does
     appendAll(this.deps.compactLines, lines)
     appendAll(this.deps.expandedLines, lines)
     this.trim()

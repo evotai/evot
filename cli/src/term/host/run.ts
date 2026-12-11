@@ -13,7 +13,7 @@ import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { ShareNotices } from '../../session/share-notices.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { BtwController } from '../app/btw/session.js'
-import { advanceLiveProgress, type LiveProgressTracker } from '../app/progress/step-tray.js'
+import { advanceLiveProgress, liveProgressFrom, type LiveProgressTracker } from '../app/progress/step-tray.js'
 import { assistantToolCalls } from '../app/run/assistant-content.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
@@ -242,16 +242,10 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       // from an earlier request. Notification-only wakeups (`newPrompt === false`)
       // continue the same request and keep its checklist intact.
       st.liveSteps = []
-      st.liveFocus = null
       deps.btw?.dismissIfSettled()
       deps.backgroundTerminals.beginRun()
     }
-    let progressTracker: LiveProgressTracker = {
-      baseSteps: st.liveSteps,
-      baseFocus: st.liveFocus,
-      steps: st.liveSteps,
-      focus: st.liveFocus,
-    }
+    let progressTracker: LiveProgressTracker = liveProgressFrom(st.liveSteps)
     st.composerRevision++
     const generation = beginRun(newPrompt)
     // Ordinary interactive turns can create a sandbox; an interrupted turn
@@ -433,8 +427,11 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (update.sessionRevoked) deps.cloudCtl.handleCloudSessionRevoked()
         deps.shareNotices.record(st.sessionId, update.noticeLines)
 
-        // Sync live stepTray checklist & focus summary across both flushed
-        // turns (`committedContent`) and the active streaming assistant block.
+        // Sync the live checklist across both flushed turns (`committedContent`)
+        // and the active streaming assistant block. A consumed user message
+        // (steer or follow-up) clears `st.liveSteps` outside this loop; rebase
+        // on it so the old list cannot come back from the stale baseline.
+        if (progressTracker.steps !== st.liveSteps) progressTracker = liveProgressFrom(st.liveSteps)
         if (update.committedContent.length > 0 || event.kind === 'tool_started' || event.kind === 'tool_finished') {
           const next = advanceLiveProgress(
             progressTracker,
@@ -443,10 +440,10 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
           )
           if (next !== progressTracker) {
             progressTracker = next
-            const changed = next.steps !== st.liveSteps || next.focus !== st.liveFocus
-            st.liveSteps = next.steps
-            st.liveFocus = next.focus
-            if (changed) deps.renderer.requestRender()
+            if (next.steps !== st.liveSteps) {
+              st.liveSteps = next.steps
+              deps.renderer.requestRender()
+            }
           }
         }
 
@@ -533,7 +530,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         st.streamRef = null
         st.pendingModelHandoff = null
         st.isLoading = false
-        st.liveFocus = null
         st.activePrompt = null
         st.conversationTail.outcome = completed ? 'Completed' : 'Run failed · see the TUI'
         st.conversationTail.finishedRound = generation + st.remoteEpoch
@@ -586,7 +582,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     deps.queueLifecycle.pause(interruptedStream)
     st.streamRef = null
     st.isLoading = false
-    st.liveFocus = null
     st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }
@@ -616,12 +611,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.appState = flushed.state.appState
     for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
     if (flushed.committedContent.length > 0) {
-      const next = advanceLiveProgress(
-        { baseSteps: st.liveSteps, baseFocus: st.liveFocus, steps: st.liveSteps, focus: st.liveFocus },
-        flushed.committedContent,
-        [],
-      )
-      st.liveSteps = next.steps
+      st.liveSteps = advanceLiveProgress(liveProgressFrom(st.liveSteps), flushed.committedContent, []).steps
     }
     deps.scrollback.commitFlushResult(flushed)
   }
@@ -648,7 +638,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.streamRef = null
     st.pendingModelHandoff = null
     st.isLoading = false
-    st.liveFocus = null
     st.activePrompt = null
     flushStreamContent(true)
     st.appState = { ...st.appState, lastCallModel: undefined }

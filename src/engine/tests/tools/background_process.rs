@@ -16,7 +16,6 @@ use evotengine::tools::TaskListTool;
 use evotengine::tools::TaskOrigin;
 use evotengine::tools::TaskOutputTool;
 use evotengine::tools::TaskStopTool;
-use evotengine::tools::UpdateFocusTool;
 use evotengine::tools::UpdateStepsTool;
 use evotengine::types::AgentTool;
 use evotengine::types::Content;
@@ -3906,10 +3905,9 @@ async fn task_list_and_user_origin_background_tasks_work() -> Result<(), Box<dyn
 }
 
 #[tokio::test]
-async fn update_steps_and_update_focus_validate_and_normalize() -> Result<(), Box<dyn Error>> {
+async fn update_steps_validate_and_normalize() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
-    let steps_tool = UpdateStepsTool::new(true);
-    let focus_tool = UpdateFocusTool::new();
+    let steps_tool = UpdateStepsTool::new();
 
     assert_eq!(
         normalize_step_title("Step 2:  Build   binary "),
@@ -3952,21 +3950,6 @@ async fn update_steps_and_update_focus_validate_and_normalize() -> Result<(), Bo
         .await
         .is_err());
 
-    let focus = focus_tool
-        .execute(
-            serde_json::json!({"focus": "  Inspecting   auth   flow  "}),
-            context("update_focus", dir.path()),
-        )
-        .await?;
-    assert_eq!(text(&focus), "OK");
-    assert_eq!(focus.details["focus"], "Inspecting auth flow");
-    assert!(focus_tool
-        .execute(
-            serde_json::json!({"focus": "   "}),
-            context("update_focus", dir.path())
-        )
-        .await
-        .is_err());
     Ok(())
 }
 
@@ -4296,7 +4279,7 @@ async fn notification_lease_releases_on_drop_and_removes_on_ack() -> Result<(), 
     assert_eq!(manager.pending_notifications(), 0);
 
     // Checklist notification sync guideline lives on UpdateStepsTool using the tool-ref alias token.
-    let steps_tool = evotengine::tools::UpdateStepsTool::new(true);
+    let steps_tool = evotengine::tools::UpdateStepsTool::new();
     assert!(steps_tool
         .prompt_guidelines()
         .iter()

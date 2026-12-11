@@ -119,3 +119,26 @@ export function updateToolCallInMessages(
 function sorted<T extends { contentIndex: number }>(content: T[]): T[] {
   return [...content].sort((a, b) => a.contentIndex - b.contentIndex)
 }
+
+/**
+ * Status-line label while the model thinks, matching agy's
+ * `render.LastThinkingSnippet`: the last non-empty line of the newest thinking
+ * block, with markdown markers stripped and whitespace collapsed.
+ */
+export function thinkingStatusSnippet(content: readonly UIAssistantBlock[]): string | undefined {
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i]
+    if (block?.type !== 'thinking') continue
+    const lines = block.text.trim().split('\n')
+    for (let j = lines.length - 1; j >= 0; j--) {
+      const line = lines[j]!
+        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*)/, '')
+        .replace(/\*\*|__|`/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[.:…]+$/, '')
+      if (line) return line
+    }
+  }
+  return undefined
+}

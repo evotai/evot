@@ -13,6 +13,7 @@ import { insideTmux } from '../ui/key-hints.js'
 import { renderErrorNotice } from '../ui/command-notice.js'
 import { Agent, fastExit, authNotices, privacyLive, type SessionMeta } from '../native/index.js'
 import { assistantToolCalls } from './app/run/assistant-content.js'
+import { releaseHeldWork } from './app/run/stream.js'
 import { HistoryManager } from '../session/history.js'
 import { ScreenLog } from './diagnostics/screen-log.js'
 import { SessionHook } from '../session/hook.js'
@@ -345,6 +346,10 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     setDispatch: id => { st.queueDispatchId = id },
     consumed: entries => {
       for (const entry of entries) scrollback.commitUserMessage(entry.text, entry.contentJson ? entry.phoneDraftId : undefined)
+      // agy's `latestChecklist` stops at a user-authored message, so a consumed
+      // steer or follow-up hides the old checklist until the model sends a new
+      // full `update_steps` list for the request it is now answering.
+      if (entries.length > 0) st.liveSteps = []
       const edit = st.queueEditState
       if (edit && entries.some(entry => entry.id === edit.entry.id)) edit.consumed = true
       renderer.requestRender()
@@ -619,6 +624,12 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       frames.resetHistoryCache()
       // An in-place edit (erasing a revealed secret) must reach scrollback too.
       renderer.invalidateScrollback()
+    },
+    drainLive: () => {
+      if (!st.streamMachine?.heldWork.length) return null
+      const released = releaseHeldWork(st.streamMachine)
+      st.streamMachine = released.state
+      return { compact: released.lines, expanded: released.expandedLines ?? released.lines }
     },
   })
   const applyExternalTranscriptBatch = (batch: TranscriptSyncBatch) => {
