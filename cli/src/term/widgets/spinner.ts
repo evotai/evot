@@ -384,7 +384,9 @@ export function spinnerDescription(
   const status = awaitedTime ?? (state.recoveryStartedAt !== undefined && isLongWaitPhase(state.phase)
     ? `waiting ${humanDuration(Math.max(0, now - state.recoveryStartedAt))}`
     : showTotal ? `${phaseText} · total ${humanDuration(totalElapsed)}` : phaseText)
-  label = presentation.label ?? label
+  // A call the model named speaks for itself, also while it waits on a task.
+  const named = options.actionLabel?.trim()
+  label = interaction.kind === 'waiting-task' && named ? `${named}…` : presentation.label ?? label
   const tokenSuffix = presentation.showUsage ? formatSpinnerTokenSuffix(state, now, stats) : ''
   return { label, detail: status + tokenSuffix, slow, presentation }
 }

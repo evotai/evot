@@ -2183,7 +2183,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       await session.waitForScreen(/evot v\d+\.\d+/)
       expect((await state()).messages.at(-1)).toMatchObject({role:'notice',text:expect.stringMatching(/evot v\d+\.\d+/)})
       session.write('Ask me which fixture name to use.\r'); await session.waitForScreen('Checking fixture scope.')
-      expect(await state()).toMatchObject({status:'Thinking…',liveBlocks:[{kind:'thinking',text:'Checking fixture scope.'}]})
+      expect(await state()).toMatchObject({status:'Checking fixture scope…',liveBlocks:[{kind:'thinking',text:'Checking fixture scope.'}]})
       advance.resolve(); await session.waitForScreen('Which fixture name?')
       const first = await state(), reconnected = await state()
       expect(first.ask).not.toBeNull(); expect(reconnected).toEqual(first)

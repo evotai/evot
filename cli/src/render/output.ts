@@ -592,7 +592,8 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
   const lines = buildToolCall(
     call.name,
     args,
-    isTaskTool(call.name) ? taskCardSubject(details, call.previewCommand, expanded) : call.previewCommand,
+    // A named call shows its command, not a description that restates the name.
+    isTaskTool(call.name) ? taskCardSubject(details, call.previewCommand, expanded || !!toolActivity(call)) : call.previewCommand,
     expanded,
     { failed: settledFailed },
   )
@@ -612,7 +613,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
       lines.push(toolStatusLine('○', [call.argsComplete ? 'ready' : toolDraftSummary(call)]))
     } else if (call.status === 'running') {
       const progress = liveProgress(call, expanded)
-      lines.push(toolStatusLine('●', [...runningStatusParts(call.name, args), ...progress.parts], progress.hint))
+      lines.push(toolStatusLine('●', [...(toolActivity(call) ? [] : runningStatusParts(call.name, args)), ...progress.parts], progress.hint))
       for (const text of progress.rows) {
         lines.push({ id: genId('tool-progress'), kind: 'tool_result', text: `  ${text}` })
       }
@@ -663,7 +664,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
     appendWriteBody(lines, call)
   }
   const progress = liveProgress(call, expanded)
-  insertToolStatus(lines, toolStatusLine('●', [...runningStatusParts(call.name, args), ...progress.parts], progress.hint))
+  insertToolStatus(lines, toolStatusLine('●', [...(toolActivity(call) ? [] : runningStatusParts(call.name, args)), ...progress.parts], progress.hint))
   for (const text of progress.rows) {
     lines.push({ id: genId('tool-progress'), kind: 'tool_result', text: `  ${text}` })
   }
