@@ -423,6 +423,32 @@ describe('effort column colours', () => {
     expect(rawRowFor(modelWindow(), 'Evot Premium')).toContain(fg(accentHex))
   })
 
+  test('an OAuth group heading renders its account in muted dim next to the accent label', () => {
+    const oauthConfig: ConfigInfo = {
+      ...config,
+      provider: 'google-ai-ultra',
+      protocol: 'google_interactions',
+      availableModels: [
+        {
+          provider: 'google-ai-ultra', protocol: 'google_interactions',
+          model: 'gemini-4-neon', spec: 'google-ai-ultra:gemini-4-neon',
+          thinking_levels: ['low', 'medium', 'high', 'xhigh'], thinking_level: 'xhigh',
+          free: { display_name: 'Gemini 4 Neon' },
+          account: 'ultra@gmail.com',
+        },
+      ],
+    }
+    const state = createModelWindow(oauthConfig, 'gemini-4-neon', true)
+    const rawHeader = rawRowFor(state, 'Google AI Ultra')
+    expect(stripAnsi(rawHeader)).toBe('  Google AI Ultra · ultra@gmail.com')
+    expect(rawHeader).toContain(fg(accentHex))
+    expect(rawHeader).toContain(fg(mutedHex))
+
+    // Filtering preserves the heading and its account.
+    const filtered = selectorType(state, 'neon')
+    expect(rows(filtered)).toContain('  Google AI Ultra · ultra@gmail.com')
+  })
+
   test('the affordances keep the brand hue', () => {
     const row = rawRowFor(modelWindow(), 'claude-sonnet-5')
     const arrowAt = row.indexOf('←')

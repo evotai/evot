@@ -157,3 +157,52 @@ fn model_catalog_carries_server_availability_for_cloud_models_only() -> TestResu
     assert!(entry("byok", "busy").get("availability").is_none());
     Ok(())
 }
+
+#[test]
+fn model_catalog_carries_oauth_account_only_when_present() -> TestResult {
+    let mut config = Config::new(PathBuf::new());
+    config.providers.insert(
+        "google-ai-ultra".into(),
+        profile(Protocol::GoogleInteractions, &["gemini-4-neon"]),
+    );
+    config.oauth_providers.insert("google-ai-ultra".into());
+    config
+        .oauth_accounts
+        .insert("google-ai-ultra".into(), "  ultra@example.com  ".into());
+    config.providers.insert(
+        "other-oauth".into(),
+        profile(Protocol::OpenAi, &["other-model"]),
+    );
+    config.oauth_providers.insert("other-oauth".into());
+    config
+        .oauth_accounts
+        .insert("other-oauth".into(), "   ".into());
+    config
+        .providers
+        .insert("byok".into(), profile(Protocol::OpenAi, &["gemini-4-neon"]));
+
+    let actual = model_catalog(
+        &config,
+        &LlmConfig::unconfigured(),
+        &HashMap::new(),
+        &HashMap::new(),
+    );
+    let entry = |provider: &str| {
+        actual
+            .iter()
+            .find(|e| e["provider"] == provider)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        entry("google-ai-ultra")["account"],
+        json!("ultra@example.com")
+    );
+    assert_eq!(
+        entry("google-ai-ultra")["free"],
+        json!({"display_name": "Gemini 4 Neon"})
+    );
+    assert!(entry("other-oauth").get("account").is_none());
+    assert!(entry("byok").get("account").is_none());
+    Ok(())
+}

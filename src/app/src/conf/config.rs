@@ -297,6 +297,9 @@ pub struct Config {
     /// Evot Cloud catalog rules never apply to them, while remaining read-only
     /// for `.env` persistence.
     pub oauth_providers: HashSet<String>,
+    /// Signed-in account identifier (typically email) per OAuth subscription
+    /// provider, when returned by sign-in.
+    pub oauth_accounts: HashMap<String, String>,
 }
 
 /// Server-owned alias metadata, separate from user provider overrides.
@@ -330,6 +333,7 @@ impl Config {
             cloud_default_model: None,
             cloud_providers: HashSet::new(),
             oauth_providers: HashSet::new(),
+            oauth_accounts: HashMap::new(),
         }
     }
 

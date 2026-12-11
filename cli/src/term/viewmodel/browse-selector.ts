@@ -58,7 +58,7 @@ export function buildBrowseSelectorLines(state: SelectorState, columns: number, 
     // Never leave a heading stranded at the bottom without its first entry.
     if (item.header && end + 1 < state.items.length && list.length + 1 + cost(end + 1) > listHeight) break
     const highlighted = end === state.focusIndex
-    list.push(...(item.header ? [buildSelectorHeader(item.label, item.headerCount)]
+    list.push(...(item.header ? [buildSelectorHeader(item.label, item.headerCount, item.detail)]
       : lineRows ? buildSessionLineRow(item, { highlighted, query: state.query }, listWidth, idWidth, state.labelLines)
         : buildBrowseRow(item, { highlighted, query: state.query }, listWidth)))
   }

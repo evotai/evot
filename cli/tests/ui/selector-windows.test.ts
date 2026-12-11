@@ -178,6 +178,23 @@ describe('selector window composition', () => {
     expect(region.lines.join('\n')).not.toContain(CURSOR_MARKER)
   })
 
+  test('compact model selector displays an OAuth provider account in its group header', () => {
+    const state = createModelWindow({
+      ...config,
+      provider: 'google-ai-ultra',
+      protocol: 'google_interactions',
+      availableModels: [{
+        provider: 'google-ai-ultra', protocol: 'google_interactions',
+        model: 'gemini-4-neon', spec: 'google-ai-ultra:gemini-4-neon',
+        free: { display_name: 'Gemini 4 Neon' }, account: 'ultra@gmail.com',
+      }],
+    }, 'gemini-4-neon', true)
+    const rendered = buildCommandSelectorRegion(state, 60, 24, true, 6).lines
+      .map(text => text.replace(/\x1b\[[0-9;]*m/g, ''))
+      .join('\n')
+    expect(rendered).toContain('Google AI Ultra · ultra@gmail.com')
+  })
+
   test('slot keeps original content as a suffix and does not shrink on focus', () => {
     const state = createModelWindow(config, 'a')
     for (const [columns, rows] of [[30, 10], [80, 24], [160, 40]]) {

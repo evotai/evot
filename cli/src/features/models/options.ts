@@ -232,11 +232,22 @@ export function modelSelectorItems(
 ): SelectorItem[] {
   const items: SelectorItem[] = []
   let lastGroup: string | undefined
+  let lastHeader: SelectorItem | undefined
   for (const option of sortModelOptionsForSelector(options, activeSpec)) {
     const group = modelGroupLabel(option)
+    const account = option.account?.trim()
     if (group !== lastGroup) {
-      items.push({ label: group, header: true, focusable: false, group })
+      lastHeader = {
+        label: group,
+        ...(account ? { detail: account } : {}),
+        header: true,
+        focusable: false,
+        group,
+      }
+      items.push(lastHeader)
       lastGroup = group
+    } else if (account && lastHeader && !lastHeader.detail) {
+      lastHeader.detail = account
     }
     const detail = formatModelOptionDetail(option)
     const label = formatModelOptionLabel(option)

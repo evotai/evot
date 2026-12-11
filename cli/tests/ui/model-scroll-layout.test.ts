@@ -53,3 +53,24 @@ for (const width of [80, 160]) {
     expect([...columns][0]).toBeLessThan(40)
   })
 }
+
+test('long account detail on a group header truncates without wrapping or shifting scroll height', () => {
+  const withLongAccount: SelectorItem[] = items.map(item =>
+    item.header && item.label === 'Provider 2'
+      ? { ...item, detail: 'very.long.google.ultra.account.address.for.wrapping.check@some-extremely-long-domain.example.com' }
+      : item,
+  )
+  const base = { ...createSelectorState('Models', withLongAccount), presentation: 'model' as const, listFocused: true }
+  const heights = new Set<number>()
+  for (let focusIndex = 0; focusIndex < withLongAccount.length; focusIndex++) {
+    if (withLongAccount[focusIndex]?.header) continue
+    const lines = buildSelectorRegionLines({ ...base, focusIndex }, 80, 40, true).map(stripAnsi)
+    heights.add(lines.length)
+    const header = lines.find(row => row.includes('Provider 2'))
+    if (header) {
+      expect(stringWidth(header)).toBeLessThanOrEqual(79)
+      expect(header).toEndWith('…')
+    }
+  }
+  expect(heights.size).toBe(1)
+})

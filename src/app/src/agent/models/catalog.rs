@@ -64,6 +64,14 @@ pub fn model_catalog(
                         "display_name": display_name,
                     });
                 }
+                if let Some(account) = config
+                    .oauth_accounts
+                    .get(provider)
+                    .map(|a| a.trim())
+                    .filter(|a| !a.is_empty())
+                {
+                    entry["account"] = json!(account);
+                }
             }
             models.push(entry);
         }

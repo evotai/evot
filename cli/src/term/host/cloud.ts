@@ -264,6 +264,7 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
         // Another window signed in or rotated the login: clear this window's warning.
         if (wasSignedOut && hasModel) commitCloudSession('  ✓ Cloud session restored', 'ok')
       })
+      deps.refreshOpenModelSelector?.()
       st.cloudLoginRequired = !reloaded && !deps.taskIdentity.signedIn && !st.configInfo?.hasApiKey
       if (st.cloudLoginRequired) {
         commitCloudSession('  ⚠ Cloud session signed out · run /login to reconnect', 'warn')

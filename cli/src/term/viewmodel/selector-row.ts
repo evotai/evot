@@ -20,13 +20,15 @@ export function rowMarker(highlighted: boolean, bg?: string): StyledSpan {
 
 /** A group heading over its rows: same treatment on every list, so `/model`,
  *  `/skill` and `/resume` cannot each invent their own. A count, when present,
- *  is the dim tally after the label. */
-export function buildSelectorHeader(label: string, count?: number): StyledLine {
+ *  is the dim tally after the label; detail carries secondary metadata such as
+ *  the signed-in account for an OAuth provider. */
+export function buildSelectorHeader(label: string, count?: number, detail?: string): StyledLine {
   const { accentHex } = getTheme()
   return line(
     plain('  '),
     { text: label, hex: accentHex, bold: true },
     ...(count === undefined ? [] : [dim(` (${count})`)]),
+    ...(detail ? [dim(` · ${detail}`)] : []),
   )
 }
 

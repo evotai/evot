@@ -6,7 +6,7 @@ import { clipDisplayText } from '../../ui/format.js'
 import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
 import { line, block, plain, dim, bold, colored, blocksToLines, styledLineToAnsi, type ViewBlock, type StyledSpan, type StyledLine } from './types.js'
-import { finiteSize, spansWidth, truncateToWidth } from './width.js'
+import { finiteSize, spansWidth, truncateSpansToWidth, truncateToWidth } from './width.js'
 import { PREVIEW_ALERT_PREFIX, PREVIEW_SECTION_PREFIX, SELECTOR_VIEWPORT, selectorEffortLevel, type SelectorItem, type SelectorState } from '../../ui/selector.js'
 import { HINT_SEPARATOR, type Hint } from '../../ui/key-hints.js'
 import { buildSkillSelectorLines } from './skill-selector.js'
@@ -161,7 +161,8 @@ function buildModelSelectorRegionLines(state: SelectorState, width: number, acti
       // The viewport can begin halfway through a large group, with its header
       // scrolled offscreen. Still separate the next group from those rows.
       if (visibleListRowSeen) pageLines.push(line(plain('')))
-      pageLines.push(buildSelectorHeader(item.label))
+      const header = buildSelectorHeader(item.label, item.headerCount, item.detail)
+      pageLines.push({ ...header, spans: truncateSpansToWidth(header.spans, Math.max(1, width - 1)) })
       visibleListRowSeen = true
       continue
     }
@@ -403,7 +404,7 @@ function buildSelectorListLines(state: SelectorState, viewport = SELECTOR_VIEWPO
         continue
       }
       if (seenRow) lines.push(line(plain('')))
-      lines.push(buildSelectorHeader(item.label, item.headerCount))
+      lines.push(buildSelectorHeader(item.label, item.headerCount, item.detail))
       seenRow = true
       blankPending = false
       continue

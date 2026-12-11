@@ -11,6 +11,7 @@ const modelOption = object({
     display_name: optional(text), tagline: optional(text), tier: optional(text), is_new: optional(boolean),
   })),
   availability: optional(modelAvailability),
+  account: optional(text),
 })
 const configInfo = object({
   provider: text, envPath: text, thinkingLevel: text, protocol, hasApiKey: boolean,

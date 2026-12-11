@@ -383,6 +383,13 @@ fn loopback_login_persists_credential_and_registers_gemini_4_models_only() -> Te
         // Reload Config: `google-ai-ultra` is registered with Gemini 4 models only.
         let config = Config::load()?;
         assert!(config.oauth_providers.contains(GOOGLE_AI_ULTRA_PROVIDER_ID));
+        assert_eq!(
+            config
+                .oauth_accounts
+                .get(GOOGLE_AI_ULTRA_PROVIDER_ID)
+                .map(String::as_str),
+            Some("dev@example.com")
+        );
         let profile = config
             .providers
             .get(GOOGLE_AI_ULTRA_PROVIDER_ID)

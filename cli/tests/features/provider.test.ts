@@ -218,6 +218,32 @@ describe('modelSelectorItems', () => {
       { label: 'North Mini', header: undefined, id: 'evot-free:cohere/north-mini:free' },
     ])
   })
+
+  test('carries an OAuth provider account on the group header without changing its label or row search text', () => {
+    const oauthOptions = [
+      {
+        provider: 'google-ai-ultra', protocol: 'google_interactions' as const,
+        model: 'gemini-4-neon', spec: 'google-ai-ultra:gemini-4-neon',
+        free: { display_name: 'Gemini 4 Neon' },
+        account: '  ultra@gmail.com  ',
+      },
+      {
+        provider: 'google-ai-ultra', protocol: 'google_interactions' as const,
+        model: 'gemini-4-carbon', spec: 'google-ai-ultra:gemini-4-carbon',
+        free: { display_name: 'Gemini 4 Carbon' },
+        account: 'ultra@gmail.com',
+      },
+    ]
+    const items = modelSelectorItems(oauthOptions, 'google-ai-ultra:gemini-4-neon')
+    const header = items.find(item => item.header)
+    expect(header).toMatchObject({ label: 'Google AI Ultra', detail: 'ultra@gmail.com', group: 'Google AI Ultra' })
+    const rows = items.filter(item => !item.header)
+    expect(rows.every(row => !row.searchText?.includes('ultra@gmail.com'))).toBe(true)
+
+    // Blank or absent account leaves the header detail unset.
+    const noAccount = modelSelectorItems([{ ...oauthOptions[0]!, account: '   ' }], 'none:none')
+    expect(noAccount.find(item => item.header)?.detail).toBeUndefined()
+  })
 })
 
 describe('catalog rank across split cloud providers', () => {

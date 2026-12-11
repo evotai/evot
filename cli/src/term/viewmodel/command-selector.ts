@@ -125,7 +125,7 @@ function compactCommandRegion(state: SelectorState, columns: number, budget: num
       const detail = item.effort
         ? [effortLabel(item.effort.levels[item.effort.index] ?? ''), item.detail].filter(Boolean).join(' · ')
         : item.detail
-      if (item.header) return styledLineToAnsi(buildSelectorHeader(item.label, item.headerCount))
+      if (item.header) return styledLineToAnsi(buildSelectorHeader(item.label, item.headerCount, item.detail))
       const row = buildSelectorRow({ ...item, detail }, options)
       return styledLineToAnsi({ ...row, spans: [...row.spans, ...buildRowWarning(item, row.bg)] })
     })

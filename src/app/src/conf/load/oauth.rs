@@ -49,6 +49,14 @@ pub(super) fn apply_oauth_providers(config: &mut Config) -> Result<()> {
         max_tokens: Some(GOOGLE_AI_ULTRA_MAX_OUTPUT_TOKENS),
         supports_image: Some(true),
     });
-    config.oauth_providers.insert(name);
+    config.oauth_providers.insert(name.clone());
+    if let Some(email) = cred
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        config.oauth_accounts.insert(name, email.to_string());
+    }
     Ok(())
 }
