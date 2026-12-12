@@ -105,6 +105,8 @@ test('Remote supports utility slash commands while keeping TUI-only boundaries',
   expect(() => phoneSubmission('/version', skills, true, false)).toThrow('finish')
 
   const allowed: [string, string, string, boolean][] = [
+    ['/log', '/log', '/log', false],
+    ['/log shot', '/log', '/log shot', false],
     ['/compa keep diff', '/compact', '/compact keep diff', false],
     ['/update', '/update', '/update', true],
     ['/restart', '/restart', '/restart', false],
@@ -125,6 +127,7 @@ test('Remote supports utility slash commands while keeping TUI-only boundaries',
 
   // Argument validation for strict local commands
   for (const [input, message] of [
+    ['/log why', 'Usage: /log [shot]'],
     ['/update --force', 'Usage: /update'],
     ['/restart later', 'Usage: /restart [now | cancel]'],
     ['/env get KEY --reveal', 'only available in the TUI'],

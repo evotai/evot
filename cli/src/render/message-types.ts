@@ -62,6 +62,8 @@ export interface UIToolCall {
   result?: string
   previewCommand?: string
   durationMs?: number
+  /** Adjacent calls skipped by one steering message, compact timeline only. */
+  skippedCount?: number
   /** The switch tool settles before the receiving model responds. */
   modelSwitchOutcome?: ModelSwitchOutcome
 }

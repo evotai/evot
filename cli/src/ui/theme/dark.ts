@@ -123,7 +123,6 @@ export function darkTheme(): Theme {
 
     hr: style(s => chalk.hex('#808080')(s)),
     codeBlockBorder: style(s => chalk.hex('#6a6a6a')(s)),
-    thinkHeader: style(s => chalk.hex(accentHex)(s)),
     thinkText: style(s => chalk.hex('#8a8a8a')(s)),
   }
 }

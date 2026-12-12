@@ -12,6 +12,19 @@ const toolBlock = (): UIAssistantBlock => ({
 })
 
 describe('live assistant block render cache', () => {
+  test('standalone thinking headings remain visible when a tool follows', () => {
+    const heading = thinking('**Waiting**\n\n')
+    const content = [heading, toolBlock()]
+    const thoughts = (blocks: UIAssistantBlock[], expanded = false) => assistantMessageToOutputLines(blocks, expanded)
+      .filter(line => line.kind === 'thinking').map(line => line.text).join('\n')
+    expect(thoughts(content)).toContain('Waiting')
+    expect(thoughts(content, true)).toContain('Waiting')
+    expect(thoughts([heading])).toContain('Waiting')
+    expect(thoughts([thinking('Waiting'), toolBlock()])).toContain('Waiting')
+    expect(thoughts([thinking('**Plan**\n\nCheck the result.'), toolBlock()])).toContain('Check the result.')
+    expect(thoughts([heading, textBlock('Done')])).toContain('Waiting')
+  })
+
   test('repainting unchanged content reuses rendered lines by reference', () => {
     const content = [thinking('planning the change'), textBlock('Hello **world**'), toolBlock()]
     const first = assistantMessageToOutputLines(content, false, { streaming: true })

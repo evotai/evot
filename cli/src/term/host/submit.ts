@@ -257,7 +257,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
   }
 
   function handleLoadingEnter() {
-    if (st.foregroundCommand === 'share') return // keep the draft while the share is in flight
+    if (st.foregroundCommand === 'share' || st.foregroundCommand === 'log-shot') return // keep the draft during local work
     const displayText = deps.getDisplayText()
     const historyText = deps.getHistoryText()
     const imageResult = deps.buildImageContentBlocks()

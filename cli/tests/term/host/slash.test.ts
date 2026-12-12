@@ -36,6 +36,43 @@ function harness(events: QueryEvent[] = [event('run_finished')]) {
   return { ctl: createSlashController(st, deps), st, native, fork, outcomes, targets, queries, notices, deps }
 }
 
+test('/log shows current session diagnostics, never an old path or a log query', async () => {
+  const h = harness()
+  Object.assign(h.deps, {
+    backgroundTerminals: { guardSessionSwitch: () => false },
+    rendererTrace: { filePath: '/tmp/run' },
+    renderDiagnostics: { summary: () => '  Render: x' },
+  })
+  h.st.isLoading = true
+  await h.ctl.handleSlashInput('/log')
+  expect(h.notices[0]).toEndWith('main-session.screen.log\n  Renderer run: /tmp/run\n  Render: x')
+  expect(h.st.isLoading).toBe(true)
+  h.st.isLoading = false
+  h.st.sessionId = null
+  await h.ctl.handleSlashInput('/log')
+  expect(h.notices[1]).toEndWith('logs (no active session)')
+  await h.ctl.handleSlashInput('/log why')
+  expect(h.notices[2]).toBe('  Usage: /log [shot]')
+  expect(h.queries).toEqual([])
+})
+
+test('/log shot releases the foreground and resumes the queue after an empty history', async () => {
+  const h = harness()
+  let dispatched = false
+  Object.assign(h.deps, {
+    backgroundTerminals: { guardSessionSwitch: () => false },
+    agent: { cwd: '/tmp' }, gitInfo: { getBranch: () => null }, compactLines: [],
+    queueLifecycle: { dispatchNext: () => { dispatched = true } },
+  })
+  const shot = h.ctl.handleSlashInput('/log shot')
+  expect(h.st.foregroundCommand).toBe('log-shot')
+  await shot
+  expect(h.notices[0]).toContain('No assistant markdown')
+  expect(h.st.foregroundCommand).toBeNull()
+  expect(h.st.isLoading).toBe(false)
+  expect(dispatched).toBe(true)
+})
+
 test('running /model opens the picker and dispatches a spec without mutating the live agent', async () => {
   const h = harness()
   h.st.isLoading = true

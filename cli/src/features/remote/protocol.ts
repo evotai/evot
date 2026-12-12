@@ -13,7 +13,7 @@ export interface RemoteDiffRow {
 export type RemoteBlock =
   /** `html`: a text block as the TUI's Markdown lays it out (markdown/render/html.ts). Older windows omit it. */
   | { kind: 'text' | 'thinking'; text: string; html?: string }
-  | { kind: 'tool'; text: string; state: 'pending' | 'success' | 'error'; diff?: RemoteDiffRow[] }
+  | { kind: 'tool'; text: string; state: 'pending' | 'success' | 'error' | 'skipped'; diff?: RemoteDiffRow[] }
 export interface RemoteMessage {
   /** Echo of the submitting tab's photo draftId, not an image URL or a retrieval token. */
   photoId?: string

@@ -227,6 +227,7 @@ describe('sub-command completion', () => {
   test('applies to every command with literal sub-commands', () => {
     for (const [input, expected] of [
       ['/skill inst', 'install '],
+      ['/log sh', 'shot '],
       ['/remote dev', 'devices '],
       ['/remote on', 'on '],
       ['/remote of', 'off '],

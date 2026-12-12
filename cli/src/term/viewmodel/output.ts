@@ -500,10 +500,9 @@ export function buildOutputBlocks(lines: OutputLine[], context: OutputContext | 
 }
 
 /**
- * Lay out one reasoning block. `✻` in the accent hue marks the block start
- * (assistant prose uses `⏺`), and the body is muted grey rather than dim
- * italic — dim italic on a dark terminal was barely legible, especially for
- * CJK. Continuations indent under the marker.
+ * Lay out one reasoning block. The marker and body share one muted grey;
+ * Markdown accents must not make a heading look like live tool activity.
+ * Continuations indent under the marker.
  *
  * The compact tail fold applies after wrapping: a header counts the hidden
  * rows, followed by the newest rows. It scrolls like `tail -f` while streaming
@@ -515,10 +514,11 @@ function buildThinkingBlock(run: OutputLine[], isBlockStart: boolean, columns?: 
   const avail = columns ? Math.max(1, columns - 2) : 0
   const rows: StyledSpan[] = []
   for (const ol of run) {
-    const wrapped = avail > 0 ? wrapTextWithAnsi(ol.text, avail) : [ol.text]
-    for (const text of wrapped) rows.push(ol.thinkingStyle ? ansi(theme.thinkText.paint(text)) : dim(text))
+    const body = stripAnsi(ol.text)
+    const wrapped = avail > 0 ? wrapTextWithAnsi(body, avail) : [body]
+    for (const text of wrapped) rows.push(ansi(theme.thinkText.paint(text)))
   }
-  const marker = isBlockStart ? ansi(theme.thinkHeader.paint('✻ ')) : plain('  ')
+  const marker = isBlockStart ? ansi(theme.thinkText.paint('✻ ')) : plain('  ')
   const indent = plain('  ')
   const row = (body: StyledSpan, first: boolean): StyledLine => line(first ? marker : indent, body)
   // Hint rows are the one thing here not produced by the wrapper, so they are

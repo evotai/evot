@@ -202,11 +202,12 @@ describe('OSC 9;4 native terminal progress bar', () => {
 })
 
 describe('per-phase spinner timer and adaptive text drip', () => {
-  test('spinner shows phase duration and total run duration once phases diverge', () => {
+  test('spinner shows only the current phase duration', () => {
     const base = 100_000
     const spin = { ...setSpinnerPhase(createSpinnerState(), 'executing', 'bash'), phaseStartedAt: base + 10_000 }
-    const line = stripAnsi(formatSpinnerLine(spin, base + 14_000, undefined, { runStartedAt: base }))
-    expect(line).toContain('4.0s · total 14.0s')
+    const line = stripAnsi(formatSpinnerLine(spin, base + 14_000))
+    expect(line).toContain('(4.0s)')
+    expect(line).not.toContain('total')
   })
 
   test('TextDripBuffer preserves UTF-16 surrogate pairs and flushes cleanly', () => {

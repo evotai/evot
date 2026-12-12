@@ -180,10 +180,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     const stopTarget = backgroundTarget(input, activity)
     const description =
       activity?.kind === 'spinner'
-        ? spinnerDescription(activity.state, Date.now(), activity.stats, {
-            ...activity.options,
-            ...(typeof st.runStartedAt === 'number' && st.runStartedAt > 0 ? { runStartedAt: st.runStartedAt } : {}),
-          })
+        ? spinnerDescription(activity.state, Date.now(), activity.stats, activity.options)
         : null
     const status = ask
       ? 'Waiting for your answer'

@@ -122,22 +122,26 @@ describe('buildOutputBlocks', () => {
     expect(renderPlainWithColumns(assistantMessageToOutputLines(blocks, true), 40)).toBe(done)
   })
 
-  test('reasoning leads with an accent ✻ and indents continuations', () => {
+  test('bold thinking headings and the marker use the same muted grey as plain text', () => {
+    for (const expanded of [false, true]) {
+      const row = (text: string) => render(assistantMessageToOutputLines([{ type: 'thinking', contentIndex: 0, text }], expanded))
+      expect(row('**Waiting**')).toBe(row('Waiting'))
+      expect(row('**Waiting**')).toContain(getTheme().thinkText.paint('Waiting'))
+      expect(row('**Waiting**')).toContain(getTheme().thinkText.paint('✻ '))
+    }
+  })
+
+  test('reasoning leads with ✻ and indents continuations', () => {
     const lines = renderPlain([{
       id: 'thinking-1',
       kind: 'thinking',
       text: 'first line',
-      thinkingStyle: true,
     }, {
       id: 'thinking-2',
       kind: 'thinking',
       text: 'second line',
-      thinkingStyle: true,
     }]).split('\n').filter(l => l.length > 0)
     expect(lines).toEqual(['✻ first line', '  second line'])
-    // The marker is the accent hue, not the old dim magenta.
-    expect(render([{ id: 't', kind: 'thinking', text: 'x', thinkingStyle: true }]))
-      .toContain(getTheme().thinkHeader.paint('✻ '))
   })
 
   test('long thinking lines wrap within terminal width', () => {
@@ -145,7 +149,6 @@ describe('buildOutputBlocks', () => {
       id: 'thinking-long',
       kind: 'thinking',
       text: 'reasoning '.repeat(20),
-      thinkingStyle: true,
     }], 40).split('\n').filter(Boolean)
 
     expect(lines.length).toBeGreaterThan(1)

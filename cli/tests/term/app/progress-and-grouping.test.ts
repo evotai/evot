@@ -36,6 +36,22 @@ function toolBlock(index: number, call: Partial<UIToolCall> & { id: string; name
   }
 }
 
+test('steering skips fold into one neutral notice without swallowing real failures', () => {
+  const result = 'Not run: the user sent a new message before this call started. Re-issue it after reading that message if it is still needed.'
+  const content = ['edit', 'edit', 'read', 'bash'].map((name, i) =>
+    toolBlock(i, { id: `s${i}`, name, status: 'error', durationMs: 0, result }))
+  const compact = assistantContentToOutputLines(content)
+  expect(compact).toHaveLength(1)
+  expect(compact[0]?.toolCard?.state).toBe('skipped')
+  expect(compact[0]?.text).toContain('Skipped 4 tool calls')
+  const expanded = assistantContentToOutputLines(content, true)
+  expect(expanded.filter(line => line.toolCard?.first)).toHaveLength(4)
+  expect(expanded.every(line => line.toolCard?.state === 'skipped')).toBe(true)
+  const failure = toolBlock(4, { id: 'bad', name: 'edit', status: 'error', durationMs: 0, result: 'Not run: path missing' })
+  const cards = assistantContentToOutputLines([...content, failure]).filter(line => line.toolCard?.first)
+  expect(cards.map(line => line.toolCard?.state)).toEqual(['skipped', 'error'])
+})
+
 describe('stepTray (`update_steps`)', () => {
   test('auto-opens while running with incomplete steps and collapses when all done/skipped or idle', () => {
     const running: StepItem[] = [
@@ -274,6 +290,20 @@ describe('stepTray (`update_steps`)', () => {
     const doneCommitted = toolBlock(0, { id: 's4', name: 'update_steps', status: 'done', details: { steps: doneSteps } })
     const completed = advanceLiveProgress(replanned, [[doneCommitted]], [])
     expect(isStepTrayOpen(completed.steps, true)).toBe(false)
+  })
+
+  test('only complete calls preview a plan; retraction or interruption restores the accepted list', () => {
+    const baseline = liveProgressFrom([{ title: 'Read', status: 'in_progress' }])
+    const steps = [{ title: 'Read', status: 'done' }, { title: 'Test', status: 'in_progress' }]
+    const call = { id: 'plan', name: 'update_steps', status: 'queued' as const, args: { steps } }
+    const partial = toolBlock(0, call)
+    const decoded = toolBlock(0, { ...call, argsComplete: true })
+    expect(advanceLiveProgress(baseline, [], [partial])).toBe(baseline)
+    const preview = advanceLiveProgress(baseline, [], [decoded])
+    expect(preview.steps).toEqual(steps)
+    expect(preview.baseSteps).toBe(baseline.steps)
+    expect(advanceLiveProgress(preview, [], []).steps).toBe(baseline.steps)
+    expect(advanceLiveProgress(preview, [[decoded]], []).steps).toBe(baseline.steps)
   })
 
   test('progress meta-tool start does not clobber sibling tool label on the spinner', () => {

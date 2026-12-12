@@ -123,10 +123,7 @@ export interface Theme {
   // Misc
   hr: Style
   codeBlockBorder: Style
-  // Reasoning, opencode-style: an accent header (`Thinking…` / `Thought: …`)
-  // over a muted body. Muted, not dim-italic: the body has to stay readable
-  // for long CJK reasoning on a dark terminal.
-  thinkHeader: Style
+  // Both the reasoning marker and its text use a readable muted grey.
   thinkText: Style
 }
 

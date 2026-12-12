@@ -12,6 +12,7 @@ import { MODEL_SWITCH_TOOL, modelSwitchRoute, modelSwitchTarget, modelSwitchText
 import type { PrivacyLiveFinding, SavedPrivacyCard } from '../native/contracts/privacy.js'
 import { classifyProviderFailure, providerFailurePresentation } from './provider-error.js'
 import { parsePrivacyStop, privacyActionLabel, privacyCard, privacyFindingRows, type PrivacyCard, type PrivacyDetail, type PrivacyStop } from './privacy-notice.js'
+import { skippedBySteering } from './tool-timeline.js'
 import { renderMarkdown, renderThinkingMarkdown } from './markdown.js'
 import { colorizeUnifiedDiffRows, type DiffRowKind } from './diff.js'
 import { truncate, formatDuration, formatElapsed, formatWallClock, humanBytes, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
@@ -312,8 +313,6 @@ export interface OutputLine {
   kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'tool_result' | 'verbose' | 'error' | 'system' | 'cancelled'
   text: string
   rawMarkdown?: string
-  /** Thinking text already contains markdown ANSI; apply only the outer tint. */
-  thinkingStyle?: boolean
   /** Render-only identity: adjacent reasoning blocks keep separate windows. */
   thinkingBlockId?: string
   /**
@@ -398,7 +397,7 @@ export function cardStatus(id: string, mark: CardMark, tail: string): OutputLine
 /** Compact reasoning scrolls in a tail window, then keeps that window. */
 export type ThinkingFold = 'tail'
 
-export type ToolCardState = 'pending' | 'success' | 'error'
+export type ToolCardState = 'pending' | 'success' | 'error' | 'skipped'
 
 export interface ToolCardMembership {
   state: ToolCardState
@@ -505,7 +504,6 @@ export function buildThinkingLines(
     id: index === 0 ? thinkingBlockId : genId('think'),
     kind: 'thinking' as const,
     text: line,
-    thinkingStyle: true,
     thinkingBlockId,
     thinkingFold,
   }))
@@ -578,6 +576,12 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
   // cancellation) separately. Rendering its engine-side lifecycle as a generic
   // tool card duplicates that UI with an unhelpful `ready/running` card.
   if (isAskUserTool(call.name)) return []
+  if (skippedBySteering(call)) {
+    const subject = call.skippedCount ? `${call.skippedCount} tool calls` : toolDisplayName(call.name)
+    const lines = expanded ? buildToolCall(call.name, call.args, call.previewCommand, true) : []
+    lines.push(toolHintLine(`  – Skipped ${subject} · new message received`))
+    return stampToolCard(lines, 'skipped')
+  }
   if (call.name === MODEL_SWITCH_TOOL) return buildModelSwitchCard(call)
 
   const details = asDetails(call.details)

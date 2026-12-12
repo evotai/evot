@@ -141,11 +141,16 @@ describe('resolveCommand', () => {
     })
   })
 
-  test('removed legacy commands resolve as unknown (and /log is ambiguous between /login and /logout)', () => {
+  test('removed legacy commands resolve as unknown', () => {
     for (const cmd of ['/clip', '/share', '/fork', '/back', '/clear', '/done', '/_mem', '/privacy']) {
       expect(resolveCommand(cmd)).toEqual({ kind: 'unknown' })
     }
-    expect(resolveCommand('/log')).toEqual({ kind: 'ambiguous', candidates: ['/login', '/logout'] })
+  })
+
+  test('exact /log wins over /login and /logout without claiming shorter prefixes', () => {
+    expect(resolveCommand('/lo')).toEqual({ kind: 'ambiguous', candidates: ['/login', '/logout'] })
+    expect(resolveCommand('/log')).toEqual({ kind: 'resolved', name: '/log', args: '' })
+    expect(resolveCommand('/log shot')).toEqual({ kind: 'resolved', name: '/log', args: 'shot' })
   })
 
   test('resolves /login', () => {

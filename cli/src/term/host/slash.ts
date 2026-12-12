@@ -32,6 +32,10 @@ import {
   handleUpdateCommand,
   handleVersionCommand,
 } from '../command-handlers.js'
+import { logsDir, screenLogPath } from '../diagnostics/screen-log.js'
+import type { RendererTrace } from '../diagnostics/renderer-trace.js'
+import type { RenderDiagnostics } from '../screen/render-diagnostics.js'
+import { createSpinnerState, setSpinnerPhase } from '../widgets/spinner.js'
 import type { GitInfoProvider } from '../git-info.js'
 import type { CloudController } from './cloud.js'
 import type { CompactionController } from './compaction.js'
@@ -68,6 +72,8 @@ export interface SlashDeps {
   readonly pendingQueue: import('../app/queue/pending-queue.js').PendingQueue
   readonly refreshConfigInfo: () => void
   readonly renderer: TermRenderer
+  readonly renderDiagnostics: Pick<RenderDiagnostics, 'summary'>
+  readonly rendererTrace: Pick<RendererTrace, 'filePath'>
   readonly sessionSync?: Pick<SessionTranscriptSync, 'unbind' | 'syncNow'>
   readonly peerSync?: Pick<PeerSessionSync, 'unbind'>
   readonly replCommands: ReplCommandContext
@@ -130,6 +136,48 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.frames.resetHistoryCache()
     deps.scrollback.commitSystem('sys-new-session', chalk.dim('  new session'))
     deps.renderer.requestRender()
+  }
+
+  async function exportLogShot() {
+    st.foregroundCommand = 'log-shot'
+    st.isLoading = true
+    st.spinnerState = setSpinnerPhase(createSpinnerState(), 'executing', 'log_shot_render')
+    deps.runCtl.startSpinner()
+    deps.renderer.requestRender()
+    try {
+      // Paint the status before the synchronous HTML render.
+      await Bun.sleep(0)
+      const { writeMarkdownShot } = await import('../log-shot.js')
+      const shot = await writeMarkdownShot({
+        historyLines: deps.compactLines,
+        columns: deps.renderer.termCols,
+        header: {
+          model: st.appState.model || deps.agent.model,
+          thinkingLevel: st.configInfo?.thinkingLevel,
+          sessionId: st.sessionId ?? undefined,
+          cwd: deps.agent.cwd,
+          branch: deps.gitInfo.getBranch() ?? undefined,
+        },
+        onProgress(stage) {
+          const tool = { rendering_html: 'log_shot_render', starting_chrome: 'log_shot_chrome', capturing_png: 'log_shot_capture', opening_html: 'log_shot_open' }[stage]
+          st.spinnerState = setSpinnerPhase(st.spinnerState, 'executing', tool)
+          deps.renderer.requestRender()
+        },
+      })
+      const lines = [
+        `  Shot: ${shot.messageId}${shot.chunkCount > 1 ? ` (${shot.chunkCount} chunks)` : ''}`,
+        `  HTML: ${shot.htmlPath}`,
+        `  PNG:  ${shot.pngPath ?? '(HTML only. Check Chrome/Chromium or set EVOT_CHROME.)'}`,
+      ]
+      deps.scrollback.commitSystem('sys-log-shot', lines.join('\n'), 'system', true)
+    } catch (err) {
+      deps.scrollback.commitSystem('sys-log-err', renderErrorNotice(`Shot failed: ${errorText(err)}`), 'system', true)
+    } finally {
+      st.foregroundCommand = null
+      st.isLoading = false
+      deps.runCtl.stopSpinner()
+      if (!st.destroyed) deps.queueLifecycle.dispatchNext()
+    }
   }
 
   async function handleSlashInput(text: string) {
@@ -253,6 +301,21 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       }
     } else if (name === '/update') {
       await handleUpdateCommand(pairedCommandContext())
+    } else if (name === '/log') {
+      if (args === 'shot') {
+        await exportLogShot()
+      } else if (args) {
+        deps.scrollback.commitSystem('sys-log', '  Usage: /log [shot]', 'system', true)
+      } else if (!st.sessionId) {
+        deps.scrollback.commitSystem('sys-log', `  Log dir: ${logsDir()} (no active session)`, 'system', true)
+      } else {
+        // On resume the writer can still be bound to the previous session until the first run.
+        const lines = [`  Log: ${screenLogPath(st.sessionId)}`]
+        if (deps.rendererTrace.filePath) lines.push(`  Renderer run: ${deps.rendererTrace.filePath}`)
+        const summary = deps.renderDiagnostics.summary()
+        if (summary) lines.push(summary)
+        deps.scrollback.commitSystem('sys-log', lines.join('\n'), 'system', true)
+      }
     } else if (name === '/version') {
       handleVersionCommand(deps.scrollback.commandOutput(deps.replCommands.requestRender))
     } else if (name === '/login') {

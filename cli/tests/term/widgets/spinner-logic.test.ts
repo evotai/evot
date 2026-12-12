@@ -279,10 +279,19 @@ describe('formatSpinnerLine', () => {
     }
   })
 
-  test('contains slow label after threshold', () => {
+  test('waiting for initial output does not paint the checklist as stalled', () => {
     const now = Date.now()
-    const waiting = { ...createSpinnerState(), phase: 'waiting' as const, phaseStartedAt: now - 9000 }
-    expect(stripAnsi(formatSpinnerLine(waiting, now))).toContain('LLM slow…')
+    const waiting = { ...createSpinnerState(), phase: 'waiting' as const, phaseStartedAt: now - 21_000 }
+    const options = { stepPrefix: '1/4 steps' }
+    const row = formatSpinnerLine(waiting, now, undefined, options)
+    expect(stripAnsi(row)).toContain('1/4 steps · Waiting for model… (21.0s)')
+    expect(row).not.toContain('\x1b[31m')
+    const prolonged = formatSpinnerLine(waiting, now + 10_000, undefined, options)
+    expect(prolonged).toContain('1/4 steps · \x1b[31mStill waiting for model…')
+  })
+
+  test('contains slow label after preparation threshold', () => {
+    const now = Date.now()
     const preparing = { ...createSpinnerState(), phaseStartedAt: now - 9000 }
     expect(stripAnsi(formatSpinnerLine(preparing, now))).toContain('Preparing slow…')
   })

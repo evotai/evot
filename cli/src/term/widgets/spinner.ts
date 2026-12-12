@@ -37,6 +37,9 @@ const SLOW_THRESHOLD_BY_TOOL_MS: Record<string, number> = {
 }
 
 function slowThresholdMs(state: SpinnerState): number {
+  // Time to first output can include silent reasoning. Keep the shorter
+  // stall threshold once the stream has actually started.
+  if (state.phase === 'waiting') return 30_000
   if (state.phase === 'executing' && state.toolName) {
     return SLOW_THRESHOLD_BY_TOOL_MS[state.toolName.toLowerCase()] ?? SLOW_THRESHOLD_MS
   }
@@ -287,8 +290,6 @@ export interface SpinnerFormatOptions {
   actionLabel?: string
   /** Inline checklist progress summary prefixed before the action label (e.g. `0/5 steps`). */
   stepPrefix?: string
-  /** Wall-clock start of the active run, shown alongside phase duration once phases advance. */
-  runStartedAt?: number
 }
 
 /** Surface-independent status and metrics. Only the terminal adds animation and key hints. */
@@ -318,7 +319,7 @@ export function spinnerDescription(
       label = slow ? `${action} slow…` : `${action}…`
       break
     case 'waiting':
-      label = slow ? 'LLM slow…' : 'Waiting for model…'
+      label = slow ? 'Still waiting for model…' : 'Waiting for model…'
       break
     case 'quota_waiting': {
       const seconds = Math.max(0, Math.ceil(((state.waitRetryAt ?? now) - now) / 1000))
@@ -370,18 +371,9 @@ export function spinnerDescription(
       label = slow ? 'Preparing slow…' : 'Preparing…'
   }
 
-  const phaseText = humanDuration(Math.max(0, elapsed))
-  const totalElapsed = options.runStartedAt && options.runStartedAt > 0
-    ? Math.max(0, now - options.runStartedAt)
-    : 0
-  const showTotal = !awaitedTime
-    && !isLongWaitPhase(state.phase)
-    && !isPassiveWaitPhase(state.phase)
-    && totalElapsed >= 3000
-    && totalElapsed - elapsed >= 2000
   const status = awaitedTime ?? (state.recoveryStartedAt !== undefined && isLongWaitPhase(state.phase)
     ? `waiting ${humanDuration(Math.max(0, now - state.recoveryStartedAt))}`
-    : showTotal ? `${phaseText} · total ${humanDuration(totalElapsed)}` : phaseText)
+    : humanDuration(Math.max(0, elapsed)))
   // A call the model named speaks for itself, also while it waits on a task.
   const named = options.actionLabel?.trim()
   label = interaction.kind === 'waiting-task' && named ? `${named}…` : presentation.label ?? label
@@ -395,10 +387,10 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
   const interruptHint = options.hideInteractionHint ? '' : confirmationHintAnsi(presentation.hint, presentation.confirmationPending)
 
   const stepPrefix = options.stepPrefix?.trim()
-  const headline = stepPrefix ? `${stepPrefix} · ${label}` : label
+  const prefix = stepPrefix ? `${stepPrefix} · ` : ''
   const content = slow
-    ? `\x1b[31m${char}\x1b[0m \x1b[31m${headline}\x1b[0m\x1b[2m (${detail})`
-    : `\x1b[36m${char}\x1b[0m ${headline}\x1b[2m (${detail})`
+    ? `\x1b[31m${char}\x1b[0m ${prefix}\x1b[31m${label}\x1b[0m\x1b[2m (${detail})`
+    : `\x1b[36m${char}\x1b[0m ${prefix}${label}\x1b[2m (${detail})`
   if (options.columns === undefined) return `${content}${interruptHint}\x1b[0m`
   const columns = Number.isFinite(options.columns) ? Math.max(1, Math.floor(options.columns)) : 80
   const hintWidth = visibleWidth(interruptHint)

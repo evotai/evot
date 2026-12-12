@@ -2,7 +2,7 @@
  * ScreenLog — writes rendered output lines to ~/.evotai/logs/{session_id}.screen.log.
  *
  * Session-level logger that records the expanded (full) version of all screen
- * output for post-hoc debugging and `/log <query>` analysis. Callers use:
+ * output for post-hoc debugging. `/log` displays the path. Callers use:
  *
  *   screenLog.bind(sessionId)   — attach to a session (lazy, idempotent)
  *   screenLog.logLines(lines)   — append rendered lines (ANSI stripped)
@@ -17,8 +17,12 @@ function homeDir(): string {
   return process.env.HOME || process.env.USERPROFILE || ''
 }
 
-function logsDir(): string {
+export function logsDir(): string {
   return join(homeDir(), '.evotai', 'logs')
+}
+
+export function screenLogPath(sessionId: string): string {
+  return join(logsDir(), `${sessionId}.screen.log`)
 }
 
 export class ScreenLog {
@@ -30,9 +34,8 @@ export class ScreenLog {
   bind(sessionId: string): void {
     if (this.boundSessionId === sessionId) return
     try {
-      const dir = logsDir()
-      mkdirSync(dir, { recursive: true })
-      this.path = join(dir, `${sessionId}.screen.log`)
+      mkdirSync(logsDir(), { recursive: true })
+      this.path = screenLogPath(sessionId)
       this.boundSessionId = sessionId
       // Flush lines that were logged before bind
       if (this.buffer.length > 0) {

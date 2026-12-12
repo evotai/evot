@@ -422,12 +422,14 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // (steer or follow-up) clears `st.liveSteps` outside this loop; rebase
         // on it so the old list cannot come back from the stale baseline.
         if (progressTracker.steps !== st.liveSteps) progressTracker = liveProgressFrom(st.liveSteps)
-        if (update.committedContent.length > 0 || event.kind === 'tool_started' || event.kind === 'tool_finished') {
-          const next = advanceLiveProgress(
-            progressTracker,
-            update.committedContent,
-            st.streamMachine?.appState.currentAssistantContent ?? [],
-          )
+        // A complete checklist can arrive well before its sibling calls finish
+        // streaming. Preview it now, then reconcile replacements and retries.
+        const liveContent = update.state.appState.currentAssistantContent
+        const decodedCall = event.kind === 'assistant_tool_call' && event.payload.phase === 'end'
+        const discardedPreview = !liveContent.length && progressTracker.steps !== progressTracker.baseSteps
+        if (decodedCall || discardedPreview || event.kind === 'assistant_completed' || update.committedContent.length > 0
+            || event.kind === 'tool_started' || event.kind === 'tool_finished') {
+          const next = advanceLiveProgress(progressTracker, update.committedContent, liveContent)
           if (next !== progressTracker) {
             progressTracker = next
             if (next.steps !== st.liveSteps) {

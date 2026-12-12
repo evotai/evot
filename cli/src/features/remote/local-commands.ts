@@ -1,6 +1,7 @@
 export type RemoteLocalCommand =
   | 'btw'
   | 'version'
+  | 'log'
   | 'compact'
   | 'update'
   | 'restart'
@@ -30,6 +31,7 @@ export interface RemoteCommandPolicy {
 const REMOTE_LOCAL_COMMANDS: Readonly<Record<string, RemoteCommandPolicy>> = {
   '/btw': { kind: 'btw', foreground: false, args: 'any', usage: '/btw <question>', runSafe: true },
   '/version': { kind: 'version', foreground: false, args: 'none' },
+  '/log': { kind: 'log', foreground: false, args: ['shot'], usage: '/log [shot]' },
   '/compact': { kind: 'compact', foreground: false, args: 'any' },
   '/update': { kind: 'update', foreground: true, args: 'none' },
   '/restart': { kind: 'restart', foreground: false, args: ['now', 'cancel'], usage: '/restart [now | cancel]' },

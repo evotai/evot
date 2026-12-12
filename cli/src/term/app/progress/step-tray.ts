@@ -112,6 +112,7 @@ export function isProgressMetaToolName(name: string): boolean {
 /** Extract normalized steps from an `update_steps` tool call (prefers validated details, falls back to args). */
 export function extractStepsFromToolCall(call: UIToolCall): StepItem[] | null {
   if (call.status === 'error' || !isUpdateStepsToolName(call.name)) return null
+  if (call.status === 'queued' && !call.argsComplete) return null
   const fromDetails = call.details && typeof call.details === 'object'
     ? parseStepsArray((call.details as Record<string, unknown>).steps)
     : null
@@ -220,7 +221,10 @@ export function advanceLiveProgress(
   liveContent: readonly UIAssistantBlock[],
 ): LiveProgressTracker {
   let baseSteps = tracker.baseSteps
-  for (const blocks of committedContent) baseSteps = deriveLiveSteps(baseSteps, toolCallsFromBlocks(blocks))
+  // A retry or interruption may flush a decoded call that never ran.
+  for (const blocks of committedContent) {
+    baseSteps = deriveLiveSteps(baseSteps, toolCallsFromBlocks(blocks).filter(call => call.status === 'done'))
+  }
   const steps = deriveLiveSteps(baseSteps, toolCallsFromBlocks(liveContent))
   if (baseSteps === tracker.baseSteps && steps === tracker.steps) return tracker
   return { baseSteps, steps }

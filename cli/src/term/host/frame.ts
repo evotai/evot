@@ -297,7 +297,6 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       ? buildRunStatusBlock(formatSpinnerLine(activity.state, Date.now(), activity.stats, {
           ...activity.options,
           columns: cols,
-          ...(typeof st.runStartedAt === 'number' && st.runStartedAt > 0 ? { runStartedAt: st.runStartedAt } : {}),
           ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(st.liveSteps) } : {}),
         }), cols)
       : null

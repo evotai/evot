@@ -80,7 +80,7 @@ describe('buildThinkingLines', () => {
     const lines = buildThinkingLines('**Planning**\n\nnext')
     expect(lines).toHaveLength(2)
     expect(lines.every(line => line.kind === 'thinking')).toBe(true)
-    expect(lines.every(line => line.thinkingStyle)).toBe(true)
+    expect(lines.every(line => line.thinkingBlockId === lines[0]!.id)).toBe(true)
     const text = lines.map(line => line.text).join('\n')
     expect(text).not.toContain('**')
     expect(text).toContain('Planning')

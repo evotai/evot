@@ -6,6 +6,7 @@ import { isKnownRunEvent, type RunEvent } from '../../../native/contracts/query-
 import { formatLlmCallStarted, formatLlmCallRetry, formatLlmCallCompleted, formatCompactionStarted, formatCompactionCompleted } from '../../../render/verbose.js'
 import { emptyRunStats, type AppState } from './state.js'
 import { streamTokenRate } from '../../../render/stream-rate.js'
+import { skippedBySteering } from '../../../render/tool-timeline.js'
 import type { MessageStats, UIAssistantBlock, UIMessage, UIToolCall } from '../../../render/message-types.js'
 import { appendAssistantDelta, completedAssistantContent, findAssistantToolCall, updateAssistantToolCall, updateToolCallInMessages, upsertAssistantToolCall } from './assistant-content.js'
 import { compactRecordFromResult } from './compaction-record.js'
@@ -193,6 +194,13 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
         durationMs,
       }
 
+      const settled = {
+        ...state,
+        currentAssistantContent: updateAssistantToolCall(state.currentAssistantContent, id, () => finished),
+        messages: updateToolCallInMessages(state.messages, id, finished),
+      }
+      if (skippedBySteering(finished)) return settled
+
       const stats = { ...state.currentRunStats }
       stats.toolCallCount++
       if (isError) stats.toolErrorCount++
@@ -212,16 +220,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
       }
       stats.toolBreakdown = breakdown
 
-      return {
-        ...state,
-        currentAssistantContent: updateAssistantToolCall(
-          state.currentAssistantContent,
-          id,
-          () => finished,
-        ),
-        messages: updateToolCallInMessages(state.messages, id, finished),
-        currentRunStats: stats,
-      }
+      return { ...settled, currentRunStats: stats }
     }
 
     case 'llm_call_started': {
