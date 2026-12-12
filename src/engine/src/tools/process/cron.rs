@@ -1,21 +1,25 @@
-//! Standard 5-field cron parser (`minute hour dom month dow`) with local
-//! wall-clock scheduling and deterministic per-task jitter (matching agy's
-//! `ScheduleTool` cron runner).
+//! Standard 5-field cron parser (`minute hour dom month dow`) with optional
+//! `CRON_TZ=<IANA zone>` / `TZ=<IANA zone>` timezone prefix, local wall-clock
+//! default, and deterministic per-task jitter (aligned with agy's `ScheduleTool`
+//! and `robfig/cron`).
 
 use std::time::Duration;
 
 use chrono::DateTime;
-use chrono::Datelike;
 use chrono::Local;
-use chrono::TimeZone;
-use chrono::Timelike;
+use chrono::TimeZone as ChronoTimeZone;
+use jiff::civil;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 /// Maximum deterministic jitter applied when `exact_timing` is false.
 const MAX_JITTER_SECS: u64 = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CronSchedule {
     raw: String,
+    tz_name: Option<String>,
+    timezone: TimeZone,
     minutes: Vec<u32>,
     hours: Vec<u32>,
     days_of_month: Vec<u32>,
@@ -25,17 +29,36 @@ pub struct CronSchedule {
     dow_wildcard: bool,
 }
 
+impl PartialEq for CronSchedule {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+            && self.tz_name == other.tz_name
+            && self.minutes == other.minutes
+            && self.hours == other.hours
+            && self.days_of_month == other.days_of_month
+            && self.months == other.months
+            && self.days_of_week == other.days_of_week
+            && self.dom_wildcard == other.dom_wildcard
+            && self.dow_wildcard == other.dow_wildcard
+    }
+}
+
+impl Eq for CronSchedule {}
+
 impl CronSchedule {
     /// Parse a standard 5-field cron expression (`min hour dom month dow`) or
-    /// `@hourly` / `@daily` / `@weekly` / `@monthly`.
+    /// `@hourly` / `@daily` / `@weekly` / `@monthly`, optionally prefixed with
+    /// `CRON_TZ=<IANA zone> ` or `TZ=<IANA zone> `.
     pub fn parse(expr: &str) -> Result<Self, String> {
         let trimmed = expr.trim();
-        let expanded = match trimmed.to_ascii_lowercase().as_str() {
+        let (tz_name, timezone, spec) = split_timezone_prefix(trimmed)?;
+
+        let expanded = match spec.to_ascii_lowercase().as_str() {
             "@hourly" => "0 * * * *",
             "@daily" | "@midnight" => "0 0 * * *",
             "@weekly" => "0 0 * * 0",
             "@monthly" => "0 0 1 * *",
-            _ => trimmed,
+            _ => spec,
         };
         let parts: Vec<&str> = expanded.split_whitespace().collect();
         if parts.len() != 5 {
@@ -52,6 +75,8 @@ impl CronSchedule {
 
         Ok(Self {
             raw: trimmed.to_string(),
+            tz_name,
+            timezone,
             minutes,
             hours,
             days_of_month,
@@ -66,15 +91,42 @@ impl CronSchedule {
         &self.raw
     }
 
-    /// Compute the next fire instant strictly after `after` in local time.
+    pub fn timezone_name(&self) -> Option<&str> {
+        self.tz_name.as_deref()
+    }
+
+    /// Compute the next fire instant strictly after `after` (returned in local time).
     pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
-        // Advance to the start of the next whole minute.
-        let mut cursor = after.with_second(0)?.with_nanosecond(0)? + chrono::Duration::minutes(1);
+        let next_ms = self.next_after_epoch_ms(u64::try_from(after.timestamp_millis()).ok()?)?;
+        Local.timestamp_millis_opt(next_ms as i64).single()
+    }
+
+    /// Compute the next unjittered fire timestamp in Unix epoch milliseconds
+    /// strictly after `after_ms`, evaluating wall-clock fields in this
+    /// schedule's timezone (`CRON_TZ=` if provided, else system local time).
+    pub fn next_after_epoch_ms(&self, after_ms: u64) -> Option<u64> {
+        let after_ts = Timestamp::from_millisecond(after_ms as i64).ok()?;
+        let after_zoned = after_ts.to_zoned(self.timezone.clone());
+        let after_dt = after_zoned.datetime();
+
+        // Advance to the start of the next whole minute in the target zone.
+        let mut cursor = civil::DateTime::new(
+            after_dt.year(),
+            after_dt.month(),
+            after_dt.day(),
+            after_dt.hour(),
+            after_dt.minute(),
+            0,
+            0,
+        )
+        .ok()?
+        .checked_add(jiff::Span::new().minutes(1))
+        .ok()?;
 
         // Search up to 5 years ahead (covers leap days like Feb 29).
         let max_year = cursor.year() + 5;
         while cursor.year() <= max_year {
-            let month = cursor.month();
+            let month = u32::try_from(cursor.month()).ok()?;
             if !self.months.contains(&month) {
                 cursor = next_month_start(cursor)?;
                 continue;
@@ -83,17 +135,24 @@ impl CronSchedule {
                 cursor = next_day_start(cursor)?;
                 continue;
             }
-            let hour = cursor.hour();
+            let hour = u32::try_from(cursor.hour()).ok()?;
             if !self.hours.contains(&hour) {
                 cursor = next_hour_start(cursor)?;
                 continue;
             }
-            let minute = cursor.minute();
+            let minute = u32::try_from(cursor.minute()).ok()?;
             if !self.minutes.contains(&minute) {
-                cursor += chrono::Duration::minutes(1);
+                cursor = cursor.checked_add(jiff::Span::new().minutes(1)).ok()?;
                 continue;
             }
-            return Some(cursor);
+            // Convert civil wall-clock time to an instant in the target zone
+            // (using compatible DST disambiguation for spring-forward/fall-back).
+            let candidate = cursor.to_zoned(self.timezone.clone()).ok()?;
+            let candidate_ms = candidate.timestamp().as_millisecond();
+            if candidate_ms > after_ms as i64 {
+                return u64::try_from(candidate_ms).ok();
+            }
+            cursor = cursor.checked_add(jiff::Span::new().minutes(1)).ok()?;
         }
         None
     }
@@ -107,24 +166,32 @@ impl CronSchedule {
         jitter_key: &str,
         exact_timing: bool,
     ) -> Option<u64> {
-        let after = Local.timestamp_millis_opt(after_ms as i64).single()?;
-        let base = self.next_after(after)?;
+        let base_ms = self.next_after_epoch_ms(after_ms)?;
         let jitter = if exact_timing {
             Duration::ZERO
         } else {
             let interval_secs = self
-                .next_after(base)
-                .map(|second| (second - base).num_seconds().max(0) as u64)
+                .next_after_epoch_ms(base_ms)
+                .map(|second_ms| second_ms.saturating_sub(base_ms) / 1000)
                 .unwrap_or(60);
             deterministic_jitter(jitter_key, interval_secs)
         };
-        let target = base + chrono::Duration::milliseconds(jitter.as_millis() as i64);
-        u64::try_from(target.timestamp_millis()).ok()
+        Some(base_ms.saturating_add(jitter.as_millis() as u64))
     }
 
-    fn matches_day(&self, dt: DateTime<Local>) -> bool {
-        let dom_match = self.days_of_month.contains(&dt.day());
-        let dow = dt.weekday().num_days_from_sunday(); // 0 = Sun .. 6 = Sat
+    fn matches_day(&self, dt: civil::DateTime) -> bool {
+        let dom = u32::try_from(dt.day()).unwrap_or(0);
+        let dom_match = self.days_of_month.contains(&dom);
+        // 0 = Sun .. 6 = Sat
+        let dow = match dt.weekday() {
+            civil::Weekday::Sunday => 0,
+            civil::Weekday::Monday => 1,
+            civil::Weekday::Tuesday => 2,
+            civil::Weekday::Wednesday => 3,
+            civil::Weekday::Thursday => 4,
+            civil::Weekday::Friday => 5,
+            civil::Weekday::Saturday => 6,
+        };
         let dow_match = self.days_of_week.contains(&dow);
         if self.dom_wildcard && self.dow_wildcard {
             true
@@ -155,66 +222,130 @@ pub fn deterministic_jitter(key: &str, interval_secs: u64) -> Duration {
     Duration::from_secs(hash % (max_secs + 1))
 }
 
-/// Concise human-readable label for a session cron (`cron (every 5m)` or `cron (0 9 * * *)`).
+/// Format an epoch-millisecond fire instant as a human-readable wall-clock
+/// timestamp (in the specified IANA timezone if given, otherwise system local
+/// time), e.g. `2026-12-12 16:55:18 +08:00` or `2026-12-12 09:00:00 -05:00 (America/New_York)`.
+pub fn format_fire_time_ms(epoch_ms: u64, tz_name: Option<&str>) -> String {
+    let tz = tz_name
+        .and_then(|name| TimeZone::get(name).ok())
+        .unwrap_or_else(TimeZone::system);
+    let Ok(ts) = Timestamp::from_millisecond(epoch_ms as i64) else {
+        return epoch_ms.to_string();
+    };
+    let zoned = ts.to_zoned(tz);
+    let base = zoned.strftime("%Y-%m-%d %H:%M:%S %:z").to_string();
+    match tz_name {
+        Some(name) => format!("{base} ({name})"),
+        None => base,
+    }
+}
+
+/// Concise human duration for schedule receipts & status displays
+/// (`45s`, `2m`, `2m 15s`, `1h 5m`).
+pub fn format_remaining_duration(duration: Duration) -> String {
+    let total = duration.as_secs();
+    if total < 60 {
+        return format!("{total}s");
+    }
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 && minutes > 0 {
+        format!("{hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else if seconds > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{minutes}m")
+    }
+}
+
+/// Concise human-readable label for a session cron (`cron (every 5m)`,
+/// `cron (daily at 09:00)`, `cron (daily at 09:00, America/New_York)`).
 pub fn format_cron_label(expr: &str) -> String {
     let trimmed = expr.trim();
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let (tz_suffix, body) = match extract_timezone_token(trimmed) {
+        Some((tz, rest)) if !rest.is_empty() => (Some(tz), rest),
+        _ => (None, trimmed),
+    };
+    let summary = format_cron_body(body);
+    match tz_suffix {
+        Some(tz) => format!("cron ({summary}, {tz})"),
+        None => format!("cron ({summary})"),
+    }
+}
+
+fn format_cron_body(body: &str) -> String {
+    let parts: Vec<&str> = body.split_whitespace().collect();
     if parts.len() == 5 && parts[2] == "*" && parts[3] == "*" && parts[4] == "*" {
         if let Some(step) = parts[0].strip_prefix("*/") {
             if parts[1] == "*" && step.parse::<u32>().is_ok() {
-                return format!("cron (every {step}m)");
+                return format!("every {step}m");
             }
         }
         if parts[0] == "0" {
             if let Some(step) = parts[1].strip_prefix("*/") {
                 if step.parse::<u32>().is_ok() {
-                    return format!("cron (every {step}h)");
+                    return format!("every {step}h");
                 }
             }
             if parts[1] == "*" {
-                return "cron (hourly)".into();
+                return "hourly".into();
+            }
+        }
+        if let (Ok(min), Ok(hour)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+            if min <= 59 && hour <= 23 {
+                return format!("daily at {hour:02}:{min:02}");
             }
         }
     }
-    format!("cron ({trimmed})")
+    body.to_string()
 }
 
-fn next_month_start(dt: DateTime<Local>) -> Option<DateTime<Local>> {
+fn extract_timezone_token(expr: &str) -> Option<(&str, &str)> {
+    let rest = expr
+        .strip_prefix("CRON_TZ=")
+        .or_else(|| expr.strip_prefix("TZ="))?;
+    match rest.split_once(char::is_whitespace) {
+        Some((tz, tail)) => Some((tz.trim(), tail.trim())),
+        None => Some((rest.trim(), "")),
+    }
+}
+
+fn split_timezone_prefix(expr: &str) -> Result<(Option<String>, TimeZone, &str), String> {
+    let Some((tz_raw, tail)) = extract_timezone_token(expr) else {
+        return Ok((None, TimeZone::system(), expr));
+    };
+    if tz_raw.is_empty() {
+        return Err("missing timezone name after CRON_TZ=/TZ= prefix".into());
+    }
+    if tail.is_empty() {
+        return Err("missing cron expression after timezone prefix".into());
+    }
+    let tz = TimeZone::get(tz_raw)
+        .map_err(|_| format!("invalid timezone {tz_raw:?} in cron expression"))?;
+    Ok((Some(tz_raw.to_string()), tz, tail))
+}
+
+fn next_month_start(dt: civil::DateTime) -> Option<civil::DateTime> {
     let (year, month) = if dt.month() == 12 {
         (dt.year() + 1, 1)
     } else {
         (dt.year(), dt.month() + 1)
     };
-    resolve_local_ymd_hm(year, month, 1, 0, 0)
+    civil::DateTime::new(year, month, 1, 0, 0, 0, 0).ok()
 }
 
-fn next_day_start(dt: DateTime<Local>) -> Option<DateTime<Local>> {
-    let next_date = dt.date_naive().succ_opt()?;
-    resolve_local_ymd_hm(next_date.year(), next_date.month(), next_date.day(), 0, 0)
+fn next_day_start(dt: civil::DateTime) -> Option<civil::DateTime> {
+    let next_date = dt.date().tomorrow().ok()?;
+    Some(next_date.at(0, 0, 0, 0))
 }
 
-fn next_hour_start(dt: DateTime<Local>) -> Option<DateTime<Local>> {
-    let truncated = dt.with_minute(0)?.with_second(0)?.with_nanosecond(0)?;
-    Some(truncated + chrono::Duration::hours(1))
-}
-
-fn resolve_local_ymd_hm(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-) -> Option<DateTime<Local>> {
-    let naive = chrono::NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, minute, 0)?;
-    match Local.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => Some(dt),
-        chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
-        chrono::LocalResult::None => {
-            // Spring-forward DST gap: advance one hour to the first valid local instant.
-            let shifted = naive + chrono::Duration::hours(1);
-            Local.from_local_datetime(&shifted).earliest()
-        }
-    }
+fn next_hour_start(dt: civil::DateTime) -> Option<civil::DateTime> {
+    let truncated =
+        civil::DateTime::new(dt.year(), dt.month(), dt.day(), dt.hour(), 0, 0, 0).ok()?;
+    truncated.checked_add(jiff::Span::new().hours(1)).ok()
 }
 
 fn parse_field(

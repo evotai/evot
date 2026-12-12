@@ -13,6 +13,8 @@ use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::cron::format_cron_label;
+use super::cron::format_fire_time_ms;
+use super::cron::format_remaining_duration;
 use super::cron::CronSchedule;
 use super::message_bus::DeliveryPolicy;
 use super::message_bus::NotificationPriority;
@@ -220,13 +222,27 @@ impl ScheduleTask {
                 duration,
                 condition,
             } => {
-                let remaining_s = state
+                let remaining = state
                     .next_fire_at_ms
-                    .map(|at| at.saturating_sub(now) / 1000)
-                    .unwrap_or_else(|| duration.saturating_sub(elapsed).as_secs());
+                    .map(|at| Duration::from_millis(at.saturating_sub(now)))
+                    .unwrap_or_else(|| duration.saturating_sub(elapsed));
+                let status_line = if state.status.is_terminal() {
+                    format!("Status: {}", state.status.as_str())
+                } else if let Some(at) = state.next_fire_at_ms {
+                    format!(
+                        "Still waiting. Remaining time: {} (expected at {})",
+                        format_remaining_duration(remaining),
+                        format_fire_time_ms(at, None)
+                    )
+                } else {
+                    format!(
+                        "Still waiting. Remaining time: {}",
+                        format_remaining_duration(remaining)
+                    )
+                };
                 let output = format!(
-                    "Prompt: {}\nCancel on: {}\nRemaining: {}s",
-                    self.prompt, condition, remaining_s
+                    "{status_line}\nEarly Termination: {condition}\nPrompt: {}",
+                    self.prompt
                 );
                 let total_lines = output.lines().count();
                 ProcessSnapshot {
@@ -268,20 +284,28 @@ impl ScheduleTask {
                 max_iterations,
                 ..
             } => {
-                let next_s = state
-                    .next_fire_at_ms
-                    .map(|at| at.saturating_sub(now) / 1000)
-                    .unwrap_or(0);
                 let iter_line = match max_iterations {
                     Some(max) => format!("{}/{max}", state.iterations_completed),
                     None => state.iterations_completed.to_string(),
                 };
+                let next_line = if state.status.is_terminal() {
+                    "none".to_string()
+                } else if let Some(at) = state.next_fire_at_ms {
+                    let rem = Duration::from_millis(at.saturating_sub(now));
+                    format!(
+                        "{} (in {})",
+                        format_fire_time_ms(at, schedule.timezone_name()),
+                        format_remaining_duration(rem)
+                    )
+                } else {
+                    "pending".to_string()
+                };
                 let output = format!(
-                    "Cron: {}\nMode: {}\nIterations: {}\nNext fire: in {}s\nPrompt: {}",
+                    "Cron: {}\nMode: {}\nIterations: {}\nNext fire: {}\nPrompt: {}",
                     schedule.expression(),
                     if self.is_daemon { "daemon" } else { "active" },
                     iter_line,
-                    next_s,
+                    next_line,
                     self.prompt
                 );
                 let total_lines = output.lines().count();

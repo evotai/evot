@@ -832,6 +832,7 @@ dependencies = [
  "html2text",
  "ignore",
  "image",
+ "jiff",
  "landlock",
  "libc",
  "parking_lot",

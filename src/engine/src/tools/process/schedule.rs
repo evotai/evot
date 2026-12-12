@@ -8,8 +8,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::cron::format_cron_label;
+use super::cron::format_fire_time_ms;
+use super::cron::format_remaining_duration;
+use super::cron::CronSchedule;
 use super::task_id::short_task_id;
 use super::types::format_timer_label;
+use super::types::now_epoch_ms;
 use super::types::StartSchedule;
 use super::types::TimerCondition;
 use super::ProcessManager;
@@ -48,18 +52,24 @@ impl AgentTool for ScheduleTool {
     }
 
     fn description(&self) -> &str {
-        "Schedule either a one-shot timer (`duration_seconds`) or a session-scoped recurring cron (`cron`) that wakes you with `prompt`.\n\n\
-         NOTE: This tool runs as a background task and returns immediately; stop calling tools to end your turn and wait for notifications.\n\n\
-         One-shot Timer (`duration_seconds`):\n\
-         - `cancel_on`: 'never' (default), 'any' (cancel early silently if ANY background task finishes first), or '<task_id>' (cancel early silently if that specific task finishes first).\n\
-         - When cancelled early, no separate cancellation notice is sent — the matching task completion notice is itself your wakeup.\n\
-         - Active timers cannot overlap on conflicting `cancel_on` conditions ('any' or the same task_id).\n\n\
-         Session Cron (`cron`):\n\
-         - Standard 5-field cron expression (`minute hour day-of-month month day-of-week`, e.g. '*/5 * * * *') or @hourly/@daily/@weekly.\n\
-         - `max_iterations`: optional cap on the number of triggers.\n\
-         - `is_daemon`: leave false (default) while the cron drives your current task (e.g. polling CI/deploys until done); set true only for standing checks that should keep firing after your current task finishes.\n\
-         - `exact_timing`: false by default (adds deterministic jitter); set true when exact wall-clock timing is required.\n\n\
-         Use {{manage_task}}(action=\"kill\", task_id=\"...\") to cancel an active timer or cron. Never use a shell sleep command as a timer."
+        "Schedule either a one-shot timer (`duration_seconds`) or a session-scoped recurring cron (`cron`) that notifies you via `prompt`.\n\n\
+         NOTE: This tool runs as a background task and returns immediately; end your turn (call no more tools) to wait for notifications.\n\n\
+         Modes:\n\
+         1. **One-shot timer** (`duration_seconds`): Set a timer for a specified delay (prefer this over cron for finite waits like checking a PR review or build, because you can adapt the delay per check and it stops automatically). Control early termination with `cancel_on`:\n\
+         - `'never'` (default): unconditionally waits until expiry unless explicitly cancelled.\n\
+         - `'any'`: cancelled early silently if ANY background task message arrives first.\n\
+         - `'<task_id>'`: cancelled early silently if that specific background task finishes first.\n\
+         When cancelled early, no separate cancellation notice is sent — the matching message is itself your wakeup. Active timers cannot overlap on conflicting `cancel_on` conditions ('any' or the same task_id).\n\n\
+         2. **Recurring cron** (`cron`): Standard 5-field cron expression (`minute hour day-of-month month day-of-week`, e.g. `'*/5 * * * *'`) or `@hourly`/`@daily`/`@weekly`/`@monthly`. Prefix with `CRON_TZ=<IANA zone> ` (e.g. `'CRON_TZ=Asia/Shanghai 0 9 * * *'`) to schedule in a specific timezone; otherwise uses local time.\n\
+         - `max_iterations`: optional cap on the number of triggers before stopping automatically.\n\
+         - `is_daemon`: leave false (default) when the cron is how your current task makes progress (polling a deploy, heartbeat/liveness, reminders) so the task stays active until the cron ends; set true only for an independent standing job that should keep firing after your current task is done (e.g. a recurring summary report or standing maintenance check).\n\
+         - `exact_timing`: false by default (adds deterministic jitter to avoid load spikes); set true only when the user explicitly requires firing on the exact wall-clock boundary.\n\n\
+         Examples:\n\
+         - Check a pending PR review in 2 minutes (adaptive one-shot wait): `duration_seconds=120, prompt=\"Check PR review status\"`\n\
+         - Poll deployment status every 5 minutes until it passes: `cron=\"*/5 * * * *\", prompt=\"Check deployment status and report progress\", is_daemon=false`\n\
+         - Run a health check every hour, up to 3 times: `cron=\"0 * * * *\", max_iterations=3, prompt=\"Run health check and report results\", is_daemon=false`\n\
+         - Daily 9am summary report in a specific timezone: `cron=\"CRON_TZ=Asia/Shanghai 0 9 * * *\", prompt=\"Summarize issues from the last 24h\", is_daemon=true`\n\n\
+         Use {{manage_task}}(action=\"kill\", task_id=\"...\") to cancel active schedules, and never use a shell sleep command as a timer."
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
@@ -84,7 +94,7 @@ impl AgentTool for ScheduleTool {
                 },
                 "cron": {
                     "type": "string",
-                    "description": "Standard 5-field cron expression (e.g. '*/5 * * * *') or @hourly/@daily/@weekly. Mutually exclusive with 'duration_seconds'."
+                    "description": "Standard 5-field cron expression (e.g. '*/5 * * * *', optionally prefixed with 'CRON_TZ=<IANA zone> ') or @hourly/@daily/@weekly/@monthly. Mutually exclusive with 'duration_seconds'."
                 },
                 "prompt": {
                     "type": "string",
@@ -190,22 +200,39 @@ impl AgentTool for ScheduleTool {
             })?;
             let summary = self.manager.summary(&task_id);
             let step_index = summary.as_ref().and_then(|s| s.step_index);
+            let next_fire_at_ms = summary.as_ref().and_then(|s| s.next_fire_at_ms);
             let resolved_cond = summary
                 .as_ref()
                 .and_then(|s| s.timer_condition.clone())
                 .unwrap_or_else(|| condition.as_str().to_string());
             let label = format_timer_label(duration);
-            let cancel_clause = match resolved_cond.as_str() {
-                "never" => String::new(),
-                "any" => " (cancels early if any background task finishes)".into(),
-                id => format!(" (cancels early if task {} finishes)", short_task_id(id)),
+            let fire_line = next_fire_at_ms
+                .map(|ms| {
+                    format!(
+                        "{} (in {})",
+                        format_fire_time_ms(ms, None),
+                        format_remaining_duration(duration)
+                    )
+                })
+                .unwrap_or_else(|| format!("in {}", format_remaining_duration(duration)));
+            let early_term = match resolved_cond.as_str() {
+                "never" => "never".to_string(),
+                "any" => "any (cancels early if any background task finishes)".to_string(),
+                id => format!(
+                    "{} (cancels early if task {} finishes)",
+                    id,
+                    short_task_id(id)
+                ),
             };
 
             Ok(ToolResult {
                 content: vec![Content::Text {
                     text: format!(
-                        "Scheduled {label} (task_id: {task_id}){cancel_clause}. \
-                         This call returns immediately; stop calling tools to end your turn and wait for it."
+                        "Successfully scheduled one-shot timer ({label}, task_id: {task_id}).\n\
+                         Expected to fire at: {fire_line}\n\
+                         Prompt: {prompt}\n\
+                         Early Termination: {early_term}\n\
+                         This call returns immediately; stop calling tools to end your turn and wait for notifications."
                     ),
                 }],
                 details: serde_json::json!({
@@ -214,6 +241,7 @@ impl AgentTool for ScheduleTool {
                     "kind": "timer",
                     "command": label,
                     "duration_seconds": duration_seconds,
+                    "next_fire_at_ms": next_fire_at_ms,
                     "cancel_on": resolved_cond,
                     "prompt": prompt,
                     "status": "running",
@@ -254,16 +282,31 @@ impl AgentTool for ScheduleTool {
             let summary = self.manager.summary(&task_id);
             let step_index = summary.as_ref().and_then(|s| s.step_index);
             let next_fire_at_ms = summary.as_ref().and_then(|s| s.next_fire_at_ms);
+            let tz_name = CronSchedule::parse(&expression)
+                .ok()
+                .and_then(|c| c.timezone_name().map(str::to_string));
             let label = format_cron_label(&expression);
             let mode = if is_daemon { "daemon" } else { "active" };
             let limit_clause = max_iterations
                 .map(|m| format!(", max {m} iterations"))
                 .unwrap_or_default();
+            let now = now_epoch_ms();
+            let next_line = next_fire_at_ms
+                .map(|ms| {
+                    let rem = Duration::from_millis(ms.saturating_sub(now));
+                    format!(
+                        "\nNext fire at: {} (in {})",
+                        format_fire_time_ms(ms, tz_name.as_deref()),
+                        format_remaining_duration(rem)
+                    )
+                })
+                .unwrap_or_default();
 
             Ok(ToolResult {
                 content: vec![Content::Text {
                     text: format!(
-                        "Scheduled {label} (task_id: {task_id}, mode: {mode}{limit_clause}). \
+                        "Successfully scheduled {label} (task_id: {task_id}, mode: {mode}{limit_clause}).{next_line}\n\
+                         Prompt: {prompt}\n\
                          This call returns immediately; stop calling tools to end your turn and wait for notifications."
                     ),
                 }],

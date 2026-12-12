@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 
+use super::cron::format_remaining_duration;
 use super::task_id::short_task_id;
 use super::types::now_epoch_ms;
 use super::types::task_label;
@@ -210,25 +211,30 @@ impl ManageTaskTool {
                     TaskKind::Timer => {
                         let rem = summary
                             .next_fire_at_ms
-                            .map(|at| at.saturating_sub(now) / 1000)
+                            .map(|at| Duration::from_millis(at.saturating_sub(now)))
                             .unwrap_or_else(|| {
                                 summary
                                     .timer_duration
-                                    .map(|d| d.saturating_sub(summary.elapsed).as_secs())
-                                    .unwrap_or(0)
+                                    .map(|d| d.saturating_sub(summary.elapsed))
+                                    .unwrap_or(Duration::ZERO)
                             });
                         let cond = summary.timer_condition.as_deref().unwrap_or("never");
                         let prompt = summary.timer_prompt.as_deref().unwrap_or("");
                         lines.push(format!(
-                            "- [timer] {} | status={} | {} ({}s remaining) | cancel_on={} | prompt={}",
-                            summary.task_id, status, summary.command, rem, cond, prompt
+                            "- [timer] {} | status={} | {} ({} remaining) | cancel_on={} | prompt={}",
+                            summary.task_id,
+                            status,
+                            summary.command,
+                            format_remaining_duration(rem),
+                            cond,
+                            prompt
                         ));
                     }
                     TaskKind::Cron => {
-                        let next_s = summary
+                        let next = summary
                             .next_fire_at_ms
-                            .map(|at| at.saturating_sub(now) / 1000)
-                            .unwrap_or(0);
+                            .map(|at| Duration::from_millis(at.saturating_sub(now)))
+                            .unwrap_or(Duration::ZERO);
                         let expr = summary.cron_expression.as_deref().unwrap_or("");
                         let prompt = summary.timer_prompt.as_deref().unwrap_or("");
                         let role = if summary.is_daemon {
@@ -241,8 +247,10 @@ impl ManageTaskTool {
                             None => summary.cron_iterations.unwrap_or(0).to_string(),
                         };
                         lines.push(format!(
-                            "- [{role}] {} | status={} | expr=\"{expr}\" | next={}s | iterations={iter_str} | prompt={prompt}",
-                            summary.task_id, status, next_s
+                            "- [{role}] {} | status={} | expr=\"{expr}\" | next={} | iterations={iter_str} | prompt={prompt}",
+                            summary.task_id,
+                            status,
+                            format_remaining_duration(next)
                         ));
                     }
                     TaskKind::Shell => {

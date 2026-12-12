@@ -4620,15 +4620,44 @@ fn cron_schedule_parses_standard_expressions_macros_and_deterministic_jitter() {
     assert_eq!(next.format("%H:%M:%S").to_string(), "10:05:00");
     assert_eq!(format_cron_label("*/5 * * * *"), "cron (every 5m)");
     assert_eq!(format_cron_label("0 * * * *"), "cron (hourly)");
-    assert_eq!(format_cron_label("0 9 * * *"), "cron (0 9 * * *)");
+    assert_eq!(format_cron_label("0 9 * * *"), "cron (daily at 09:00)");
+    assert_eq!(
+        format_cron_label("CRON_TZ=Asia/Shanghai 0 9 * * *"),
+        "cron (daily at 09:00, Asia/Shanghai)"
+    );
 
     let hourly = CronSchedule::parse("@hourly").expect("@hourly macro");
     let next_h = hourly.next_after(base).expect("next hourly");
     assert_eq!(next_h.format("%H:%M:%S").to_string(), "11:00:00");
 
+    // CRON_TZ=<IANA zone> evaluates wall-clock fields in the requested timezone.
+    let ny = CronSchedule::parse("CRON_TZ=America/New_York 0 9 * * *").expect("CRON_TZ valid");
+    assert_eq!(ny.timezone_name(), Some("America/New_York"));
+    // 2026-06-15 12:30:00Z is 08:30:00 EDT (-04:00) in America/New_York, so
+    // the next 09:00 EDT is 2026-06-15 13:00:00Z.
+    let utc_base = chrono::DateTime::parse_from_rfc3339("2026-06-15T12:30:00Z")
+        .unwrap()
+        .timestamp_millis() as u64;
+    let ny_next = ny.next_after_epoch_ms(utc_base).expect("ny next");
+    let expected_ny = chrono::DateTime::parse_from_rfc3339("2026-06-15T13:00:00Z")
+        .unwrap()
+        .timestamp_millis() as u64;
+    assert_eq!(ny_next, expected_ny);
+
+    let sh = CronSchedule::parse("TZ=Asia/Shanghai 30 16 * * *").expect("TZ= valid");
+    assert_eq!(sh.timezone_name(), Some("Asia/Shanghai"));
+    let sh_next = sh.next_after_epoch_ms(utc_base).expect("sh next");
+    // 12:30Z is 20:30+08:00 on Jun 15, so next 16:30+08:00 is Jun 16 08:30:00Z.
+    let expected_sh = chrono::DateTime::parse_from_rfc3339("2026-06-16T08:30:00Z")
+        .unwrap()
+        .timestamp_millis() as u64;
+    assert_eq!(sh_next, expected_sh);
+
     assert!(CronSchedule::parse("bad cron").is_err());
     assert!(CronSchedule::parse("61 * * * *").is_err());
     assert!(CronSchedule::parse("*/0 * * * *").is_err());
+    assert!(CronSchedule::parse("CRON_TZ=Asia/Shanghai").is_err());
+    assert!(CronSchedule::parse("CRON_TZ=Mars/Olympus 0 9 * * *").is_err());
 
     let j1 = deterministic_jitter("task-42", 300);
     let j2 = deterministic_jitter("task-42", 300);
@@ -4683,15 +4712,25 @@ async fn schedule_tool_supports_session_cron_daemon_semantics_and_persistence_re
         .await?;
     assert_eq!(task_id(&active_cron)?, "task-21");
     assert_eq!(active_cron.details["kind"], "cron");
+    assert!(
+        text(&active_cron).contains("Next fire at:"),
+        "{}",
+        text(&active_cron)
+    );
+    assert!(
+        text(&active_cron).contains("Prompt: Check CI status"),
+        "{}",
+        text(&active_cron)
+    );
     assert!(manager.has_running_agent_tasks());
 
-    // Daemon cron does not hold the task active once the non-daemon cron is killed.
+    // Daemon cron with CRON_TZ does not hold the task active once the non-daemon cron is killed.
     let mut ctx_daemon = context("schedule", dir.path());
     ctx_daemon.step_index = Some(22);
     let daemon_cron = schedule
         .execute(
             serde_json::json!({
-                "cron": "0 9 * * *",
+                "cron": "CRON_TZ=Asia/Shanghai 0 9 * * *",
                 "prompt": "Daily standup check",
                 "is_daemon": true,
                 "exact_timing": true
@@ -4700,7 +4739,66 @@ async fn schedule_tool_supports_session_cron_daemon_semantics_and_persistence_re
         )
         .await?;
     assert_eq!(task_id(&daemon_cron)?, "task-22");
+    assert!(
+        text(&daemon_cron).contains("(Asia/Shanghai)"),
+        "{}",
+        text(&daemon_cron)
+    );
     assert_eq!(saved.lock().len(), 2);
+
+    // Status snapshot surfaces exact next fire time and countdown.
+    let status = manage
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "task-22"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
+    assert!(
+        text(&status).contains("Next fire:") && text(&status).contains("(Asia/Shanghai)"),
+        "{}",
+        text(&status)
+    );
+
+    // One-shot timer receipt & status match agy format (Expected to fire at / Early Termination / Still waiting).
+    let mut ctx_timer = context("schedule", dir.path());
+    ctx_timer.step_index = Some(23);
+    let timer = schedule
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 120,
+                "prompt": "Check PR review",
+                "cancel_on": "never"
+            }),
+            ctx_timer,
+        )
+        .await?;
+    assert!(
+        text(&timer).contains("Expected to fire at:"),
+        "{}",
+        text(&timer)
+    );
+    assert!(
+        text(&timer).contains("Early Termination: never"),
+        "{}",
+        text(&timer)
+    );
+    let timer_status = manage
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "task-23"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
+    assert!(
+        text(&timer_status).contains("Still waiting. Remaining time:"),
+        "{}",
+        text(&timer_status)
+    );
+    manage
+        .execute(
+            serde_json::json!({"action": "kill", "task_id": "task-23"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
 
     // Listing shows both crons, and list rejects task_id/input.
     let listed = manage
@@ -4750,7 +4848,10 @@ async fn schedule_tool_supports_session_cron_daemon_semantics_and_persistence_re
         .ok_or("restored cron missing")?;
     assert_eq!(snap.kind, TaskKind::Cron);
     assert!(snap.is_daemon);
-    assert_eq!(snap.cron_expression.as_deref(), Some("0 9 * * *"));
+    assert_eq!(
+        snap.cron_expression.as_deref(),
+        Some("CRON_TZ=Asia/Shanghai 0 9 * * *")
+    );
 
     let _ = manager.stop("task-22").await;
     let _ = restored_mgr.stop("task-22").await;

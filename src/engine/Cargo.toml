@@ -11,6 +11,7 @@ tokio-util = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 chrono = { workspace = true }
+jiff = { workspace = true }
 async-trait = "0.1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use super::cron::format_remaining_duration;
 use super::types::now_epoch_ms;
 use super::types::ProcessSnapshot;
 use super::types::ProcessStatus;
@@ -40,17 +41,23 @@ pub(super) fn format_cron_fired(
     max_iterations: Option<u32>,
     prompt: &str,
 ) -> String {
+    let is_final = max_iterations.is_some_and(|max| iteration >= max);
     let iter_label = match max_iterations {
+        Some(max) if is_final => format!("iteration {iteration}/{max}; final iteration"),
         Some(max) => format!("iteration {iteration}/{max}"),
         None => format!("iteration {iteration}"),
     };
-    let status = if max_iterations.is_some_and(|max| iteration >= max) {
-        "completed"
+    let status = if is_final { "completed" } else { "running" };
+    let hint = if is_final {
+        String::new()
     } else {
-        "running"
+        format!(
+            "\n<hint>If nothing changed and no action is needed, keep your status update to one brief line. Once the watched condition is done, cancel this cron with manage_task(action=\"kill\", task_id=\"{}\").</hint>",
+            notification_text(task_id),
+        )
     };
     format!(
-        "<task-notification>\n<task-id>{}</task-id>\n<status>{status}</status>\n<summary>Cron \"{}\" triggered ({iter_label})</summary>\n<prompt>{}</prompt>\n</task-notification>",
+        "<task-notification>\n<task-id>{}</task-id>\n<status>{status}</status>\n<summary>Cron \"{}\" triggered ({iter_label})</summary>\n<prompt>{}</prompt>{hint}\n</task-notification>",
         task_id,
         notification_text(label),
         notification_text(prompt),
@@ -148,14 +155,14 @@ pub(super) fn format_remaining_tasks_block(running: &[ProcessSummary]) -> Option
     let mut out = format!("<remaining-tasks count=\"{}\">\n", running.len());
     for summary in running {
         if summary.kind == TaskKind::Timer {
-            let rem_s = summary
+            let rem = summary
                 .next_fire_at_ms
-                .map(|at| at.saturating_sub(now) / 1000)
+                .map(|at| Duration::from_millis(at.saturating_sub(now)))
                 .unwrap_or_else(|| {
                     summary
                         .timer_duration
-                        .map(|d| d.saturating_sub(summary.elapsed).as_secs())
-                        .unwrap_or(0)
+                        .map(|d| d.saturating_sub(summary.elapsed))
+                        .unwrap_or(Duration::ZERO)
                 });
             let cond = notification_text(summary.timer_condition.as_deref().unwrap_or("never"));
             let prompt = summary
@@ -164,17 +171,17 @@ pub(super) fn format_remaining_tasks_block(running: &[ProcessSummary]) -> Option
                 .map(notification_command)
                 .unwrap_or_default();
             out.push_str(&format!(
-                "- {} | timer | running | remaining={}s | cancel_on={} | prompt={}\n",
+                "- {} | timer | running | remaining={} | cancel_on={} | prompt={}\n",
                 notification_text(&summary.task_id),
-                rem_s,
+                format_remaining_duration(rem),
                 cond,
                 prompt,
             ));
         } else if summary.kind == TaskKind::Cron {
-            let next_s = summary
+            let next = summary
                 .next_fire_at_ms
-                .map(|at| at.saturating_sub(now) / 1000)
-                .unwrap_or(0);
+                .map(|at| Duration::from_millis(at.saturating_sub(now)))
+                .unwrap_or(Duration::ZERO);
             let expr = notification_text(summary.cron_expression.as_deref().unwrap_or(""));
             let prompt = summary
                 .timer_prompt
@@ -187,11 +194,11 @@ pub(super) fn format_remaining_tasks_block(running: &[ProcessSummary]) -> Option
                 "cron"
             };
             out.push_str(&format!(
-                "- {} | {} | running | expr=\"{}\" | next={}s | iterations={} | prompt={}\n",
+                "- {} | {} | running | expr=\"{}\" | next={} | iterations={} | prompt={}\n",
                 notification_text(&summary.task_id),
                 role,
                 expr,
-                next_s,
+                format_remaining_duration(next),
                 summary.cron_iterations.unwrap_or(0),
                 prompt,
             ));
