@@ -585,6 +585,15 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
   if (call.name === MODEL_SWITCH_TOOL) return buildModelSwitchCard(call)
 
   const details = asDetails(call.details)
+  // The live status line already describes task waits. Keep exceptional
+  // outcomes and explicit actions visible; Ctrl+O still shows every poll.
+  const name = call.name.toLowerCase()
+  if (!expanded && (name === 'manage_task' || name === 'managetask')) {
+    const action = call.args.action ?? details.action
+    if ((action === 'wait' || action === 'status') && call.status !== 'error' && details.error !== true
+        && details.status !== 'failed' && details.status !== 'killed' && !detailNumber(details, 'exit_code')
+        && details.retrieval_status !== 'stalled' && details.retrieval_status !== 'timeout') return []
+  }
   const diff = typeof details.diff === 'string' ? details.diff : undefined
   const args = diff ? { ...call.args, diff } : call.args
   // Pre-compute failure so the headline can surface path="." / missing path and

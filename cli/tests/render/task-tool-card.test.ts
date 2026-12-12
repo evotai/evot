@@ -35,6 +35,29 @@ function settled(
   return poll({ status: 'done', result: 'body', details, ...overrides })
 }
 
+describe('manage_task visibility', () => {
+  test.each(['wait', 'status'])('routine %s cards are expanded-only', action => {
+    for (const name of ['manage_task', 'ManageTask']) {
+      for (const status of ['queued', 'running', 'done']) {
+        const call = poll({ name, args: { action, task_id: 't' }, status })
+        expect(render(call)).toEqual([])
+        expect(render(call, true)[0]).toContain('manage task')
+      }
+    }
+  })
+
+  test('errors, stalled waits, cancellations and explicit actions remain visible', () => {
+    const wait = { name: 'manage_task', args: { action: 'wait', task_id: 't' } }
+    expect(render(poll({ ...wait, status: 'error', result: 'task not found' })).join(' ')).toContain('failed')
+    for (const details of [{ status: 'failed' }, { status: 'killed' }, { exit_code: 1 }, { retrieval_status: 'stalled' }, { retrieval_status: 'timeout' }]) {
+      expect(render(settled(details, wait)).length).toBeGreaterThan(0)
+    }
+    for (const action of ['kill', 'send_input', 'list']) {
+      expect(render(poll({ name: 'manage_task', args: { action } }))[0]).toContain('manage task')
+    }
+  })
+})
+
 describe('task tool card identity', () => {
   test('the headline names the command, not the tool', () => {
     // The internal tool name is implementation detail; use the same
