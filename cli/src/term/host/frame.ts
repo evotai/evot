@@ -3,15 +3,16 @@ import { pendingQueueHint } from '../app/queue/queue-manage.js'
 import { currentQueueTarget, pendingEntryLabel, visiblePendingEntries } from '../app/queue/pending-queue.js'
 import type { SuggestController } from './suggest.js'
 import type { ActivityController } from './activity.js'
-import { formatLoopWaitLine } from '../../features/loop/wait-line.js'
 import type { Agent } from '../../native/index.js'
 import { assistantMessageToOutputLines } from '../../render/assistant.js'
-import { liveDisplayContent } from '../app/run/stream.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
 import { buildUserMessage, type OutputLine } from '../../render/output.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import { createActiveItemsNavState, reconcileActiveItemsNav } from '../app/background/active-items.js'
-import { formatStepProgressLabel, isStepTrayOpen } from '../app/progress/step-tray.js'
+import { formatStepProgressLabel } from '../app/progress/step-tray.js'
+import { TranscriptPager } from '../app/session/transcript-pager.js'
+import { turnReview } from '../viewmodel/turn-review.js'
+import { liveSlots, liveTimeline } from '../app/run/live-display.js'
 import type { RunInteraction, RunInteractionInput } from '../app/run/run-interaction.js'
 import type { PromptSuggestion, SuggestionTicker } from '../app/suggestion/index.js'
 import type { GitInfoProvider } from '../git-info.js'
@@ -25,6 +26,7 @@ import type { HistoryRenderCache } from '../viewmodel/history-cache.js'
 import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, formatQueuedMessageLines, updateLiveHeight } from '../viewmodel/index.js'
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
+import { activeItemsRowCount } from '../viewmodel/active-items.js'
 import { buildStepTrayBlocks } from '../viewmodel/step-tray.js'
 import { buildBtwCardBlocks } from '../viewmodel/btw-card.js'
 import type { BtwController } from '../app/btw/session.js'
@@ -79,10 +81,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     deps.suggestions.reconcile()
     deps.suggestionTicker.sync()
     const interaction = deps.runInteraction.snapshot(deps.runInteractionInput())
-    // While a loop is parked, Esc stops the loop (the placeholder says so),
-    // so the chip must not advertise a second meaning for the same key.
-    const loopParked = interaction.kind === 'waiting-loop'
-    const backgroundStopHint = st.overlay.kind !== 'none' || st.editor.completion || loopParked ? undefined
+    const backgroundStopHint = st.overlay.kind !== 'none' || st.editor.completion ? undefined
       : interaction.kind === 'waiting-background' && interaction.backgroundStopping ? 'Stopping…'
       : interaction.interruptTarget === 'background'
         ? interaction.interruptPending ? `esc again to stop all ${interaction.backgroundTasks} task${interaction.backgroundTasks === 1 ? '' : 's'}` : 'esc twice to stop all'
@@ -116,7 +115,6 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       suggestionStatus: deps.suggestions.feedback(),
       suggestionExplicit: deps.suggestions.isExplicit(),
       suggestionFrame: deps.suggestionTicker.frame,
-      loopParked,
       queuedCount: visiblePendingEntries(st.pendingQueue, currentQueueTarget(st)).length,
     })
     const pending = visiblePendingEntries(st.pendingQueue, currentQueueTarget(st))
@@ -160,12 +158,12 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       const showPrompt = Boolean(peer.activePrompt && promptKey !== st.peerCommittedPromptKey)
       const lines: OutputLine[] = [
         ...(showPrompt && peer.activePrompt ? buildUserMessage(peer.activePrompt.text, peer.activePrompt.timestamp) : []),
-        ...assistantMessageToOutputLines(peer.partialContent, st.expanded, { streaming: peer.streaming }),
+        ...assistantMessageToOutputLines(liveTimeline(peer.partialContent, st.expanded), st.expanded, { streaming: peer.streaming }),
       ]
       return lines.length > 0 ? buildOutputBlocks(lines, { prevKind, columns: deps.renderer.termCols }) : []
     }
     const content = st.streamMachine?.pendingSwitch?.content
-      ?? (st.streamMachine ? liveDisplayContent(st.streamMachine) : EMPTY_ASSISTANT_CONTENT)
+      ?? st.streamMachine?.appState.currentAssistantContent ?? EMPTY_ASSISTANT_CONTENT
     // Only provider deltas are provisional. The entire partial message stays in
     // the dynamic zone and is reparsed on every content delta, matching pi: a
     // growing table can update its rows and column geometry through line diffs.
@@ -181,14 +179,8 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     ) {
       return st.partialBlocksMemo.blocks
     }
-    // Use the exact ordered committed-output pipeline for the live partial,
-    // including the committed tail's kind as layout context. This keeps
-    // thinking/text/tool positions, margins, and prefixes byte-identical through
-    // completion, so committing the message never changes any rendered row.
-    // The one exception is a reasoning block that is still streaming when the
-    // run ends: its tail window collapses to a summary row at commit, which the
-    // renderer absorbs as an in-viewport shrink above the footer.
-    const blocks = buildOutputBlocks(assistantMessageToOutputLines(content, st.expanded, {
+    // Lay out the visible prefix with the same margins and card renderer as history.
+    const blocks = buildOutputBlocks(assistantMessageToOutputLines(liveTimeline(content, st.expanded), st.expanded, {
       streaming,
     }), {
       prevKind,
@@ -285,28 +277,24 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     // so late history/status commits cannot move its selector or composer.
     st.liveRegionStartRow = contentLines.length
     const activity = deps.activity.current()
-    const activeItemsNow = deps.backgroundTerminals.activeItems?.() ?? []
+    const prompt = getPromptVM()
+    const activeItemsNow = prompt.activeItems ?? []
     deps.progressBar?.update({
       active: st.isLoading,
       steps: st.liveSteps,
       waitingForUser: st.overlay.kind === 'ask-user',
       hasWaitingInputTask: activeItemsNow.some(item => Boolean(item.process.waiting_for_input)),
     })
-    // When idle with the inline active items tray already showing beneath the
-    // composer, suppress the redundant 10fps "Waiting for background tasks..."
-    // spinner above the composer (exact calm agy CLI aesthetic).
-    const hidePassiveBgSpinner = activity?.kind === 'spinner'
-      && activity.state.phase === 'awaiting_background'
-      && activeItemsNow.length > 0
-    const showStepTray = st.overlay.kind === 'none'
-      && !commandWindowIsMounted
-      && isStepTrayOpen(st.liveSteps, st.isLoading)
-    const attachStepTrayToSpinner = showStepTray
-      && activity?.kind === 'spinner'
-      && !hidePassiveBgSpinner
-    let spinnerBlock = activity && !hidePassiveBgSpinner
-      ? buildRunStatusBlock(activity.kind === 'loop' ? formatLoopWaitLine(activity.wait)
-        : formatSpinnerLine(activity.state, Date.now(), activity.stats, {
+    const btwState = deps.btw?.snapshot()
+    const slots = liveSlots({
+      active: st.isLoading, steps: st.liveSteps, covered: st.overlay.kind !== 'none' || commandWindowIsMounted,
+      typingCommand: Boolean(st.editor.completion), hasBtw: !!btwState, hasActivity: !!activity,
+      backgroundOnly: activity?.kind === 'spinner' && activity.state.phase === 'awaiting_background',
+      hasActiveItems: activeItemsNow.length > 0,
+    })
+    const attachStepTrayToSpinner = slots.steps && activity?.kind === 'spinner' && slots.activity
+    let spinnerBlock = activity && slots.activity
+      ? buildRunStatusBlock(formatSpinnerLine(activity.state, Date.now(), activity.stats, {
           ...activity.options,
           columns: cols,
           ...(typeof st.runStartedAt === 'number' && st.runStartedAt > 0 ? { runStartedAt: st.runStartedAt } : {}),
@@ -322,8 +310,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const adSlotNow = Date.now()
     const adSlotTick = tickAdSlot(st.adSlot, adSlotNow)
     deps.adSlotWakeup.replace(nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
-      st.overlay.kind === 'none' && !st.isLoading && !spinnerBlock
-      && !commandWindowIsMounted && deps.renderer.termCols >= 30))
+      slots.card === 'idle' && deps.renderer.termCols >= 30))
     const preEditorBlocks: ViewBlock[] = []
     const queueManagerOpen = st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.queue
     const pendingNow = visiblePendingEntries(st.pendingQueue, currentQueueTarget(st))
@@ -357,36 +344,46 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       spinnerBlock = attachUpdateNotice(spinnerBlock, updateNotice, deps.renderer.termCols)
       updateNotice = null
     }
-    // Exclusive above-input card slot (matching agy's `aboveInputCard`):
-    // `/btw` takes priority over idle ad/tip cards, hides temporarily while any
-    // overlay or completion dropdown is open, and sits above the spinner/stepTray
-    // with a viewport-clamped height budget so it never pushes the composer off screen.
-    const btwState = st.overlay.kind === 'none' && !commandWindowIsMounted && !st.editor.completion
-      ? deps.btw?.snapshot() ?? null
-      : null
-    if (btwState) {
-      preEditorBlocks.push(...buildBtwCardBlocks(btwState, cols, { rows: deps.renderer.termRows }))
-    }
+    // Reserve space once for the composer, context, queue, status and task
+    // strip. The side question and checklist must share what is left.
+    const stripRows = activeItemsRowCount(activeItemsNow, st.activeItemsNav, prompt.rows, {
+      stopHint: prompt.backgroundStopHint, stopPending: prompt.backgroundStopPending,
+    })
+    const reserved = 8 + stripRows + (queueLines.length ? queueLines.length + 1 : 0)
+      + (spinnerBlock ? 1 + (spinnerBlock.marginTop ?? 0) : 0)
+    const room = Math.max(0, prompt.rows - reserved)
+    const sideCard = btwState && slots.card === 'btw'
+      ? buildBtwCardBlocks(btwState, cols, { rows: prompt.rows, maxRows: room }) : []
+    preEditorBlocks.push(...sideCard)
     if (spinnerBlock) preEditorBlocks.push(spinnerBlock)
-    // Live multi-step checklist tray (`update_steps`) attached under the merged spinner row.
-    if (showStepTray) {
+    if (slots.steps) {
+      const sideRows = sideCard.reduce((total, b) => total + b.lines.length + (b.marginTop ?? 0), 0)
       preEditorBlocks.push(...buildStepTrayBlocks(st.liveSteps, st.isLoading, cols, {
-        attachToSpinner: attachStepTrayToSpinner,
+        attachToSpinner: attachStepTrayToSpinner, maxRows: Math.max(0, room - sideRows),
       }))
     }
     // The ad slot is an idle-time surface: hidden while a task or `/btw` card is visible.
-    if (adSlotTick.content && !btwState && !st.isLoading && !spinnerBlock && !commandWindowIsMounted) {
+    if (adSlotTick.content && slots.card === 'idle' && !updateNotice) {
       preEditorBlocks.push(...buildAdSlotBlocks(st.adSlot, adSlotTick, deps.renderer.termCols, adSlotNow))
     }
     if (updateNotice) {
       preEditorBlocks.push(standaloneUpdateNotice(updateNotice, deps.renderer.termCols, preEditorBlocks.length > 0))
     }
 
+    if (st.overlay.kind === 'transcript-scroll') {
+      const pager = st.overlay.pager ??= new TranscriptPager(st.overlay.top)
+      const history = st.expanded ? deps.expandedLines : deps.compactLines
+      pager.sync({
+        lines: contentLines, requests: cache.requests, banner: bannerRows, columns: cols, expanded: st.expanded,
+        review: (start, end) => turnReview(history.slice(start, end), st.turnSummaries, cols),
+      })
+      st.overlay.top = pager.top
+    }
     const frame = buildShellFrame({
       contentLines,
       committedRows: st.historyRowCount,
       preEditorBlocks,
-      prompt: getPromptVM(),
+      prompt,
       overlay: st.overlay,
       commandFocused: st.focusedCommandWindowGeneration !== null,
       preview: st.commandWindowPreview,

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::config::GetMessagesFn;
 use super::event_sink::EventSink;
+use super::tool_plan::Call;
 use crate::context;
 use crate::event::AgentEvent;
 use crate::provider::ToolDefinition;
@@ -48,200 +49,83 @@ pub(super) struct ToolExecEnv<'a> {
     pub spill: &'a Option<Arc<FsSpill>>,
     pub idle_clock: Option<&'a crate::context::IdleClock>,
     pub supports_image: bool,
+    pub step_seq_base: u64,
 }
 
 pub(super) async fn execute_tool_calls(
     env: ToolExecEnv<'_>,
-    tool_calls: &[(String, String, serde_json::Value)],
+    tool_calls: &[Call],
     get_steering: Option<&GetMessagesFn>,
     strategy: &ToolExecutionStrategy,
 ) -> ToolExecutionResult {
-    match strategy {
-        ToolExecutionStrategy::Sequential => {
-            execute_sequential(env, tool_calls, get_steering).await
-        }
-        ToolExecutionStrategy::Parallel => {
-            execute_parallel_partitioned(env, tool_calls, get_steering).await
-        }
-        ToolExecutionStrategy::Batched { size } => {
-            let batch_size = (*size).max(1);
-            let mut results: Vec<Message> = Vec::new();
-            let mut steering_messages: Option<Vec<AgentMessage>> = None;
-            let mut skipped_tool_calls = false;
-
-            for (batch_idx, batch) in tool_calls.chunks(batch_size).enumerate() {
-                let batch_result = execute_batch(env, batch, None).await;
-                results.extend(batch_result.tool_results);
-
-                // Check steering between batches
-                if let Some(get_steering_fn) = get_steering {
-                    let steering = get_steering_fn();
-                    if !steering.is_empty() {
-                        steering_messages = Some(steering);
-                        // Skip remaining batches
-                        let executed = (batch_idx + 1) * batch_size;
-                        if executed < tool_calls.len() {
-                            skipped_tool_calls = true;
-                            for (skip_id, skip_name, _) in &tool_calls[executed..] {
-                                results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-
-            ToolExecutionResult {
-                tool_results: results,
-                steering_messages,
-                skipped_tool_calls,
-            }
-        }
-    }
-}
-
-/// Execute tool calls one at a time, checking steering between each.
-async fn execute_sequential(
-    env: ToolExecEnv<'_>,
-    tool_calls: &[(String, String, serde_json::Value)],
-    get_steering: Option<&GetMessagesFn>,
-) -> ToolExecutionResult {
-    let mut results: Vec<Message> = Vec::new();
-    let mut steering_messages: Option<Vec<AgentMessage>> = None;
-    let mut skipped_tool_calls = false;
-
-    for (index, (id, name, args)) in tool_calls.iter().enumerate() {
-        let (msg, _is_error) = execute_single_tool(env, id, name, args).await;
-        results.push(msg);
-
-        // Check for steering — skip remaining tools if user interrupted
-        if let Some(get_steering_fn) = get_steering {
-            let steering = get_steering_fn();
-            if !steering.is_empty() {
-                steering_messages = Some(steering);
-                let remaining = &tool_calls[index + 1..];
-                skipped_tool_calls = !remaining.is_empty();
-                for (skip_id, skip_name, _) in remaining {
-                    results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
-                }
-                break;
-            }
-        }
-    }
-
-    ToolExecutionResult {
-        tool_results: results,
-        steering_messages,
-        skipped_tool_calls,
-    }
-}
-
-/// Partition a tool batch into contiguous runs of concurrent-safe calls and
-/// exclusive singleton calls (`!can_run_concurrently()`), matching agy's
-/// `Machine.startConcurrentSiblings` / `advanceToolDispatch`.
-///
-/// - Adjacent concurrent-safe calls (reads, bash, task tools, progress tools)
-///   run together via `join_all`.
-/// - Exclusive calls (`edit`, `write`, interactive host tools) execute alone in
-///   order so same-file mutations never race and prompts never collide.
-/// - Steering is checked between partitions so user interruptions take effect
-///   immediately without running later partitions.
-async fn execute_parallel_partitioned(
-    env: ToolExecEnv<'_>,
-    tool_calls: &[(String, String, serde_json::Value)],
-    get_steering: Option<&GetMessagesFn>,
-) -> ToolExecutionResult {
-    let is_concurrent = |name: &str| {
-        env.tools
-            .iter()
-            .find(|tool| tool.matches_call_name(name))
-            .is_none_or(|tool| tool.can_run_concurrently())
-    };
-
-    let mut results = Vec::with_capacity(tool_calls.len());
-    let mut steering_messages: Option<Vec<AgentMessage>> = None;
-    let mut skipped_tool_calls = false;
-
-    let mut cursor = 0;
-    while cursor < tool_calls.len() {
-        let end = if is_concurrent(&tool_calls[cursor].1) {
-            let mut next = cursor + 1;
-            while next < tool_calls.len() && is_concurrent(&tool_calls[next].1) {
-                next += 1;
-            }
-            next
-        } else {
-            cursor + 1
-        };
-
-        let slice = &tool_calls[cursor..end];
-        if slice.len() == 1 {
-            let (id, name, args) = &slice[0];
-            let (msg, _) = execute_single_tool(env, id, name, args).await;
-            results.push(msg);
-        } else {
-            let batch_result = execute_batch(env, slice, None).await;
-            results.extend(batch_result.tool_results);
-        }
-
-        cursor = end;
-
-        if let Some(get_steering_fn) = get_steering {
-            let steering = get_steering_fn();
-            if !steering.is_empty() {
-                steering_messages = Some(steering);
-                if cursor < tool_calls.len() {
-                    skipped_tool_calls = true;
-                    for (skip_id, skip_name, _) in &tool_calls[cursor..] {
-                        results.push(skip_tool_call(skip_id, skip_name, env.tx).await);
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    ToolExecutionResult {
-        tool_results: results,
-        steering_messages,
-        skipped_tool_calls,
-    }
-}
-
-/// Execute a batch of tool calls concurrently using futures::join_all.
-async fn execute_batch(
-    env: ToolExecEnv<'_>,
-    tool_calls: &[(String, String, serde_json::Value)],
-    get_steering: Option<&GetMessagesFn>,
-) -> ToolExecutionResult {
-    use futures::future::join_all;
-
-    let futures: Vec<_> = tool_calls
-        .iter()
-        .map(|(id, name, args)| execute_single_tool(env, id, name, args))
-        .collect();
-
-    let batch_results = join_all(futures).await;
-
-    let results: Vec<Message> = batch_results.into_iter().map(|(msg, _)| msg).collect();
-
-    // Check steering after batch completes
-    let steering_messages = if let Some(get_steering_fn) = get_steering {
-        let steering = get_steering_fn();
-        if steering.is_empty() {
-            None
-        } else {
-            Some(steering)
-        }
-    } else {
-        None
-    };
-
-    ToolExecutionResult {
-        tool_results: results,
-        steering_messages,
+    let mut result = ToolExecutionResult {
+        tool_results: Vec::with_capacity(tool_calls.len()),
+        steering_messages: None,
         skipped_tool_calls: false,
+    };
+    let mut remaining = tool_calls;
+    let mut call_offset: u64 = 0;
+    while !remaining.is_empty() {
+        let width = dispatch_width(strategy, env.tools, remaining);
+        let (batch, rest) = remaining.split_at(width);
+        // Events stream in completion order, but context always follows call order.
+        if let [(id, name, args)] = batch {
+            let step_index = env.step_seq_base.saturating_add(call_offset + 1);
+            let message = execute_single_tool(env, id, name, args, step_index).await;
+            result.tool_results.push(message);
+        } else {
+            let work = batch.iter().enumerate().map(|(i, (id, name, args))| {
+                let step_index = env
+                    .step_seq_base
+                    .saturating_add(call_offset + (i as u64) + 1);
+                execute_single_tool(env, id, name, args, step_index)
+            });
+            result
+                .tool_results
+                .extend(futures::future::join_all(work).await);
+        }
+        call_offset = call_offset.saturating_add(width as u64);
+        remaining = rest;
+
+        // Exactly one steering checkpoint per partition, including the last.
+        if let Some(messages) = get_steering.map(|read| read()).filter(|m| !m.is_empty()) {
+            result.steering_messages = Some(messages);
+            result.skipped_tool_calls = !remaining.is_empty();
+            for (id, name, _) in remaining {
+                result
+                    .tool_results
+                    .push(skip_tool_call(id, name, env.tx).await);
+            }
+            break;
+        }
     }
+    result
+}
+
+/// Select the next effect without starting work. A batch limit can narrow a
+/// concurrent group, never widen one across an exclusive edit or host prompt.
+fn dispatch_width(
+    strategy: &ToolExecutionStrategy,
+    tools: &[Box<dyn AgentTool>],
+    remaining: &[Call],
+) -> usize {
+    debug_assert!(!remaining.is_empty());
+    let limit = match strategy {
+        ToolExecutionStrategy::Sequential => return 1,
+        ToolExecutionStrategy::Parallel => remaining.len(),
+        ToolExecutionStrategy::Batched { size } => (*size).max(1),
+    };
+    remaining
+        .iter()
+        .take(limit)
+        .take_while(|(_, name, _)| {
+            tools
+                .iter()
+                .find(|tool| tool.matches_call_name(name))
+                .is_none_or(|tool| tool.can_run_concurrently())
+        })
+        .count()
+        .max(1)
 }
 
 /// Execute a single tool call and emit events.
@@ -250,7 +134,8 @@ async fn execute_single_tool(
     id: &str,
     name: &str,
     args: &serde_json::Value,
-) -> (Message, bool) {
+    step_index: u64,
+) -> Message {
     let ToolExecEnv {
         tools,
         tx,
@@ -260,6 +145,7 @@ async fn execute_single_tool(
         spill,
         idle_clock,
         supports_image,
+        ..
     } = env;
     let tool = tools.iter().find(|t| t.matches_call_name(name));
 
@@ -314,6 +200,7 @@ async fn execute_single_tool(
         path_guard: path_guard.clone(),
         spill: spill.clone(),
         supports_image,
+        step_index: Some(step_index),
     };
 
     let (result, is_error) = match tool {
@@ -391,7 +278,7 @@ async fn execute_single_tool(
     .await
     .ok();
 
-    (tool_result_msg, is_error)
+    tool_result_msg
 }
 
 /// Validate `args` against the tool schema and execute it once.
@@ -463,7 +350,7 @@ async fn run_tool_once(
 }
 
 pub(super) async fn fail_tool_calls(
-    tool_calls: &[(String, String, serde_json::Value)],
+    tool_calls: &[Call],
     tx: &EventSink,
     reason: &str,
 ) -> Vec<Message> {

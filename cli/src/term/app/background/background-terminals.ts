@@ -1,5 +1,6 @@
 import { BackgroundVisibility } from './background-visibility.js'
 import type { BackgroundProcess } from '../../../native/index.js'
+import { shortTaskId } from '../../../render/task-label.js'
 import type { KeyEvent } from '../../../ui/keys.js'
 import type { SelectorState } from '../../../ui/selector.js'
 import type { BackgroundPanel } from '../selector/overlay-state.js'
@@ -397,7 +398,11 @@ export class BackgroundTerminals {
       const p = byId.get(i.id!)
       const active = activeById.get(i.id!)
       const live = p ? isLiveStatus(p.status) : false
-      const kind: 'shell' | 'timer' = p?.kind === 'timer' ? 'timer' : 'shell'
+      const kind: 'shell' | 'timer' | 'cron' = p?.kind === 'timer'
+        ? 'timer'
+        : p?.kind === 'cron'
+          ? 'cron'
+          : 'shell'
       const startedAtMs = p?.started_at_ms
       const clock = startedAtMs ? formatTaskClock(startedAtMs) : undefined
       return {
@@ -417,7 +422,7 @@ export class BackgroundTerminals {
     })
     const selected = view && view !== 'list' ? processes.find(p => p.task_id === view) : undefined
     const detailState = selected
-      ? createBackgroundOutputState(selected, selected.kind === 'timer' ? '' : this.readOutput(selected))
+      ? createBackgroundOutputState(selected, selected.kind === 'timer' || selected.kind === 'cron' ? '' : this.readOutput(selected))
       : undefined
     const rawOutput = detailState ? formatLiveOutputView(detailState).join('\n') : undefined
     return {
@@ -832,7 +837,7 @@ export class BackgroundTerminals {
       }
     } catch (err) {
       if (sessionId === this.deps.sessionId()) {
-        this.deps.commit('error', this.paint(`  Could not stop ${taskId.slice(0, 8)}: ${this.deps.errorText(err)}`))
+        this.deps.commit('error', this.paint(`  Could not stop ${shortTaskId(taskId)}: ${this.deps.errorText(err)}`))
       }
     } finally {
       this.stoppingSessions.delete(sessionId)

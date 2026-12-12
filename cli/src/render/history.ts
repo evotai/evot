@@ -4,14 +4,12 @@
  */
 
 import { assistantContentToOutputLines } from './assistant.js'
-import type { UIAssistantBlock, UIMessage, VerboseEvent } from './message-types.js'
+import type { UIMessage, VerboseEvent } from './message-types.js'
 import {
   buildAssistantLines,
   buildCompactionLines,
   buildEventCard,
   buildSavedPrivacyCard,
-  buildThinkingLines,
-  buildToolCard,
   buildUserMessage,
   errorTailOf,
   genId,
@@ -22,15 +20,7 @@ import {
 
 export function messagesToOutputLines(messages: UIMessage[], expanded: boolean = false): OutputLine[] {
   const lines: OutputLine[] = []
-  // Compact replay folds the calls of consecutive assistant turns into one
-  // card, as the live run did; anything else shown in between closes the run.
-  let run: UIAssistantBlock[] = []
-  const closeRun = () => {
-    if (run.length) lines.push(...assistantContentToOutputLines(run))
-    run = []
-  }
   for (const msg of messages) {
-    if (msg.role !== 'assistant' || !msg.content || msg.privacyCard || msg.compaction) closeRun()
     if (msg.privacyCard) {
       lines.push(...buildSavedPrivacyCard(msg.privacyCard))
       continue
@@ -72,7 +62,6 @@ export function messagesToOutputLines(messages: UIMessage[], expanded: boolean =
         if (!isVisibleEvent(evt)) return
         const card = withoutRedundantErrorTail(evt, lastErrorShown).card
         if (card) {
-          closeRun()
           lines.push(...buildEventCard(card))
         }
         lastErrorShown = errorTailOf(evt) ?? lastErrorShown
@@ -122,25 +111,11 @@ export function messagesToOutputLines(messages: UIMessage[], expanded: boolean =
     }
 
     if (msg.content) {
-      const ordered = [...msg.content].sort((a, b) => a.contentIndex - b.contentIndex)
-      if (!expanded) {
-        // Renumber so blocks of consecutive turns keep their order in one run.
-        const offset = run.length
-        run.push(...ordered.map((block, index) => ({ ...block, contentIndex: offset + index })))
-        continue
-      }
-      for (const block of ordered) {
-        if (block.type === 'thinking') {
-          lines.push(...buildThinkingLines(block.text, { expanded }))
-        }
-        else if (block.type === 'text') lines.push(...buildAssistantLines(block.text))
-        else lines.push(...buildToolCard(block.toolCall))
-      }
+      lines.push(...assistantContentToOutputLines(msg.content, expanded))
     } else if (msg.text.trim()) {
       // Legacy UI messages created before ordered assistant content existed.
       lines.push(...buildAssistantLines(msg.text))
     }
   }
-  closeRun()
   return lines
 }

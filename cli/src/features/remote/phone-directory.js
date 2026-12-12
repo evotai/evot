@@ -144,7 +144,7 @@ export function createSearchObserver() {
 const phases = { input:'Needs input', working:'Running', busy:'Busy', idle:'Open',
   completed:'Completed', history:'Saved', unshared:'Open, not shared' };
 const runStates = { 'waiting-task':'Waiting for task', 'waiting-background':'Background task',
-  'waiting-loop':'Loop waiting', retrying:'Retrying', compacting:'Compacting' };
+  retrying:'Retrying', compacting:'Compacting' };
 export function windowStatusLabel(r) {
   const phase = directoryPhase(r);
   return (phase === 'working' && runStates[r.runState]) || phases[phase] || 'Open';

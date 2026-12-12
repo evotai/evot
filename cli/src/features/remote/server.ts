@@ -7,7 +7,7 @@ import type { DeviceAccess } from './pairing.js'
 import { remoteDeviceKind } from './presence.js'
 import type { CloudGate } from './cloud-connect.js'
 import { validKey } from './devices.js'
-import { parseRemoteAction, parseRemoteImage, RemoteConflict, REMOTE_IMAGE_LIMITS, type RemoteHost } from './protocol.js'
+import { parseRemoteAction, parseRemoteImage, RemoteConflict, REMOTE_IMAGE_LIMITS, validTaskId, type RemoteHost } from './protocol.js'
 import { PHOTO_EXPIRED, PhotoStash } from './photo-stash.js'
 
 export const ACTION_BODY_LIMIT = REMOTE_IMAGE_LIMITS.base64Total + 64 * 1024
@@ -164,7 +164,7 @@ export function listenRemote(
       }
       if (path === '/state' && req.method === 'GET') {
         const bg = req.headers.get('x-evot-background') ?? undefined
-        if (bg && bg !== 'list' && !validTerminal(bg)) return fail(400, 'Invalid task.')
+        if (bg && bg !== 'list' && !validTaskId(bg)) return fail(400, 'Invalid task.')
         const kind = remoteDeviceKind(req.headers)
         if (req.headers.get('accept') === 'text/event-stream') {
           if (streams >= 16) return fail(429, 'Too many live views.')

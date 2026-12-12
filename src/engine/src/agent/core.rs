@@ -56,6 +56,7 @@ pub struct Agent {
     pub(super) context_management_disabled: bool,
     pub(super) execution_limits: Option<ExecutionLimits>,
     pub(super) turn_offset: usize,
+    pub(super) initial_step_seq: Option<u64>,
     pub(super) execution_tracker: Option<SharedExecutionTracker>,
     pub(super) cache_config: CacheConfig,
     pub(super) prompt_cache_key: Option<String>,
@@ -116,6 +117,7 @@ impl Agent {
             context_management_disabled: false,
             execution_limits: Some(ExecutionLimits::default()),
             turn_offset: 0,
+            initial_step_seq: None,
             execution_tracker: None,
             cache_config: CacheConfig::default(),
             prompt_cache_key: None,
@@ -266,6 +268,14 @@ impl Agent {
         process_manager: Arc<crate::tools::ProcessManager>,
     ) -> Self {
         self.process_manager = Some(process_manager);
+        self
+    }
+
+    /// Seed the engine's step sequence from the session's persisted transcript
+    /// sequence so background task IDs (`task-<step>`) align with session steps
+    /// across compactions and restarts.
+    pub fn with_initial_step_seq(mut self, seq: u64) -> Self {
+        self.initial_step_seq = Some(seq);
         self
     }
 

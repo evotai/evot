@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import { assistantContentToOutputLines } from '../../../src/render/assistant.js'
 import type { UIAssistantBlock, UIToolCall } from '../../../src/render/message-types.js'
-import { buildToolGroupCard, segmentContent, splitTrailingWork } from '../../../src/render/tool-group.js'
 import { BtwController } from '../../../src/term/app/btw/session.js'
 import { TextDripBuffer, cutAtCodePointBoundary } from '../../../src/term/app/run/text-drip.js'
 import { buildBtwCardBlocks } from '../../../src/term/viewmodel/btw-card.js'
@@ -25,8 +24,8 @@ function callBlock(index: number, call: Partial<UIToolCall> & { id: string; name
   }
 }
 
-describe('work between replies folds into one card', () => {
-  test('groups consecutive calls of any kind, titled by each call\'s activity, with concrete targets', () => {
+describe('independent timeline cards', () => {
+  test('renders the tool, target and result without a changing group header', () => {
     const blocks: UIAssistantBlock[] = [
       { type: 'thinking', contentIndex: 0, text: 'Let me look around' },
       callBlock(1, { id: 'r1', name: 'read', args: { activity: 'Reading runner', path: 'src/a.rs', offset: 1, limit: 50 }, result: 'line1\nline2', durationMs: 400 }),
@@ -38,34 +37,43 @@ describe('work between replies folds into one card', () => {
 
     const compact = assistantContentToOutputLines(blocks, false)
     const compactText = compact.map(l => l.text).join('\n')
-    expect(compactText).toContain('Worked  1 read, 1 search, 1 command')
-    expect(compactText).toContain('✓ Reading runner  src/a.rs:1-50')
-    expect(compactText).not.toContain(' · 2 lines')
-    expect(compactText).toContain('✓ grep  "ProcessManager" in src/')
-    expect(compactText).toContain('✓ Running unit tests  cargo test')
-    // Reasoning that led to the calls folds into them; the edit keeps its own diff card.
-    expect(compactText).not.toContain('Let me look around')
+    expect(compactText).not.toContain('Worked')
+    expect(compactText).toContain('◫ read  src/a.rs\n  ✓ · 2 lines (ctrl+o)')
+    expect(compactText).toContain('⌕ grep  src/')
+    expect(compactText).toContain('⌘ bash  cargo test\n  ✓ · exit 0')
+    expect(compactText).not.toMatch(/Reading runner|Running unit tests/)
+    // Reasoning stays in place before the tool cards; the edit keeps its own diff card.
+    expect(compactText).toContain('Let me look around')
     expect(compact.some(l => l.diffText !== undefined)).toBe(true)
 
-    const groupLines = compact.filter(l => l.id.startsWith('group-'))
-    expect(groupLines[0]?.toolCard).toEqual({ state: 'success', first: true, last: false })
-    expect(groupLines.at(-1)?.toolCard).toEqual({ state: 'success', first: false, last: true })
+    const cards = compact.filter(l => l.toolCard?.first)
+    expect(cards).toHaveLength(4)
+    for (const line of cards) {
+      expect(line.cardRow?.role).toBe('headline')
+      expect(line.toolCard).toEqual({ state: 'success', first: true, last: false })
+    }
+    expect(compact.filter(l => l.cardRow?.role === 'status')).toHaveLength(4)
 
     // Expanded mode (`ctrl+o`) restores the reasoning and individual full cards.
     const expandedText = assistantContentToOutputLines(blocks, true).map(l => l.text).join('\n')
-    expect(expandedText).not.toContain('Worked')
+    expect(expandedText).not.toMatch(/Worked|Reading runner|Running unit tests/)
+    expect(expandedText).toContain('⌘ bash  cargo test')
     expect(expandedText).toContain('Let me look around')
   })
 
-  test('a lone call keeps its own card, titled by its activity', () => {
-    const text = assistantContentToOutputLines([
-      callBlock(0, { id: 'b1', name: 'bash', args: { activity: 'Checking git status', command: 'git status' }, result: 'clean' }),
-    ]).map(l => stripAnsi(l.text)).join('\n')
-    expect(text).toContain('Checking git status  git status')
-    expect(text).not.toContain('Worked')
+  test('a lone shell command has a padded body and distinct result row on desktop', () => {
+    const lines = assistantContentToOutputLines([
+      callBlock(0, { id: 'b1', name: 'bash', args: { activity: 'Checking git status', command: 'git status' }, result: 'clean', details: { exit_code: 0 } }),
+    ])
+    const body = buildOutputBlocks(lines, { columns: 180 }).flatMap(b => b.lines)
+    expect(body).toHaveLength(4)
+    expect(body.every(row => row.bg && row.bg === body[0]!.bg)).toBe(true)
+    expect(body.map(row => row.spans.map(s => s.text).join('').trimEnd())).toEqual([
+      '', '  ⌘ bash  git status', '    ✓ · exit 0 · 1 line (ctrl+o)', '',
+    ])
   })
 
-  test('keeps one aligned line per call, including long paths and inline scripts', () => {
+  test('wraps long paths and folds shell commands within the screen width', () => {
     const path = 'src/' + '目录/'.repeat(25) + 'runner.ts'
     const command = `cd cli && bun -e 'import { render } from "./render"; render("${path}")'`
     const content = [
@@ -74,8 +82,7 @@ describe('work between replies folds into one card', () => {
       callBlock(2, { id: 'c', name: 'bash', args: { command: `rg 'a;b' src\necho finished` } }),
     ]
     const lines = assistantContentToOutputLines(content)
-    expect(lines[2]?.text).toEndWith('bun -e …')
-    expect(lines[3]?.text).toEndWith(`rg 'a;b' src …`)
+    expect(lines.filter(l => l.toolCard?.first)).toHaveLength(3)
     const expanded = assistantContentToOutputLines(content, true).map(l => l.text).join('\n')
     expect(expanded).toContain(command)
     expect(expanded).toContain('echo finished')
@@ -83,10 +90,26 @@ describe('work between replies folds into one card', () => {
       const view = buildOutputBlocks(lines, { columns })
       expect(view.flatMap(b => b.lines).every(l => spansWidth(l.spans) <= columns)).toBe(true)
       const rows = blocksToLines(view).map(l => stripAnsi(l).trimEnd()).filter(Boolean)
-      expect(rows).toHaveLength(4)
-      expect(rows[1]).toEndWith('runner.ts:50-73')
-      expect(rows[2]).toEndWith('bun -e …')
-      expect(rows[2]!.indexOf('bun -e')).toBe(rows[3]!.indexOf('rg '))
+      expect(rows.filter(row => row.includes('bash  '))).toHaveLength(2)
+      expect(rows.join('\n')).not.toMatch(/读取配置|Previewing terminal layout/)
+      if (columns >= 80) expect(rows.join('\n')).toContain('runner.ts')
+    }
+  })
+
+  test('resizing wraps only the argument and keeps a separate status per tool', () => {
+    const activity = 'Checking agent and storage interfaces'
+    const command = 'agy agent --help; agy conversations --help; agy conversations compact --help; agy acp --help'
+    const lines = assistantContentToOutputLines([
+      callBlock(0, { id: 'a', name: 'bash', args: { activity, command } }),
+      callBlock(1, { id: 'b', name: 'bash', args: { activity: 'Checking status', command: 'git status' } }),
+    ])
+    for (const columns of [80, 170, 80]) {
+      const rows = blocksToLines(buildOutputBlocks(lines, { columns })).map(l => stripAnsi(l).trimEnd()).filter(Boolean)
+      expect(rows).toHaveLength(columns === 170 ? 4 : 5)
+      expect(rows[0]).toStartWith('  ⌘ bash  agy agent')
+      expect(rows.slice(-3)).toEqual(['    ✓', '  ⌘ bash  git status', '    ✓'])
+      expect(rows.join('\n')).not.toContain(activity)
+      if (columns === 170) expect(rows[0]).toEndWith(command)
     }
   })
 
@@ -98,15 +121,15 @@ describe('work between replies folds into one card', () => {
       status: i === 4 ? 'error' : i === 7 ? 'running' : 'done',
       result: i === 4 ? 'File not found' : 'ok',
     }))
-    const lines = buildToolGroupCard(calls)
+    const lines = assistantContentToOutputLines(calls.map((call, i) => callBlock(i, call)))
     const text = lines.map(l => l.text).join('\n')
-    expect(lines[0]?.toolCard?.state).toBe('pending')
-    expect(text).toContain('Exploring  20 reads')
-    expect(text).toContain('(ctrl+o)')
-    expect(text).toContain('✗ read  file-4.ts · failed · File not found')
-    expect(lines[8]?.text).toEndWith('● read  file-7.ts')
-    expect(lines).toHaveLength(1 + calls.length)
-    calls.forEach((call, i) => expect(lines[i + 1]?.text).toContain(String(call.args.path)))
+    const heads = lines.filter(line => line.toolCard?.first)
+    expect(heads[0]?.toolCard?.state).toBe('success')
+    expect(heads[4]?.toolCard?.state).toBe('error')
+    expect(heads[7]?.toolCard?.state).toBe('pending')
+    expect(text).toContain('◫ read  file-4.ts\n  ✗ · failed · File not found')
+    expect(text).toContain('◫ read  file-7.ts\n  ● · running')
+    expect(heads.map(head => head.text)).toEqual(calls.map(call => `◫ read  ${call.args.path}`))
     expect(text).not.toContain('… +')
   })
 
@@ -124,7 +147,7 @@ describe('work between replies folds into one card', () => {
     for (const expanded of [false, true]) {
       const lines = assistantContentToOutputLines(blocks, expanded)
       expect(lines.filter(l => l.diffText).map(l => l.diffText)).toEqual([edit, write])
-      expect(lines.filter(l => l.toolCard?.first)).toHaveLength(expanded ? 6 : 4)
+      expect(lines.filter(l => l.toolCard?.first)).toHaveLength(6)
       for (const columns of [60, 144]) {
         const output = stripAnsi(blocksToLines(buildOutputBlocks(lines, { columns })).join('\n'))
         expect(output).toMatch(/old value.*new value.*row 0\s.*row 499.*make check/s)
@@ -132,17 +155,12 @@ describe('work between replies folds into one card', () => {
     }
   })
 
-  test('the trailing work of a turn stays open; prose and standalone cards settle', () => {
+  test('appending a sibling does not change a painted operation', () => {
     const read = callBlock(1, { id: 'r1', name: 'read', args: { path: 'a' } })
-    expect(splitTrailingWork([{ type: 'text', contentIndex: 0, text: 'Looking.' }, read])).toEqual({
-      settled: [{ type: 'text', contentIndex: 0, text: 'Looking.' }], work: [read],
-    })
-    const edit = callBlock(2, { id: 'e1', name: 'edit', args: { path: 'a' } })
-    expect(splitTrailingWork([read, edit]).work).toEqual([])
-    expect(splitTrailingWork([{ type: 'thinking', contentIndex: 0, text: 'hmm' }]).work).toEqual([])
-    // Reasoning between calls stays with them.
-    const thinking: UIAssistantBlock = { type: 'thinking', contentIndex: 3, text: 'next' }
-    expect(segmentContent([read, thinking, callBlock(4, { id: 'r2', name: 'grep', args: {} })]).map(s => s.kind)).toEqual(['work'])
+    const first = assistantContentToOutputLines([read])[0]!
+    const next = assistantContentToOutputLines([read, callBlock(2, { id: 'r2', name: 'grep', status: 'running' })])
+    expect(next[0]).toBe(first)
+    expect(next[0]?.toolCard?.state).toBe('success')
   })
 })
 
@@ -240,6 +258,10 @@ describe('/btw ephemeral side-question controller and card', () => {
     expect(rendered).toContain('┃ btw · What port does evot serve use?')
     expect(rendered).toContain('┃ Port 8082 by default.')
     expect(rendered).toContain('┃ Enter/Esc to dismiss')
+    const crowded = blocksToLines(buildBtwCardBlocks(btw.snapshot(), 80, { rows: 12, maxRows: 2 })).map(stripAnsi)
+    expect(crowded).toHaveLength(2)
+    expect(crowded[0]).toContain('┃ btw')
+    expect(crowded[1]).toContain('Enter/Esc to dismiss')
 
     expect(btw.dismissIfSettled()).toBe(true)
     expect(btw.snapshot()).toBeNull()

@@ -466,6 +466,7 @@ async fn regression_c4_read_file_extreme_offset_and_limit_never_panics() {
         path_guard: std::sync::Arc::new(PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     };
 
     // Previously panicked in release mode via `s + u64::MAX` wraparound -> `&lines[1..0]`.

@@ -486,8 +486,8 @@ test('duplicate state notifications and redraws never restart a request, includi
   expect(h.requests).toHaveLength(2)
 })
 
-test('first answer is sufficient on resume, mode changes and loop waits', () => {
-  for (const trigger of ['answer', 'resume', 'mode_changed', 'loop_waiting'] as const) {
+test('first answer is sufficient on resume, mode changes and task waits', () => {
+  for (const trigger of ['answer', 'resume', 'mode_changed', 'task_waiting'] as const) {
     const h = harness()
     h.start(messages().slice(-2), trigger)
     expect(h.requests).toHaveLength(1)
@@ -507,13 +507,13 @@ test('busy input never starts an early speculative sample', async () => {
 })
 
 test('local command allowlist governs both receipt and acceptance without model metadata', async () => {
-  const guidance = resolveComposerGuidance({ interaction: resolveRunInteraction({ active: false, owner: null, loopParked: true }), mode: 'normal' })
+  const guidance = resolveComposerGuidance({ interaction: resolveRunInteraction({ active: false, owner: null, backgroundTasks: 1 }), mode: 'normal' })
   let actions = guidance.allowedCommands
   const h = harness({ allowsCommand: text => allowedSuggestionCommand(text, actions) })
-  h.start(messages(), 'loop_waiting')
-  h.requests[0]!.resolve(['/loop 15m', 'Check the login tests now'])
+  h.start(messages(), 'task_waiting')
+  h.requests[0]!.resolve(['/tasks', 'Check the login tests now'])
   await tick()
-  expect(h.controller.text()).toBe('/loop 15m')
+  expect(h.controller.text()).toBe('/tasks')
   expect(h.controller.position()).toEqual({ current: 1, total: 2 })
   actions = []
   // The disallowed action disappears from the cycle; prose remains.
@@ -521,7 +521,7 @@ test('local command allowlist governs both receipt and acceptance without model 
   expect(h.controller.text()).toBe('Check the login tests now')
   expect(h.controller.take()).toBe('Check the login tests now')
   h.setKey('session:2')
-  h.start(messages(), 'loop_waiting')
+  h.start(messages(), 'task_waiting')
   h.requests[1]!.resolve(['/new'])
   await tick()
   expect(h.controller.text()).toBe('')
@@ -563,7 +563,7 @@ test('an explicit empty-composer batch is not replaced when the foreground run f
   expect(h.requests[0]!.aborted).toBe(false)
   h.requests[0]!.resolve(['Pause the task', 'Show progress', 'Change the approach'])
   await tick()
-  h.start(messages(), 'loop_waiting')
+  h.start(messages(), 'task_waiting')
   h.controller.cancelAutomatic()
   h.controller.next()
   expect(h.controller.text()).toBe('Show progress')

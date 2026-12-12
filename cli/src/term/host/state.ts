@@ -3,7 +3,8 @@ import type { SharedEnvironment } from '../../features/remote/environment.js'
 import type { RemoteSessionSearch } from '../../features/remote/protocol.js'
 import type { PeerPrompt, PeerSessionSnapshot } from '../../features/remote/peer-session.js'
 import { ConversationTail } from '../app/remote/conversation.js'
-import { TurnChanges } from '../../features/remote/turn-changes.js'
+import type { OutputLine } from '../../render/output.js'
+import { TurnChanges, type TurnChangeSummary } from '../../features/remote/turn-changes.js'
 import { createInitialState } from '../app/run/state.js'
 import { createPendingQueueState } from '../app/queue/pending-queue.js'
 import { createSpinnerState, setSpinnerPhase } from '../widgets/spinner.js'
@@ -185,6 +186,7 @@ export interface ReplState {
   readonly conversationTail: ConversationTail
   /** Per-run Git snapshots behind the phone's "files changed" cards. */
   readonly turnChanges: TurnChanges
+  readonly turnSummaries: WeakMap<OutputLine, TurnChangeSummary>
   // Dashboard state
   serviceHost: { scope: string; port: number; controller: ServiceHost } | null
   /** Last service-host failure shown, so a fault that repeats every tick is reported once. */
@@ -306,6 +308,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     remoteSessionSearch: null,
     conversationTail: new ConversationTail(),
     turnChanges: new TurnChanges(),
+    turnSummaries: new WeakMap(),
     serviceHost: null, serviceHostError: null, serverState: null,
     updateAvailable: null,
     updateStatus: 'idle',

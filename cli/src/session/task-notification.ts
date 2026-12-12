@@ -3,6 +3,7 @@
  * This projection is display-only; stored content and model input are untouched.
  */
 import { commandDisplay, parseCommandPrompt } from './command-envelope.js'
+import { shortTaskId } from '../render/task-label.js'
 
 export type ReplayTextPart = { kind: 'user' | 'task-notification' | 'command-notice' | 'runtime-context'; text: string }
 
@@ -51,7 +52,7 @@ function stripTrailingReminders(text: string): { authored: string; reminders: st
   return { authored: reminders.length ? prefix.replace(/\s+$/, '') : text, reminders }
 }
 
-const envelope = /^<task-notification>\r?\n<task-id>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/task-id>\r?\n<status>(completed|failed|killed|timed_out)<\/status>\r?\n(?:<exit-code>(-?\d+)<\/exit-code>\r?\n)?(?:<output-truncated>true<\/output-truncated>\r?\n)?<summary>[^\r\n]*<\/summary>\r?\n<output-file>[^\r\n]+<\/output-file>\r?\n<\/task-notification>(?=\r?$)/gm
+const envelope = /^<task-notification>\r?\n<task-id>((?:[A-Za-z0-9_-]+\/)?task-[1-9]\d*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/task-id>\r?\n<status>(completed|failed|killed|timed_out)<\/status>\r?\n(?:<exit-code>(-?\d+)<\/exit-code>\r?\n)?(?:<output-truncated>true<\/output-truncated>\r?\n)?<summary>[^\r\n]*<\/summary>\r?\n<output-file>[^\r\n]+<\/output-file>\r?\n<\/task-notification>(?=\r?$)/gm
 
 export function replayUserText(text: string): ReplayTextPart[] {
   // A host-expanded command: show the user's line (or a wakeup notice), never
@@ -89,7 +90,7 @@ export function replayUserText(text: string): ReplayTextPart[] {
     const label = status === 'completed' ? '✓ Background task completed'
       : status === 'killed' ? '■ Background task cancelled'
       : status === 'timed_out' ? '✗ Background task timed out' : '✗ Background task failed'
-    parts.push({ kind: 'task-notification', text: `${label} · ${id.slice(0, 8)}${match[3] !== undefined ? ` · exit ${match[3]}` : ''}` })
+    parts.push({ kind: 'task-notification', text: `${label} · ${shortTaskId(id)}${match[3] !== undefined ? ` · exit ${match[3]}` : ''}` })
     cursor = start + match[0].length
   }
   if (cursor === 0) return [{ kind: 'user', text }, ...reminders]

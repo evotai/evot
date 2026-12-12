@@ -7,15 +7,13 @@ use evotengine::tools::normalize_step_title;
 use evotengine::tools::task_label;
 use evotengine::tools::BackgroundReason;
 use evotengine::tools::BashTool;
+use evotengine::tools::ManageTaskTool;
 use evotengine::tools::ProcessManager;
 use evotengine::tools::ProcessStatus;
-use evotengine::tools::ScheduleTimerTool;
+use evotengine::tools::ScheduleTool;
 use evotengine::tools::StallPolicy;
 use evotengine::tools::TaskKind;
-use evotengine::tools::TaskListTool;
 use evotengine::tools::TaskOrigin;
-use evotengine::tools::TaskOutputTool;
-use evotengine::tools::TaskStopTool;
 use evotengine::tools::UpdateStepsTool;
 use evotengine::types::AgentTool;
 use evotengine::types::Content;
@@ -35,6 +33,7 @@ pub fn context(name: &str, output_dir: &std::path::Path) -> ToolContext {
             output_dir.to_path_buf(),
         ))),
         supports_image: true,
+        step_index: None,
     }
 }
 
@@ -533,7 +532,7 @@ async fn task_output_reports_not_ready_then_completion() -> Result<(), Box<dyn E
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager);
+    let output = ManageTaskTool::new(manager);
 
     let started = bash
         .execute(
@@ -548,16 +547,16 @@ async fn task_output_reports_not_ready_then_completion() -> Result<(), Box<dyn E
 
     let pending = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "status", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(pending.details["retrieval_status"], "not_ready");
 
     let completed = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 3000}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(completed.details["retrieval_status"], "success");
@@ -609,7 +608,7 @@ async fn task_stop_kills_background_process_group() -> Result<(), Box<dyn Error>
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -623,8 +622,8 @@ async fn task_stop_kills_background_process_group() -> Result<(), Box<dyn Error>
     let id = task_id(&started)?;
     let stopped = stop
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
 
@@ -639,7 +638,7 @@ async fn task_output_claims_automatic_notification() -> Result<(), Box<dyn Error
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -650,8 +649,8 @@ async fn task_output_claims_automatic_notification() -> Result<(), Box<dyn Error
     let id = task_id(&started)?;
     let completed = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 3000}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(completed.details["status"], "completed");
@@ -861,7 +860,7 @@ fn timeout_schema_says_it_bounds_the_wait_rather_than_killing() {
         "got: {description}"
     );
     assert!(!description.contains("60 seconds"), "got: {description}");
-    assert!(description.contains("task_stop"), "got: {description}");
+    assert!(description.contains("manage_task"), "got: {description}");
     assert!(!description.contains("SIGKILL"), "got: {description}");
     assert!(
         !description.contains("death sentence"),
@@ -887,7 +886,7 @@ fn without_background_support_the_timeout_schema_still_promises_a_kill() {
         "got: {description}"
     );
     // No point naming tools this runtime does not have.
-    assert!(!description.contains("task_stop"), "got: {description}");
+    assert!(!description.contains("manage_task"), "got: {description}");
     assert!(!description.contains("yield_time_ms"), "got: {description}");
 }
 
@@ -919,50 +918,32 @@ fn block_schema_names_the_cost_of_waiting() {
     // saying nothing. The description has to price it — but pricing is all it
     // should do. Calling a blocking wait "throwing away the point" of
     // backgrounding told a model its legitimate use was a mistake.
-    let output = TaskOutputTool::new(Arc::new(ProcessManager::new()));
-    let schema = output.parameters_schema();
-    let description = schema["properties"]["block"]["description"]
-        .as_str()
+    let manage = ManageTaskTool::new(Arc::new(ProcessManager::new()));
+    let schema = manage.parameters_schema();
+    let actions = schema["properties"]["action"]["enum"]
+        .as_array()
+        .cloned()
         .unwrap_or_default();
-    assert!(description.contains("default true"), "got: {description}");
-    // The two ways a wait ends, so neither is a surprise. No number: the wait is
-    // unbounded by default, and quoting one taught the model to expect a
-    // hand-back that never comes and to re-ask when it did.
-    assert!(
-        description.contains("the task finishes"),
-        "got: {description}"
-    );
-    assert!(
-        description.contains("user reclaims the turn"),
-        "got: {description}"
-    );
-    assert!(!description.contains("60 seconds"), "got: {description}");
-    assert!(description.contains("false"), "got: {description}");
+    assert_eq!(actions, vec![
+        serde_json::json!("list"),
+        serde_json::json!("status"),
+        serde_json::json!("wait"),
+        serde_json::json!("send_input"),
+        serde_json::json!("kill"),
+    ]);
     assert!(schema["properties"]["timeout"].is_null());
-    // No language that frames waiting as a misuse of the tool.
-    assert!(!description.contains("throws away"), "got: {description}");
 }
 
 #[test]
-fn task_output_description_states_both_modes() {
-    // The tool summary is what a model reads before it ever looks at `block`. It
-    // should say what the tool does; ranking the two paths here ("reading is
-    // usually better") editorialised against the tool's own purpose.
-    let output = TaskOutputTool::new(Arc::new(ProcessManager::new()));
-    let description = output.description();
-    // Both modes named, so `block` is not a surprise discovered later.
-    assert!(
-        description.contains("user reclaims the turn"),
-        "got: {description}"
-    );
-    assert!(!description.contains("60 seconds"), "got: {description}");
-    assert!(description.contains("block: false"), "got: {description}");
-    // The file is mentioned as available, not as the better choice.
-    assert!(description.contains("output file"), "got: {description}");
-    assert!(
-        !description.contains("usually better"),
-        "got: {description}"
-    );
+fn manage_task_description_states_all_actions() {
+    let manage = ManageTaskTool::new(Arc::new(ProcessManager::new()));
+    let description = manage.description();
+    assert!(description.contains("'list'"), "got: {description}");
+    assert!(description.contains("'status'"), "got: {description}");
+    assert!(description.contains("'wait'"), "got: {description}");
+    assert!(description.contains("'send_input'"), "got: {description}");
+    assert!(description.contains("'kill'"), "got: {description}");
+    assert!(description.contains("Last progress"), "got: {description}");
 }
 
 #[tokio::test]
@@ -1026,7 +1007,7 @@ async fn a_blocking_wait_is_not_cut_short_by_a_bound() -> Result<(), Box<dyn Err
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1038,8 +1019,8 @@ async fn a_blocking_wait_is_not_cut_short_by_a_bound() -> Result<(), Box<dyn Err
 
     let result = output
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
 
@@ -1074,7 +1055,7 @@ async fn a_yielded_command_tells_the_model_to_wait_before_dependent_steps(
     // The load-bearing instruction: without it the model could commit against a
     // suite that had not finished.
     assert!(body.contains("cannot proceed without"), "got: {body}");
-    assert!(body.contains("task_output"), "got: {body}");
+    assert!(body.contains("manage_task"), "got: {body}");
     assert!(
         body.contains("never treat a started task as a passed one")
             || body.contains("Never treat a started task as a passed one"),
@@ -1304,7 +1285,7 @@ async fn an_explicitly_stopped_task_reports_killed() -> Result<(), Box<dyn Error
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1316,8 +1297,8 @@ async fn an_explicitly_stopped_task_reports_killed() -> Result<(), Box<dyn Error
 
     let stopped = stop
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(stopped.details["status"], "killed");
@@ -1451,8 +1432,8 @@ async fn task_tools_preview_the_command_they_act_on() -> Result<(), Box<dyn Erro
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let command = format!("sleep 5 # {}", "full command preview ".repeat(10));
     let started = bash
@@ -1463,16 +1444,17 @@ async fn task_tools_preview_the_command_they_act_on() -> Result<(), Box<dyn Erro
         .await?;
     let id = task_id(&started)?.to_string();
 
-    // Resolved through the manager, so the headline reads as the command rather
-    // than an opaque uuid.
-    let params = serde_json::json!({"task_id": id});
+    // Resolved through the manager, so the headline names both task ID and subject.
     assert_eq!(
-        output.preview_command(&params).as_deref(),
-        Some(command.as_str())
+        output
+            .preview_command(&serde_json::json!({"action": "status", "task_id": id}))
+            .as_deref(),
+        Some(format!("status {id} · {}", task_label(&command)).as_str())
     );
     assert_eq!(
-        stop.preview_command(&params).as_deref(),
-        Some(command.as_str())
+        stop.preview_command(&serde_json::json!({"action": "kill", "task_id": id}))
+            .as_deref(),
+        Some(format!("kill {id} · {}", task_label(&command)).as_str())
     );
 
     // Reap before returning. `Drop` only cancels tokens without awaiting the
@@ -1489,8 +1471,8 @@ async fn task_output_names_a_described_task_by_its_description() -> Result<(), B
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
     let command = "cd /tmp && sleep 5";
     let started = bash
         .execute(
@@ -1503,18 +1485,22 @@ async fn task_output_names_a_described_task_by_its_description() -> Result<(), B
         )
         .await?;
     let id = task_id(&started)?.to_string();
-    let params = serde_json::json!({"task_id": id});
     assert_eq!(
-        output.preview_command(&params).as_deref(),
-        Some("clippy storages-common-cache")
+        output
+            .preview_command(&serde_json::json!({"action": "status", "task_id": id}))
+            .as_deref(),
+        Some(format!("status {id} · clippy storages-common-cache").as_str())
     );
-    // Stopping still shows exactly what will be killed.
-    assert_eq!(stop.preview_command(&params).as_deref(), Some(command));
+    assert_eq!(
+        stop.preview_command(&serde_json::json!({"action": "kill", "task_id": id}))
+            .as_deref(),
+        Some(format!("kill {id} · clippy storages-common-cache").as_str())
+    );
 
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "status", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(
@@ -1532,24 +1518,25 @@ fn an_unknown_task_id_previews_as_the_id_itself() {
     // A forgotten or mistyped id still has to render something; an empty
     // headline would leave a nameless card.
     let manager = Arc::new(ProcessManager::new());
-    let output = TaskOutputTool::new(manager.clone());
-    let stop = TaskStopTool::new(manager);
-    let params = serde_json::json!({"task_id": "no-such-task"});
-
+    let output = ManageTaskTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager);
     assert_eq!(
-        output.preview_command(&params).as_deref(),
-        Some("no-such-task")
+        output
+            .preview_command(&serde_json::json!({"action": "status", "task_id": "task-999"}))
+            .as_deref(),
+        Some("status task-999")
     );
     assert_eq!(
-        stop.preview_command(&params).as_deref(),
-        Some("no-such-task")
+        stop.preview_command(&serde_json::json!({"action": "kill", "task_id": "task-999"}))
+            .as_deref(),
+        Some("kill task-999")
     );
 }
 
 #[test]
 fn a_missing_task_id_has_no_preview() {
     let manager = Arc::new(ProcessManager::new());
-    let output = TaskOutputTool::new(manager);
+    let output = ManageTaskTool::new(manager);
     assert!(output.preview_command(&serde_json::json!({})).is_none());
 }
 
@@ -1592,7 +1579,7 @@ async fn task_output_details_carry_the_fields_a_card_needs() -> Result<(), Box<d
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1607,8 +1594,8 @@ async fn task_output_details_carry_the_fields_a_card_needs() -> Result<(), Box<d
 
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 3000}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
 
@@ -1628,7 +1615,7 @@ async fn task_stop_details_carry_the_command_and_runtime() -> Result<(), Box<dyn
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1640,8 +1627,8 @@ async fn task_stop_details_carry_the_command_and_runtime() -> Result<(), Box<dyn
 
     let stopped = stop
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
 
@@ -1873,7 +1860,7 @@ async fn a_model_stop_is_not_attributed_to_the_user() -> Result<(), Box<dyn Erro
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1885,8 +1872,8 @@ async fn a_model_stop_is_not_attributed_to_the_user() -> Result<(), Box<dyn Erro
 
     let result = stop
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(result.details["status"], "killed");
@@ -1945,7 +1932,7 @@ async fn task_output_reports_a_user_stop_in_its_result_text() -> Result<(), Box<
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -1958,8 +1945,8 @@ async fn task_output_reports_a_user_stop_in_its_result_text() -> Result<(), Box<
 
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "status", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
 
@@ -2047,7 +2034,7 @@ async fn a_blocking_wait_reports_progress_while_it_waits() -> Result<(), Box<dyn
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
     let output =
-        TaskOutputTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(7));
+        ManageTaskTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(7));
 
     let started = bash
         .execute(
@@ -2058,10 +2045,10 @@ async fn a_blocking_wait_reports_progress_while_it_waits() -> Result<(), Box<dyn
     let id = task_id(&started)?.to_string();
 
     // Long enough to cross the 3s progress interval twice.
-    let recording = recording_context("task_output", dir.path());
+    let recording = recording_context("manage_task", dir.path());
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 7000}),
+            serde_json::json!({"action": "wait", "task_id": id}),
             recording.ctx,
         )
         .await?;
@@ -2093,7 +2080,7 @@ async fn a_blocking_wait_streams_new_output_as_it_arrives() -> Result<(), Box<dy
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
     let output =
-        TaskOutputTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(6));
+        ManageTaskTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(6));
 
     let started = bash
         .execute(
@@ -2106,10 +2093,10 @@ async fn a_blocking_wait_streams_new_output_as_it_arrives() -> Result<(), Box<dy
         .await?;
     let id = task_id(&started)?.to_string();
 
-    let recording = recording_context("task_output", dir.path());
+    let recording = recording_context("manage_task", dir.path());
     output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 6000}),
+            serde_json::json!({"action": "wait", "task_id": id}),
             recording.ctx,
         )
         .await?;
@@ -2139,7 +2126,7 @@ async fn a_wait_that_finishes_quickly_stays_quiet() -> Result<(), Box<dyn Error>
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
     let output =
-        TaskOutputTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(5));
+        ManageTaskTool::new(manager.clone()).with_blocking_wait_limit(Duration::from_secs(5));
 
     let started = bash
         .execute(
@@ -2149,10 +2136,10 @@ async fn a_wait_that_finishes_quickly_stays_quiet() -> Result<(), Box<dyn Error>
         .await?;
     let id = task_id(&started)?.to_string();
 
-    let recording = recording_context("task_output", dir.path());
+    let recording = recording_context("manage_task", dir.path());
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 5000}),
+            serde_json::json!({"action": "wait", "task_id": id}),
             recording.ctx,
         )
         .await?;
@@ -2173,7 +2160,7 @@ async fn a_cancelled_wait_stops_watching_without_killing_the_task() -> Result<()
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -2183,14 +2170,11 @@ async fn a_cancelled_wait_stops_watching_without_killing_the_task() -> Result<()
         .await?;
     let id = task_id(&started)?.to_string();
 
-    let ctx = context("task_output", dir.path());
+    let ctx = context("manage_task", dir.path());
     let cancel = ctx.cancel.clone();
     let handle = tokio::spawn(async move {
         output
-            .execute(
-                serde_json::json!({"task_id": id, "block": true, "timeout": 30000}),
-                ctx,
-            )
+            .execute(serde_json::json!({"action": "wait", "task_id": id}), ctx)
             .await
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2216,7 +2200,7 @@ async fn a_non_blocking_check_never_reports_progress() -> Result<(), Box<dyn Err
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -2226,10 +2210,10 @@ async fn a_non_blocking_check_never_reports_progress() -> Result<(), Box<dyn Err
         .await?;
     let id = task_id(&started)?.to_string();
 
-    let recording = recording_context("task_output", dir.path());
+    let recording = recording_context("manage_task", dir.path());
     let polled = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
+            serde_json::json!({"action": "status", "task_id": id}),
             recording.ctx,
         )
         .await?;
@@ -2247,13 +2231,13 @@ async fn watching_an_unknown_task_still_fails_fast() -> Result<(), Box<dyn Error
     // The watch loop must not spin for the full timeout on a bad id.
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
-    let output = TaskOutputTool::new(manager);
+    let output = ManageTaskTool::new(manager);
 
     let started = std::time::Instant::now();
     let result = output
         .execute(
-            serde_json::json!({"task_id": "no-such-task", "block": true, "timeout": 30000}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": "no-such-task"}),
+            context("manage_task", dir.path()),
         )
         .await;
 
@@ -2277,7 +2261,7 @@ async fn a_released_task_explains_that_it_already_finished() -> Result<(), Box<d
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -2294,8 +2278,8 @@ async fn a_released_task_explains_that_it_already_finished() -> Result<(), Box<d
 
     let error = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "status", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await
         .err()
@@ -2367,7 +2351,7 @@ async fn a_released_stop_reports_the_finished_outcome() -> Result<(), Box<dyn Er
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -2384,8 +2368,8 @@ async fn a_released_stop_reports_the_finished_outcome() -> Result<(), Box<dyn Er
 
     let error = stop
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await
         .err()
@@ -2748,7 +2732,7 @@ async fn a_blocking_wait_is_visible_while_it_holds_the_turn() -> Result<(), Box<
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = Arc::new(TaskOutputTool::new(manager.clone()));
+    let output = Arc::new(ManageTaskTool::new(manager.clone()));
 
     let started = bash
         .execute(
@@ -2763,8 +2747,8 @@ async fn a_blocking_wait_is_visible_while_it_holds_the_turn() -> Result<(), Box<
     let dir_path = dir.path().to_path_buf();
     let handle = tokio::spawn(async move {
         tool.execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 600_000}),
-            context("task_output", &dir_path),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", &dir_path),
         )
         .await
     });
@@ -2791,7 +2775,7 @@ async fn releasing_a_wait_leaves_the_watched_task_running() -> Result<(), Box<dy
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = Arc::new(TaskOutputTool::new(manager.clone()));
+    let output = Arc::new(ManageTaskTool::new(manager.clone()));
 
     let started = bash
         .execute(
@@ -2806,8 +2790,8 @@ async fn releasing_a_wait_leaves_the_watched_task_running() -> Result<(), Box<dy
     let dir_path = dir.path().to_path_buf();
     let handle = tokio::spawn(async move {
         tool.execute(
-            serde_json::json!({"task_id": watched, "block": true, "timeout": 600_000}),
-            context("task_output", &dir_path),
+            serde_json::json!({"action": "wait", "task_id": watched}),
+            context("manage_task", &dir_path),
         )
         .await
     });
@@ -2837,7 +2821,7 @@ async fn a_released_wait_tells_the_model_to_stop_polling() -> Result<(), Box<dyn
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = Arc::new(TaskOutputTool::new(manager.clone()));
+    let output = Arc::new(ManageTaskTool::new(manager.clone()));
 
     let started = bash
         .execute(
@@ -2851,8 +2835,8 @@ async fn a_released_wait_tells_the_model_to_stop_polling() -> Result<(), Box<dyn
     let dir_path = dir.path().to_path_buf();
     let handle = tokio::spawn(async move {
         tool.execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 600_000}),
-            context("task_output", &dir_path),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", &dir_path),
         )
         .await
     });
@@ -2887,7 +2871,7 @@ async fn a_release_does_not_arm_the_next_wait() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = Arc::new(TaskOutputTool::new(manager.clone()));
+    let output = Arc::new(ManageTaskTool::new(manager.clone()));
 
     let started = bash
         .execute(
@@ -2903,8 +2887,8 @@ async fn a_release_does_not_arm_the_next_wait() -> Result<(), Box<dyn Error>> {
     // This wait therefore has to run to the task's own completion.
     let result = output
         .execute(
-            serde_json::json!({"task_id": id, "block": true, "timeout": 600_000}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(result.details["retrieval_status"], "success");
@@ -2919,7 +2903,7 @@ async fn a_non_blocking_poll_is_never_counted_as_waiting() -> Result<(), Box<dyn
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone());
+    let output = ManageTaskTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -2931,8 +2915,8 @@ async fn a_non_blocking_poll_is_never_counted_as_waiting() -> Result<(), Box<dyn
 
     let result = output
         .execute(
-            serde_json::json!({"task_id": id, "block": false}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "status", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(result.details["retrieval_status"], "not_ready");
@@ -3191,7 +3175,7 @@ async fn the_running_limit_tells_the_model_how_to_free_a_slot() -> Result<(), Bo
 
     let message = refused.ok_or("the running limit never engaged")?;
     assert!(message.contains("Too many running"), "got: {message}");
-    assert!(message.contains("task_stop"), "got: {message}");
+    assert!(message.contains("manage_task"), "got: {message}");
 
     manager
         .terminate_all_and_wait(Duration::from_secs(10))
@@ -3316,7 +3300,7 @@ async fn a_silent_task_wakes_the_wait_as_stalled_and_backs_off() -> Result<(), B
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone()).with_stall_policy(StallPolicy {
+    let output = ManageTaskTool::new(manager.clone()).with_stall_policy(StallPolicy {
         quiet: Duration::from_millis(200),
         hard_cap: Duration::from_secs(60),
     });
@@ -3332,8 +3316,8 @@ async fn a_silent_task_wakes_the_wait_as_stalled_and_backs_off() -> Result<(), B
     let waited = Instant::now();
     let first = output
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     let first_wait = waited.elapsed();
@@ -3348,7 +3332,7 @@ async fn a_silent_task_wakes_the_wait_as_stalled_and_backs_off() -> Result<(), B
     assert!(body.contains("looks stalled"), "got: {body}");
     assert!(body.contains("no output for"), "got: {body}");
     assert!(body.contains("still running"), "got: {body}");
-    assert!(body.contains("task_stop"), "got: {body}");
+    assert!(body.contains("manage_task"), "got: {body}");
     assert!(body.contains("Decide now"), "got: {body}");
     assert!(
         body.contains("start"),
@@ -3364,8 +3348,8 @@ async fn a_silent_task_wakes_the_wait_as_stalled_and_backs_off() -> Result<(), B
     let waited = Instant::now();
     let second = output
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     let second_wait = waited.elapsed();
@@ -3398,7 +3382,7 @@ async fn a_chatty_task_is_not_called_stalled_until_the_hard_cap() -> Result<(), 
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone()).with_stall_policy(StallPolicy {
+    let output = ManageTaskTool::new(manager.clone()).with_stall_policy(StallPolicy {
         quiet: Duration::from_secs(60),
         hard_cap: Duration::from_millis(400),
     });
@@ -3416,8 +3400,8 @@ async fn a_chatty_task_is_not_called_stalled_until_the_hard_cap() -> Result<(), 
 
     let result = output
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(result.details["retrieval_status"], "stalled");
@@ -3439,7 +3423,7 @@ async fn a_task_finishing_inside_the_quiet_window_is_a_plain_success() -> Result
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let output = TaskOutputTool::new(manager.clone()).with_stall_policy(StallPolicy {
+    let output = ManageTaskTool::new(manager.clone()).with_stall_policy(StallPolicy {
         quiet: Duration::from_secs(5),
         hard_cap: Duration::from_secs(60),
     });
@@ -3453,8 +3437,8 @@ async fn a_task_finishing_inside_the_quiet_window_is_a_plain_success() -> Result
     let id = task_id(&started)?.to_string();
     let result = output
         .execute(
-            serde_json::json!({"task_id": id}),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(result.details["retrieval_status"], "success");
@@ -3468,7 +3452,7 @@ fn stall_detection_is_on_by_default_and_runtime_owned() {
     // The thresholds are a runtime policy: the model cannot lengthen or disable
     // them through the schema, and the description tells it a stall can end a wait.
     let manager = Arc::new(ProcessManager::new());
-    let tool = TaskOutputTool::new(manager);
+    let tool = ManageTaskTool::new(manager);
     let schema = tool.parameters_schema();
     assert!(schema["properties"]["stall"].is_null());
     assert!(schema["properties"]["quiet"].is_null());
@@ -3485,7 +3469,7 @@ fn stall_detection_is_on_by_default_and_runtime_owned() {
 async fn schedule_timer_fires_and_queues_wakeup_notification() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
-    let tool = ScheduleTimerTool::new(manager.clone());
+    let tool = ScheduleTool::new(manager.clone());
 
     let result = tool
         .execute(
@@ -3494,7 +3478,7 @@ async fn schedule_timer_fires_and_queues_wakeup_notification() -> Result<(), Box
                 "prompt": "Check deployment status",
                 "cancel_on": "never"
             }),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let id = task_id(&result)?.to_string();
@@ -3540,7 +3524,7 @@ async fn schedule_timer_cancel_on_any_cancels_silently_when_shell_finishes(
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let timer_tool = ScheduleTimerTool::new(manager.clone());
+    let timer_tool = ScheduleTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -3564,7 +3548,7 @@ async fn schedule_timer_cancel_on_any_cancels_silently_when_shell_finishes(
                 "prompt": "Check stalled build",
                 "cancel_on": "any"
             }),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let timer_id = task_id(&scheduled)?.to_string();
@@ -3591,8 +3575,8 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let timer_tool = ScheduleTimerTool::new(manager.clone());
-    let stop_tool = TaskStopTool::new(manager.clone());
+    let timer_tool = ScheduleTool::new(manager.clone());
+    let stop_tool = ManageTaskTool::new(manager.clone());
 
     let s1 = bash
         .execute(
@@ -3623,7 +3607,7 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
                 "prompt": "Check s2",
                 "cancel_on": id2
             }),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let timer2_id = task_id(&t2)?.to_string();
@@ -3632,7 +3616,7 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
     let dup_any = timer_tool
         .execute(
             serde_json::json!({"duration_seconds": 60, "prompt": "dup", "cancel_on": "any"}),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await;
     assert!(dup_any.is_err());
@@ -3640,7 +3624,7 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
     let dup_id2 = timer_tool
         .execute(
             serde_json::json!({"duration_seconds": 60, "prompt": "dup", "cancel_on": id2}),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await;
     assert!(dup_id2.is_err());
@@ -3649,7 +3633,7 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
     let t_never = timer_tool
         .execute(
             serde_json::json!({"duration_seconds": 120, "prompt": "Unconditional", "cancel_on": "never"}),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let never_id = task_id(&t_never)?.to_string();
@@ -3681,8 +3665,8 @@ async fn schedule_timer_cancel_on_specific_task_id_and_overlap_rules() -> Result
     // Stopping timer via task_stop succeeds cleanly.
     let stopped = stop_tool
         .execute(
-            serde_json::json!({"task_id": never_id}),
-            context("task_stop", dir.path()),
+            serde_json::json!({"action": "kill", "task_id": never_id}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(stopped.details["kind"], "timer");
@@ -3740,7 +3724,7 @@ async fn idle_nudge_defers_while_schedule_timer_is_active_and_fires_after_cancel
     let manager = Arc::new(ProcessManager::new());
     manager.set_idle_nudge_duration(Some(Duration::from_millis(80)));
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let timer_tool = ScheduleTimerTool::new(manager.clone());
+    let timer_tool = ScheduleTool::new(manager.clone());
 
     let started = bash
         .execute(
@@ -3753,7 +3737,7 @@ async fn idle_nudge_defers_while_schedule_timer_is_active_and_fires_after_cancel
     let scheduled = timer_tool
         .execute(
             serde_json::json!({"duration_seconds": 60, "prompt": "explicit check", "cancel_on": "any"}),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let timer_id = task_id(&scheduled)?.to_string();
@@ -3851,8 +3835,8 @@ async fn task_list_and_user_origin_background_tasks_work() -> Result<(), Box<dyn
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let timer_tool = ScheduleTimerTool::new(manager.clone());
-    let list_tool = TaskListTool::new(manager.clone());
+    let timer_tool = ScheduleTool::new(manager.clone());
+    let list_tool = ManageTaskTool::new(manager.clone());
 
     let agent_task = bash
         .execute(
@@ -3879,13 +3863,16 @@ async fn task_list_and_user_origin_background_tasks_work() -> Result<(), Box<dyn
     let scheduled = timer_tool
         .execute(
             serde_json::json!({"duration_seconds": 300, "prompt": "check", "cancel_on": "any"}),
-            context("schedule_timer", dir.path()),
+            context("schedule", dir.path()),
         )
         .await?;
     let timer_id = task_id(&scheduled)?.to_string();
 
     let listed = list_tool
-        .execute(serde_json::json!({}), context("task_list", dir.path()))
+        .execute(
+            serde_json::json!({"action": "list"}),
+            context("manage_task", dir.path()),
+        )
         .await?;
     let body = text(&listed);
     assert!(body.contains(&agent_id), "got: {body}");
@@ -3894,8 +3881,8 @@ async fn task_list_and_user_origin_background_tasks_work() -> Result<(), Box<dyn
 
     let listed_all = list_tool
         .execute(
-            serde_json::json!({"include_recent": true}),
-            context("task_list", dir.path()),
+            serde_json::json!({"action": "list", "include_recent": true}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert!(text(&listed_all).contains(&user_summary.task_id));
@@ -3975,6 +3962,7 @@ async fn notification_lists_remaining_agent_tasks_at_drain_time_and_formats_comp
                     description: Some(desc),
                     origin: TaskOrigin::Agent,
                     tool_call_id: "call".into(),
+                    step_index: None,
                     cwd,
                     timeout: Duration::from_secs(30),
                     output_dir: out,
@@ -4058,6 +4046,7 @@ async fn blocking_task_output_yields_when_sibling_background_task_finishes(
                     description: Some(desc),
                     origin: TaskOrigin::Agent,
                     tool_call_id: "call".into(),
+                    step_index: None,
                     cwd,
                     timeout: Duration::from_secs(30),
                     output_dir: out,
@@ -4073,12 +4062,12 @@ async fn blocking_task_output_yields_when_sibling_background_task_finishes(
 
     let slow = spawn_bg("sleep 30", "Slow build").await?;
     let fast = spawn_bg("sleep 0.15; echo fast-ok", "Fast check").await?;
-    let tool = TaskOutputTool::new(manager.clone());
+    let tool = ManageTaskTool::new(manager.clone());
     let started = Instant::now();
     let result = tool
         .execute(
-            serde_json::json!({ "task_id": slow, "block": true }),
-            context("task_output", dir.path()),
+            serde_json::json!({"action": "wait", "task_id": slow}),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert!(
@@ -4121,6 +4110,7 @@ async fn notifications_sort_failures_first_defer_idle_nudge_mid_turn_and_coalesc
                     description: Some(desc),
                     origin: TaskOrigin::Agent,
                     tool_call_id: "call".into(),
+                    step_index: None,
                     cwd,
                     timeout: Duration::from_secs(30),
                     output_dir: out,
@@ -4192,6 +4182,7 @@ async fn foreground_bash_moves_to_background_when_sibling_task_finishes(
             description: Some("Sibling check".into()),
             origin: TaskOrigin::Agent,
             tool_call_id: "call-sibling".into(),
+            step_index: None,
             cwd: dir.path().to_path_buf(),
             timeout: Duration::from_secs(30),
             output_dir: dir.path().to_path_buf(),
@@ -4249,6 +4240,7 @@ async fn notification_lease_releases_on_drop_and_removes_on_ack() -> Result<(), 
             description: Some("Lease target".into()),
             origin: TaskOrigin::Agent,
             tool_call_id: "call-lease".into(),
+            step_index: None,
             cwd: dir.path().to_path_buf(),
             timeout: Duration::from_secs(30),
             output_dir: dir.path().to_path_buf(),
@@ -4322,9 +4314,12 @@ async fn daemon_tasks_do_not_block_turn_or_trigger_idle_nudge_or_watchdog(
     assert_eq!(manager.pending_notifications(), 0);
 
     // task_list still surfaces the daemon explicitly.
-    let list_tool = evotengine::tools::TaskListTool::new(manager.clone());
+    let list_tool = ManageTaskTool::new(manager.clone());
     let listed = list_tool
-        .execute(serde_json::json!({}), context("task_list", dir.path()))
+        .execute(
+            serde_json::json!({"action": "list"}),
+            context("manage_task", dir.path()),
+        )
         .await?;
     assert!(text(&listed).contains("[daemon/agent]"));
     assert_eq!(listed.details["tasks"][0]["is_daemon"], true);
@@ -4348,6 +4343,7 @@ async fn notification_timeout_emits_still_running_without_losing_completion(
             description: Some("Slow build".into()),
             origin: TaskOrigin::Agent,
             tool_call_id: "call-watchdog".into(),
+            step_index: None,
             cwd: dir.path().to_path_buf(),
             timeout: Duration::from_secs(30),
             output_dir: dir.path().to_path_buf(),
@@ -4425,15 +4421,13 @@ async fn waiting_for_input_detection_and_task_send_input_roundtrip() -> Result<(
     let summary = manager.summary(&task_id).ok_or("missing summary")?;
     assert_eq!(summary.waiting_for_input.as_deref(), Some("Proceed? [y/N]"));
 
-    let send_tool = evotengine::tools::TaskSendInputTool::new(manager.clone());
+    let send_tool = ManageTaskTool::new(manager.clone());
     let sent = send_tool
         .execute(
-            serde_json::json!({
-                "task_id": task_id,
-                "input": "yes\n",
+            serde_json::json!({"action": "send_input", "task_id": task_id, "input": "yes\n",
                 "close_stdin": true
             }),
-            context("task_send_input", dir.path()),
+            context("manage_task", dir.path()),
         )
         .await?;
     assert_eq!(sent.details["bytes_written"], 4);
@@ -4478,4 +4472,338 @@ fn input_prompt_detector_matches_interactive_prompts_and_rejects_logs() {
         detect_waiting_for_input("Listening on http://127.0.0.1:3000", true),
         None
     );
+}
+
+#[tokio::test]
+async fn step_linked_short_task_ids_enforce_session_scope_and_exact_matching(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::for_session("sess-alpha"));
+    manager.sync_step_floor(100);
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let output_tool = ManageTaskTool::new(manager.clone());
+    let stop_tool = ManageTaskTool::new(manager.clone());
+    let timer_tool = ScheduleTool::new(manager.clone());
+
+    let mut ctx_102 = context("bash", dir.path());
+    ctx_102.step_index = Some(102);
+    let launched = bash
+        .execute(
+            serde_json::json!({ "command": "sleep 30", "run_in_background": true }),
+            ctx_102,
+        )
+        .await?;
+    assert_eq!(task_id(&launched)?, "task-102");
+    assert_eq!(launched.details["step_index"], 102);
+    assert!(launched.details["output_path"]
+        .as_str()
+        .unwrap_or_default()
+        .ends_with("task-102-bash-output.txt"));
+
+    // Qualified `<session_id>/task-<step>` resolves cleanly for the same session
+    // and reports Last progress while running.
+    let status = output_tool
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "sess-alpha/task-102"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
+    let status_text = text(&status);
+    assert!(status_text.contains("Task ID: task-102"), "{status_text}");
+    assert!(status_text.contains("Last progress:"), "{status_text}");
+    assert_eq!(status.details["step_index"], 102);
+
+    // Foreign session scope is rejected explicitly.
+    let foreign = output_tool
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "sess-beta/task-102"}),
+            context("manage_task", dir.path()),
+        )
+        .await
+        .expect_err("foreign session task ID should be rejected");
+    assert!(
+        foreign
+            .to_string()
+            .contains("belongs to a different session"),
+        "{foreign}"
+    );
+
+    // `task-10` must NEVER prefix-match `task-102`.
+    let not_prefix = stop_tool
+        .execute(
+            serde_json::json!({"action": "kill", "task_id": "task-10" }),
+            context("manage_task", dir.path()),
+        )
+        .await
+        .expect_err("task-10 must not prefix-match task-102");
+    assert!(
+        not_prefix
+            .to_string()
+            .contains("No background task found with ID: task-10"),
+        "{not_prefix}"
+    );
+    assert!(manager.snapshot("task-102").is_some());
+
+    // Out-of-range step index gives a clear trajectory-aware diagnostic.
+    let future = output_tool
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "task-9999"}),
+            context("manage_task", dir.path()),
+        )
+        .await
+        .expect_err("non-existent future step should fail");
+    assert!(
+        future.to_string().contains("non-existent step index 9999"),
+        "{future}"
+    );
+
+    // Timer binds cleanly to `task-102` and preserves the full short ID in preview.
+    let mut timer_ctx = context("schedule", dir.path());
+    timer_ctx.step_index = Some(103);
+    let timer_params = serde_json::json!({
+        "duration_seconds": 60,
+        "prompt": "Check build",
+        "cancel_on": "task-102"
+    });
+    assert_eq!(
+        timer_tool.preview_command(&timer_params).as_deref(),
+        Some("1m timer (cancel on task-102)")
+    );
+    let timer = timer_tool.execute(timer_params, timer_ctx).await?;
+    assert_eq!(task_id(&timer)?, "task-103");
+    assert_eq!(timer.details["step_index"], 103);
+
+    let _ = manager.stop("task-103").await;
+    let _ = manager.stop("task-102").await;
+    Ok(())
+}
+
+#[test]
+fn task_id_helpers_format_parse_and_preserve_short_step_ids() {
+    use evotengine::tools::format_local_task_id;
+    use evotengine::tools::format_scoped_task_id;
+    use evotengine::tools::parse_local_task_id;
+    use evotengine::tools::parse_task_id;
+    use evotengine::tools::short_task_id;
+
+    assert_eq!(format_local_task_id(42), "task-42");
+    assert_eq!(format_scoped_task_id("sess-1", 42), "sess-1/task-42");
+    assert_eq!(parse_local_task_id("task-42"), Some(42));
+    assert_eq!(parse_local_task_id(" task-5385 "), Some(5385));
+    assert_eq!(parse_local_task_id("task-0"), None);
+    assert_eq!(parse_local_task_id("task-"), None);
+    assert_eq!(parse_local_task_id("task-+1"), None);
+    assert_eq!(parse_local_task_id("38d5f299-ea7e"), None);
+    assert_eq!(parse_task_id("sess-1/task-42"), (Some("sess-1"), "task-42"));
+    assert_eq!(parse_task_id("task-42"), (None, "task-42"));
+    assert_eq!(short_task_id("task-5385"), "task-5385");
+    assert_eq!(short_task_id("task-123456"), "task-123456");
+    assert_eq!(short_task_id("sess-abc/task-123456"), "task-123456");
+    assert_eq!(
+        short_task_id("38d5f299-ea7e-4c3d-b24f-aa704129d831"),
+        "38d5f299"
+    );
+}
+
+#[test]
+fn cron_schedule_parses_standard_expressions_macros_and_deterministic_jitter() {
+    use chrono::Local;
+    use chrono::TimeZone;
+    use evotengine::tools::format_cron_label;
+    use evotengine::tools::process::deterministic_jitter;
+    use evotengine::tools::CronSchedule;
+
+    let every5 = CronSchedule::parse("*/5 * * * *").expect("valid */5 cron");
+    let base = Local.with_ymd_and_hms(2026, 6, 15, 10, 2, 30).unwrap();
+    let next = every5.next_after(base).expect("next fire");
+    assert_eq!(next.format("%H:%M:%S").to_string(), "10:05:00");
+    assert_eq!(format_cron_label("*/5 * * * *"), "cron (every 5m)");
+    assert_eq!(format_cron_label("0 * * * *"), "cron (hourly)");
+    assert_eq!(format_cron_label("0 9 * * *"), "cron (0 9 * * *)");
+
+    let hourly = CronSchedule::parse("@hourly").expect("@hourly macro");
+    let next_h = hourly.next_after(base).expect("next hourly");
+    assert_eq!(next_h.format("%H:%M:%S").to_string(), "11:00:00");
+
+    assert!(CronSchedule::parse("bad cron").is_err());
+    assert!(CronSchedule::parse("61 * * * *").is_err());
+    assert!(CronSchedule::parse("*/0 * * * *").is_err());
+
+    let j1 = deterministic_jitter("task-42", 300);
+    let j2 = deterministic_jitter("task-42", 300);
+    assert_eq!(j1, j2);
+    assert!(j1 <= Duration::from_secs(30));
+    assert!(deterministic_jitter("task-42", 86_400) <= Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn schedule_tool_supports_session_cron_daemon_semantics_and_persistence_restore(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let saved = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let saved_ref = saved.clone();
+
+    let manager = Arc::new(ProcessManager::for_session("sess-cron"));
+    manager.set_schedule_persister(Arc::new(move |items| {
+        *saved_ref.lock() = items;
+    }));
+    let schedule = ScheduleTool::new(manager.clone());
+    let manage = ManageTaskTool::new(manager.clone());
+
+    // Reject both duration_seconds and cron, or neither.
+    assert!(schedule
+        .execute(
+            serde_json::json!({"duration_seconds": 10, "cron": "*/5 * * * *", "prompt": "x"}),
+            context("schedule", dir.path()),
+        )
+        .await
+        .is_err());
+    assert!(schedule
+        .execute(
+            serde_json::json!({"prompt": "x"}),
+            context("schedule", dir.path()),
+        )
+        .await
+        .is_err());
+
+    // Active (non-daemon) cron holds the session active until killed.
+    let mut ctx_active = context("schedule", dir.path());
+    ctx_active.step_index = Some(21);
+    let active_cron = schedule
+        .execute(
+            serde_json::json!({
+                "cron": "*/5 * * * *",
+                "prompt": "Check CI status",
+                "max_iterations": 3,
+                "is_daemon": false
+            }),
+            ctx_active,
+        )
+        .await?;
+    assert_eq!(task_id(&active_cron)?, "task-21");
+    assert_eq!(active_cron.details["kind"], "cron");
+    assert!(manager.has_running_agent_tasks());
+
+    // Daemon cron does not hold the task active once the non-daemon cron is killed.
+    let mut ctx_daemon = context("schedule", dir.path());
+    ctx_daemon.step_index = Some(22);
+    let daemon_cron = schedule
+        .execute(
+            serde_json::json!({
+                "cron": "0 9 * * *",
+                "prompt": "Daily standup check",
+                "is_daemon": true,
+                "exact_timing": true
+            }),
+            ctx_daemon,
+        )
+        .await?;
+    assert_eq!(task_id(&daemon_cron)?, "task-22");
+    assert_eq!(saved.lock().len(), 2);
+
+    // Listing shows both crons, and list rejects task_id/input.
+    let listed = manage
+        .execute(
+            serde_json::json!({"action": "list"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
+    let list_text = text(&listed);
+    assert!(list_text.contains("[cron] task-21"), "{list_text}");
+    assert!(list_text.contains("[cron/daemon] task-22"), "{list_text}");
+    assert!(manage
+        .execute(
+            serde_json::json!({"action": "list", "task_id": "task-21"}),
+            context("manage_task", dir.path()),
+        )
+        .await
+        .is_err());
+    assert!(manage
+        .execute(
+            serde_json::json!({"action": "status", "task_id": "task-21", "input": "nope"}),
+            context("manage_task", dir.path()),
+        )
+        .await
+        .is_err());
+
+    // Killing the non-daemon cron leaves only the daemon cron, so has_running_agent_tasks becomes false.
+    let killed = manage
+        .execute(
+            serde_json::json!({"action": "kill", "task_id": "task-21"}),
+            context("manage_task", dir.path()),
+        )
+        .await?;
+    assert!(text(&killed).contains("Cron task-21"), "{}", text(&killed));
+    assert!(!manager.has_running_agent_tasks());
+
+    // Persisted schedules now contain only the surviving daemon cron; restoring
+    // into a fresh ProcessManager brings `task-22` back alive.
+    let persisted = manager.active_persisted_schedules();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].task_id, "task-22");
+
+    let restored_mgr = Arc::new(ProcessManager::for_session("sess-cron"));
+    assert_eq!(restored_mgr.restore_schedules(persisted), 1);
+    let snap = restored_mgr
+        .snapshot("task-22")
+        .ok_or("restored cron missing")?;
+    assert_eq!(snap.kind, TaskKind::Cron);
+    assert!(snap.is_daemon);
+    assert_eq!(snap.cron_expression.as_deref(), Some("0 9 * * *"));
+
+    let _ = manager.stop("task-22").await;
+    let _ = restored_mgr.stop("task-22").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_nudger_defers_while_shell_actively_prints_and_defers_for_cron(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let manager = Arc::new(ProcessManager::new());
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(120)));
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let schedule = ScheduleTool::new(manager.clone());
+
+    // Start a quiet shell + a cron: idle nudger must defer while cron is active.
+    let started = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&started)?.to_string();
+    let cron = schedule
+        .execute(
+            serde_json::json!({"cron": "*/5 * * * *", "prompt": "check"}),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    let cron_id = task_id(&cron)?.to_string();
+
+    manager.maybe_start_idle_nudge();
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    assert_eq!(
+        manager.pending_notifications(),
+        0,
+        "idle nudger must defer while a cron is parked"
+    );
+
+    // Once the cron is cancelled, the idle nudger fires on the next idle window.
+    let _ = manager.stop(&cron_id).await;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while manager.pending_notifications() == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let notices = manager.take_notifications();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("<task-id>idle-nudge</task-id>"),
+        "{notices:?}"
+    );
+
+    let _ = manager.stop(&shell_id).await;
+    Ok(())
 }

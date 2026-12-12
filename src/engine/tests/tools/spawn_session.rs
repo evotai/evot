@@ -10,8 +10,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use evotengine::tools::BashTool;
+use evotengine::tools::ManageTaskTool;
 use evotengine::tools::ProcessManager;
-use evotengine::tools::TaskStopTool;
 use evotengine::types::AgentTool;
 
 use super::background_process::context;
@@ -67,7 +67,7 @@ async fn stopping_a_task_kills_its_grandchildren() -> Result<(), Box<dyn Error>>
     let dir = tempfile::tempdir()?;
     let manager = Arc::new(ProcessManager::new());
     let bash = BashTool::new().with_process_manager(manager.clone());
-    let stop = TaskStopTool::new(manager.clone());
+    let stop = ManageTaskTool::new(manager.clone());
     let marker = dir.path().join("grandchild.pid");
 
     let started = bash
@@ -95,8 +95,8 @@ async fn stopping_a_task_kills_its_grandchildren() -> Result<(), Box<dyn Error>>
     };
 
     stop.execute(
-        serde_json::json!({"task_id": id}),
-        context("task_stop", dir.path()),
+        serde_json::json!({"action": "kill", "task_id": id}),
+        context("manage_task", dir.path()),
     )
     .await?;
 

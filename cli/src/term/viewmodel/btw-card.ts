@@ -15,6 +15,7 @@ const RAIL_WIDTH = 4
 export interface BtwCardOptions {
   /** Terminal height used to cap the card so expanding never pushes the composer off screen. */
   readonly rows?: number
+  readonly maxRows?: number
 }
 
 function wrapPlainLines(text: string, width: number): string[] {
@@ -87,5 +88,10 @@ export function buildBtwCardBlocks(
   footerParts.push(state.status === 'loading' ? 'Esc to cancel' : 'Enter/Esc to dismiss')
   lines.push(line(rail(), dim(footerParts.join(' · '))))
 
-  return [block(lines, 1)]
+  const limit = options.maxRows
+  if (limit === undefined || limit >= lines.length + 1) return [block(lines, 1)]
+  // The side question owns Esc even on a very short screen. Keep its header
+  // visible; sacrifice padding and optional answer rows before the controls.
+  if (limit <= 1) return [block([lines[0]!])]
+  return [block([...lines.slice(0, limit - 1), lines.at(-1)!])]
 }

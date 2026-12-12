@@ -17,7 +17,7 @@ import type { Hint } from '../../../ui/key-hints.js'
 import type { SelectorItem, SelectorState } from '../../../ui/selector.js'
 import { createAppSelectorState } from '../../../ui/selector-identity.js'
 import { clipDisplayText, formatElapsed } from '../../../ui/format.js'
-import { taskCommandLabel, taskDirectory, taskTitle } from '../../../render/task-label.js'
+import { shortTaskId, taskCommandLabel, taskDirectory, taskTitle } from '../../../render/task-label.js'
 import type { UIToolCall } from '../../../render/message-types.js'
 
 export function backgroundChipLabel(count:number) { return `${count} background ${count === 1 ? 'shell' : 'shells'} running` }
@@ -120,6 +120,24 @@ export function formatStatusDetail(process: BackgroundProcess): string {
           : `cancelled · ${elapsed}`
     }
   }
+  if (process.kind === 'cron') {
+    const nextIn = process.next_fire_at_ms ? Math.max(0, process.next_fire_at_ms - Date.now()) : 0
+    switch (process.status) {
+      case 'running':
+      case 'running_foreground': {
+        const role = process.is_daemon ? 'daemon' : 'running'
+        return nextIn > 0 ? `${role} · next ${formatElapsed(nextIn)}` : `${role} · ${elapsed}`
+      }
+      case 'completed':
+        return `completed · ${elapsed}`
+      case 'failed':
+        return `failed · ${elapsed}`
+      case 'killed':
+        return process.stopped_by_user
+          ? `cancelled by user · ${elapsed}`
+          : `cancelled · ${elapsed}`
+    }
+  }
   const exit = process.exit_code === null ? '' : `exit ${process.exit_code} · `
   switch (process.status) {
     case 'running':
@@ -181,20 +199,17 @@ export const QUIET_NOTICE_MS = 60_000
  */
 export function awaitedTaskIds(calls: readonly UIToolCall[]): string[] {
   return calls
-    .filter(call => call.status === 'running'
-      && ['task_output', 'taskoutput'].includes(call.name.toLowerCase())
-      && call.args?.block !== false
-      && typeof call.args?.task_id === 'string')
+    .filter(call => {
+      if (call.status !== 'running' || typeof call.args?.task_id !== 'string') return false
+      const n = call.name.toLowerCase()
+      if (n === 'manage_task' || n === 'managetask') return call.args?.action === 'wait'
+      return (n === 'task_output' || n === 'taskoutput') && call.args?.block !== false
+    })
     .map(call => call.args.task_id as string)
 }
 
-/**
- * The command column beside a title. With a description as the title, the
- * command follows it; a command title already is the command, so only a `cd`
- * into another directory adds anything.
- */
 function panelCommandDetail(process: BackgroundProcess): string | undefined {
-  if (process.kind === 'timer') return undefined
+  if (process.kind === 'timer' || process.kind === 'cron') return undefined
   const dir = taskDirectory(process.command, process.cwd)
   const where = dir ? `in ${dir}` : ''
   if (!process.description?.trim()) return where || undefined
@@ -210,7 +225,7 @@ function panelStatus(process: BackgroundProcess, awaited: boolean): SelectorItem
 
 /** The last output line under a row, plus how long the task has been silent. */
 export function formatPanelActivity(lastLine: string | undefined, process: BackgroundProcess): string | undefined {
-  if (process.kind === 'timer') {
+  if (process.kind === 'timer' || process.kind === 'cron') {
     const prompt = process.timer_prompt?.replace(/\s+/g, ' ').trim()
     return prompt || undefined
   }
@@ -362,28 +377,22 @@ export function decideBackgroundPanelAction(
 export function focusedPanelTarget(
   state: SelectorState,
   processes: BackgroundProcess[],
-): { id: string; live: boolean; kind?: 'shell' | 'timer' } | null {
+): { id: string; live: boolean; kind?: 'shell' | 'timer' | 'cron' } | null {
   const id = state.items[state.focusIndex]?.id
   if (!id) return null
   const process = processes.find(candidate => candidate.task_id === id)
   return { id, live: process ? isLiveStatus(process.status) : false, kind: process?.kind ?? 'shell' }
 }
 
-/**
- * Footer hints for the panel, matching the gestures that are live right now.
- *
- * Every entry is conditional on being usable: `↑/↓ to select` needs a row to
- * move onto, `x to stop` needs the focused row to be running, and
- * `X to stop all` only earns its place when more than one live task exists.
- */
 export function backgroundPanelHints(
-  focused: { id: string; live: boolean; kind?: 'shell' | 'timer' } | null,
+  focused: { id: string; live: boolean; kind?: 'shell' | 'timer' | 'cron' } | null,
   runningCount: number,
 ): Hint[] {
+  const isSchedule = focused?.kind === 'timer' || focused?.kind === 'cron'
   return [
     ...(focused ? [{ keys: ['up', 'down'], action: 'select' } satisfies Hint] : []),
-    ...(focused ? [{ keys: 'enter', action: focused.kind === 'timer' ? 'view details' : 'view output' } satisfies Hint] : []),
-    ...(focused?.live ? [{ keys: 'x', action: focused.kind === 'timer' ? 'cancel' : 'stop' } satisfies Hint] : []),
+    ...(focused ? [{ keys: 'enter', action: isSchedule ? 'view details' : 'view output' } satisfies Hint] : []),
+    ...(focused?.live ? [{ keys: 'x', action: isSchedule ? 'cancel' : 'stop' } satisfies Hint] : []),
     ...(runningCount > 1 ? [{ keys: 'X', action: 'stop all' } satisfies Hint] : []),
     { keys: 'escape', action: 'close' },
   ]
@@ -392,10 +401,10 @@ export function backgroundPanelHints(
 /** Output lines shown in the live tail view. */
 export const OUTPUT_TAIL_LINES = 200
 
-/** The dedicated, full-width live detail/output view of one task or timer. */
+/** The dedicated, full-width live detail/output view of one task, timer, or cron. */
 export interface BackgroundOutputState {
   taskId: string
-  kind: 'shell' | 'timer'
+  kind: 'shell' | 'timer' | 'cron'
   status: BackgroundProcess['status']
   /** Status row text after the mark: `running · 3s`. */
   statusDetail: string
@@ -415,7 +424,7 @@ export interface BackgroundOutputState {
 function describeTimerCondition(condition: string | null | undefined): string {
   if (!condition || condition === 'never') return 'never (always fires unless cancelled)'
   if (condition === 'any') return 'any background task completion'
-  return `task ${condition.slice(0, 8)} completion`
+  return `task ${shortTaskId(condition)} completion`
 }
 
 /** Build the dedicated, full-width detail/output view for one task or timer. */
@@ -424,7 +433,11 @@ export function createBackgroundOutputState(
   output: string,
   returnToPrompt = false,
 ): BackgroundOutputState {
-  const kind: 'shell' | 'timer' = process.kind === 'timer' ? 'timer' : 'shell'
+  const kind: 'shell' | 'timer' | 'cron' = process.kind === 'timer'
+    ? 'timer'
+    : process.kind === 'cron'
+      ? 'cron'
+      : 'shell'
   if (kind === 'timer') {
     const started = formatTaskTimestamp(process.started_at_ms)
     const firesAt = process.started_at_ms && process.timer_duration_ms
@@ -444,6 +457,31 @@ export function createBackgroundOutputState(
       kind,
       status: process.status,
       statusDetail,
+      metaLines,
+      notices: [],
+      body: ['Wakeup prompt', ...promptLines],
+      hints: backgroundOutputHints(process, returnToPrompt),
+      returnToPrompt,
+    }
+  }
+  if (kind === 'cron') {
+    const started = formatTaskTimestamp(process.started_at_ms)
+    const nextAt = process.next_fire_at_ms
+      ? formatTaskClock(process.next_fire_at_ms).replace(/^\[|\]$/g, '')
+      : ''
+    const iters = process.cron_iterations ?? 0
+    const iterText = process.cron_max_iterations ? `${iters}/${process.cron_max_iterations}` : `${iters}`
+    const metaLines: string[] = [
+      ...(process.cron_expression ? [`Schedule:   ${process.cron_expression} (${process.is_daemon ? 'daemon' : 'active'})`] : []),
+      ...(started ? [`Started:    ${started}${nextAt && isLiveStatus(process.status) ? ` (next at ${nextAt})` : ''}`] : []),
+      `Iterations: ${iterText}`,
+    ]
+    const promptLines = sanitizeTerminalOutput(process.timer_prompt ?? '(no prompt)').split('\n')
+    return {
+      taskId: process.task_id,
+      kind,
+      status: process.status,
+      statusDetail: formatStatusDetail(process),
       metaLines,
       notices: [],
       body: ['Wakeup prompt', ...promptLines],
@@ -478,14 +516,16 @@ export function createBackgroundOutputState(
 
 /** Hints describe only actions available on this task. */
 export function backgroundOutputHints(process: BackgroundProcess, returnToPrompt = false): Hint[] {
-  const isTimer = process.kind === 'timer'
+  const isSchedule = process.kind === 'timer' || process.kind === 'cron'
   return [
-    ...(!isTimer ? [
+    ...(!isSchedule ? [
       { keys: ['up', 'down'], action: 'scroll' } satisfies Hint,
       { keys: ['pgup', 'pgdn'], action: 'page' } satisfies Hint,
       { keys: ['home', 'end'], action: 'top/end' } satisfies Hint,
     ] : []),
-    ...(isLiveStatus(process.status) ? [{ keys: 'x', action: isTimer ? 'cancel timer' : 'stop' } satisfies Hint] : []),
+    ...(isLiveStatus(process.status)
+      ? [{ keys: 'x', action: process.kind === 'cron' ? 'cancel cron' : process.kind === 'timer' ? 'cancel timer' : 'stop' } satisfies Hint]
+      : []),
     { keys: 'escape', action: returnToPrompt ? 'close' : 'back' },
   ]
 }

@@ -147,13 +147,9 @@ impl AgentTool for BashTool {
 
     fn description(&self) -> &str {
         if self.background_enabled && self.foreground_wait.is_some() {
-            "Execute a bash command. Commands start in the foreground and move to the background when the host's foreground-wait limit or timeout elapses, or the user requests it. They keep running. Use run_in_background only for intentionally independent work. Use {{task_stop}} to actually stop a task."
+            "Execute a bash command. Commands start in the foreground and move to the background when the host's foreground-wait limit or timeout elapses, or the user requests it. They keep running. Use run_in_background only for intentionally independent work. Use {{manage_task}}(action=\"kill\") to actually stop a task."
         } else if self.background_enabled {
-            // `{{task_stop}}` resolves here because descriptions pass through
-            // `resolve_tool_refs`. The schema below and BACKGROUND_GUIDANCE do
-            // not, so those must keep literal names or the model would be shown
-            // a raw `{{...}}`.
-            "Execute a bash command. Short commands return normally. A long command holds the turn until it finishes, its timeout elapses, or the user moves it to the background; none of these stop it. Set run_in_background to return immediately. Use {{task_stop}} to actually stop one."
+            "Execute a bash command. Short commands return normally. A long command holds the turn until it finishes, its timeout elapses, or the user moves it to the background; none of these stop it. Set run_in_background to return immediately. Use {{manage_task}}(action=\"kill\") to actually stop one."
         } else {
             "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). The timeout parameter is the command's hard runtime limit."
         }
@@ -178,12 +174,8 @@ impl AgentTool for BashTool {
             // Code's stance that blocking is a misuse; it is not, it is what the
             // tool exists for.
             vec![
-                "Start ordinary commands in the foreground. Reserve `run_in_background: true` for explicitly independent work, not merely commands expected to take time. Read the returned output path to check progress, or call {{task_output}} once to wait when a later step needs the result. Never poll a task with sleep loops or repeated {{task_output}} calls.",
+                "Start ordinary commands in the foreground. Reserve `run_in_background: true` for explicitly independent work, not merely commands expected to take time. Check progress with {{manage_task}}(action=\"status\") or Read on the output path, or call {{manage_task}}(action=\"wait\") once when a later step needs the result. Never poll a task with sleep loops or repeated {{manage_task}} calls.",
                 "Describe each command's subject and purpose in `description`. Background <task-notification> events report results, not new user requests. Match them to existing work using their task ID and description, while respecting the user's current request.",
-                // A notification often arrives as the only input of its turn.
-                // Without this, a model reads it as something to acknowledge,
-                // replies "received", and ends the turn with the original task
-                // half done; the user then has to type "continue" to restart it.
                 "A turn that opens with a <task-notification> is the original task resuming, not a prompt to acknowledge. Read the result and carry the task through its remaining steps right away. Stop only when the whole task is done or genuinely blocked, and say so; never end the turn with a bare acknowledgement while work remains.",
             ]
         } else {
@@ -209,7 +201,7 @@ impl AgentTool for BashTool {
                 // sentence would be a lie in whichever half it did not describe,
                 // and "it is never killed" is the more dangerous lie to tell.
                 "description": if self.background_enabled {
-                    "Deadline in seconds for bounding command execution (default 600, max 1800). When it elapses the command is handed back alive as a background task rather than killed, so it remains available to collect. No effect with run_in_background. Use task_stop to actually stop one."
+                    "Deadline in seconds for bounding command execution (default 600, max 1800). When it elapses the command is handed back alive as a background task rather than killed, so it remains available to collect. No effect with run_in_background. Use manage_task(action=\"kill\") to actually stop one."
                 } else {
                     "Hard runtime limit in seconds (default 600, max 1800). The command is killed when it elapses, so set it above the time the command legitimately needs."
                 }
@@ -221,7 +213,7 @@ impl AgentTool for BashTool {
                     "run_in_background".into(),
                     serde_json::json!({
                         "type": "boolean",
-                        "description": "Start the command and return a background task ID immediately. Multiple independent background commands may run concurrently; use task_list, task_output, task_send_input, or task_stop to inspect or manage them."
+                        "description": "Start the command and return a background task ID immediately. Multiple independent background commands may run concurrently; use manage_task to list, check status, wait, send input, or kill them."
                     }),
                 );
                 properties.insert(
@@ -326,6 +318,7 @@ impl AgentTool for BashTool {
                 description: params["description"].as_str().map(str::to_string),
                 origin: TaskOrigin::Agent,
                 tool_call_id: ctx.tool_call_id.clone(),
+                step_index: ctx.step_index,
                 cwd,
                 timeout,
                 output_dir,
@@ -551,6 +544,7 @@ fn background_result(
         content: vec![Content::Text { text }],
         details: serde_json::json!({
             "task_id": snapshot.task_id,
+            "step_index": snapshot.step_index,
             "status": "running",
             "backgrounded": true,
             "background_reason": reason,
@@ -648,14 +642,14 @@ fn background_lede(reason: BackgroundReason, waited: Option<Duration>) -> String
 /// backgrounded, so polling this way nests the very problem it tries to solve.
 const BACKGROUND_GUIDANCE: &str = concat!(
     "You will be notified when it completes. ",
-    "To check progress without waiting, use Read on the output path. ",
-    "When a later step cannot proceed without this command's result, call task_output to wait for it ",
+    "To check progress without waiting, use manage_task(action=\"status\") or Read on the output path. ",
+    "When a later step cannot proceed without this command's result, call manage_task(action=\"wait\") ",
     "before that step: it holds the turn until the task ends, so the user cannot be answered meanwhile. ",
     "When nothing you can do next depends on it, carry on with other work or end your turn — ",
     "the result reaches you on its own once the task finishes. ",
-    "Either way, do not poll: no sleep loops, and no repeated task_output calls to watch it progress. ",
+    "Either way, do not poll: no sleep loops, and no repeated manage_task calls to watch it progress. ",
     "Never treat a started task as a passed one. ",
-    "Use task_stop to terminate it.",
+    "Use manage_task(action=\"kill\") to terminate it.",
 );
 
 fn completed_result(

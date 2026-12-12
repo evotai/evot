@@ -52,10 +52,6 @@ export interface PromptVMInput extends PromptFooterVM {
   busy?: boolean
   /** Prompts waiting to reach the running turn. The placeholder points at their management shortcut. */
   queuedCount?: number
-  /** A `/loop` is parked between ticks. The placeholder then says the loop
-   *  is still steerable: a plain message runs now, `/loop <interval>` changes
-   *  the pace, `esc` ends it. */
-  loopParked?: boolean
 }
 
 export interface PromptLayoutOptions {
@@ -121,7 +117,7 @@ function topLabels(modes: string[], modeHex: string, overflow: string | undefine
  */
 function composerGuidance(input: PromptVMInput): ComposerGuidance {
   return input.guidance ?? resolveComposerGuidance({
-    interaction: resolveRunInteraction({ active: input.busy ?? false, owner: null, loopParked: input.loopParked }),
+    interaction: resolveRunInteraction({ active: input.busy ?? false, owner: null }),
     mode: input.logMode ? 'log' : 'normal',
     queuedCount: input.queuedCount,
   })

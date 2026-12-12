@@ -34,15 +34,11 @@ test('finite model identifiers take precedence over path-like spelling without a
   expect(shown).toEqual(['tests/model-one'])
 })
 
-test('validation rejects invented entities and invalid intervals without executing anything', () => {
+test('validation rejects invented entities without executing anything', () => {
   expect(validCommandInput('/model local:fast', inventory)).toBe(true)
   expect(validCommandInput('/model invented', inventory)).toBe(false)
   expect(validCommandInput('/resume 01234567', inventory)).toBe(true)
   expect(validCommandInput('/resume abcdef12', inventory)).toBe(false)
   expect(validCommandInput('/resume fix tests', inventory)).toBe(true)
-  expect(validCommandInput('/loop 0s check CI', inventory)).toBe(false)
-  expect(validCommandInput('/loop 2h check CI', inventory)).toBe(false)
-  expect(validCommandInput('/loop 5m check CI', inventory)).toBe(true)
-  expect(validCommandInput('/loop status', inventory)).toBe(true)
   expect(validCommandInput('ordinary prose', inventory)).toBe(true)
 })

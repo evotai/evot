@@ -10,7 +10,6 @@ import { assistantToolCalls } from './assistant-content.js'
 import { MODEL_SWITCH_TOOL } from '../../../render/model-switch.js'
 import { observeModelSwitch, type PendingModelSwitch } from './model-switch.js'
 import { assistantMessageToOutputLines } from '../../../render/assistant.js'
-import { splitTrailingWork } from '../../../render/tool-group.js'
 import { applyEvent } from './reducer.js'
 import type { AppState } from './state.js'
 import { isKnownRunEvent, type KnownRunEvent, type RunEvent } from '../../../native/contracts/query-event.js'
@@ -41,13 +40,6 @@ export interface StreamMachineState {
   /** Cards for a failed attempt the engine is retrying, held until the next
    *  attempt settles. See `holdsDeferredRetry`. */
   deferredRetry: DeferredRetry | null
-  /**
-   * Display-only tail of settled turns: the calls after the last reply, still
-   * open so the next turn's calls join the same card (agy `GroupSteps`). The
-   * live region shows them before the streaming message; any commit releases
-   * them first (`releaseHeldWork`). Renumbered below the live message's indexes.
-   */
-  heldWork: UIAssistantBlock[]
 }
 
 /** Scrollback for one failed-and-retried attempt: the `✗` card, the discarded
@@ -115,7 +107,6 @@ export function createStreamMachineState(appState: AppState, spinnerState: Spinn
     lastLlmErrorMessage: null,
     sessionRevokedHandled: false,
     deferredRetry: null,
-    heldWork: [],
   }
 }
 
@@ -438,7 +429,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     const hasToolCalls = state.appState.currentAssistantContent.some(block => block.type === 'tool_call')
     const flushed = hasToolCalls
       ? { state, lines: [] as OutputLine[], expandedLines: undefined }
-      : flushStreaming(state, 'hold')
+      : flushStreaming(state)
     state = {
       ...flushed.state,
       activeLlmCall: false,
@@ -466,7 +457,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   if (event.kind === 'turn_started') {
     // A normal turn starts after the previous assistant_completed flush. This
     // is only a fallback for interrupted or synthetic event sequences.
-    const flushed = flushStreaming(state, 'hold')
+    const flushed = flushStreaming(state)
     state = {
       ...flushed.state,
       spinnerState: { ...flushed.state.spinnerState, streaming: false },
@@ -553,10 +544,10 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       commitLines.push(...lines)
       noticeLines.push(...lines.map(line => ({ ...line, kind: 'system' as const })))
     }
-    rerenderStatus = true
+    rerenderStatus ||= !!spill || state.appState !== prev.appState
   }
 
-  if (event.kind === 'tool_finished') {
+  if (event.kind === 'tool_finished' && state.appState !== prev.appState) {
     const toolCalls = assistantToolCalls(state.appState.currentAssistantContent)
     // Prefer a still-running tool. A decoded queued call has not started yet,
     // so fall back to preparing (engine-side work before the next step) rather
@@ -574,16 +565,12 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     if (toolCalls.length > 0 && toolCalls.every(call => call.status === 'done' || call.status === 'error')) {
       const call = toolCalls.find(call => call.name === MODEL_SWITCH_TOOL && call.status === 'done')
       if (call) {
-        // The switch card commits on its own later; earlier work goes first.
-        const released = releaseHeldWork(state)
-        commitLines.push(...released.lines)
-        mergeFlushExpanded(released)
-        state = { ...released.state,
+        state = { ...state,
           pendingSwitch: { call, content: state.appState.currentAssistantContent },
           appState: { ...state.appState, currentAssistantContent: [] },
         }
       } else {
-        const flushed = flushStreaming(state, 'hold')
+        const flushed = flushStreaming(state)
         state = flushed.state
         commitLines.push(...flushed.lines)
         mergeFlushExpanded(flushed)
@@ -706,50 +693,14 @@ export function finishStreaming(state: StreamMachineState, interrupted = false):
   }
 }
 
-/** How a flush treats trailing work: keep it open for the next turn, or commit everything. */
-export type FlushMode = 'hold' | 'final'
-
-/** Commit the live message (after any held work); in `hold` mode keep its trailing work open. */
-export function flushStreaming(state: StreamMachineState, mode: FlushMode = 'final'): { state: StreamMachineState; committedContent: UIAssistantBlock[][]; lines: OutputLine[]; expandedLines?: OutputLine[] } {
+/** Publish the same message to both surfaces. A later turn never reopens it. */
+export function flushStreaming(state: StreamMachineState): { state: StreamMachineState; committedContent: UIAssistantBlock[][]; lines: OutputLine[]; expandedLines?: OutputLine[] } {
   const content = state.appState.currentAssistantContent
-  const shown = [...state.heldWork, ...[...content].sort((a, b) => a.contentIndex - b.contentIndex)]
-  const { settled, work } = mode === 'hold' ? splitTrailingWork(shown) : { settled: shown, work: [] }
-  const lines = settled.length > 0 ? assistantMessageToOutputLines(settled) : []
-  const resetState = {
-    ...state,
-    heldWork: renumberHeld(work),
-    appState: { ...state.appState, currentAssistantContent: [] },
+  if (!content.length) return { state, committedContent: [], lines: [] }
+  return {
+    state: { ...state, appState: { ...state.appState, currentAssistantContent: [] } },
+    committedContent: [content],
+    lines: assistantMessageToOutputLines(content),
+    expandedLines: assistantMessageToOutputLines(content, true),
   }
-  const committedContent = content.length > 0 ? [content] : []
-  if (lines.length === 0) return { state: resetState, committedContent, lines: [] }
-  return { state: resetState, committedContent, lines, expandedLines: assistantMessageToOutputLines(settled, true) }
-}
-
-/** Commit held work alone, before anything else reaches scrollback. */
-export function releaseHeldWork(state: StreamMachineState): { state: StreamMachineState; lines: OutputLine[]; expandedLines?: OutputLine[] } {
-  if (state.heldWork.length === 0) return { state, lines: [] }
-  const held = state.heldWork
-  const lines = assistantMessageToOutputLines(held)
-  return { state: { ...state, heldWork: [] }, lines, expandedLines: assistantMessageToOutputLines(held, true) }
-}
-
-/** Held blocks sit below the live message's own indexes (which start at 0). */
-function renumberHeld(blocks: readonly UIAssistantBlock[]): UIAssistantBlock[] {
-  return blocks.map((block, index) => {
-    const contentIndex = index - blocks.length
-    return block.contentIndex === contentIndex ? block : { ...block, contentIndex }
-  })
-}
-
-const liveDisplayMemo = new WeakMap<UIAssistantBlock[], { content: UIAssistantBlock[]; shown: UIAssistantBlock[] }>()
-
-/** What the live region shows: held work, then the streaming message. Stable identity per change. */
-export function liveDisplayContent(state: StreamMachineState): UIAssistantBlock[] {
-  const content = state.appState.currentAssistantContent
-  if (state.heldWork.length === 0) return content
-  const hit = liveDisplayMemo.get(state.heldWork)
-  if (hit?.content === content) return hit.shown
-  const shown = [...state.heldWork, ...content]
-  liveDisplayMemo.set(state.heldWork, { content, shown })
-  return shown
 }

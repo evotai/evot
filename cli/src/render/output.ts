@@ -16,10 +16,7 @@ import { renderMarkdown, renderThinkingMarkdown } from './markdown.js'
 import { colorizeUnifiedDiffRows, type DiffRowKind } from './diff.js'
 import { truncate, formatDuration, formatElapsed, formatWallClock, humanBytes, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
 import { stripTaskSetup } from './task-label.js'
-import { toolActivity } from './tool-activity.js'
 import { formatCompactionCompleted } from './verbose.js'
-import { earlyWakeFromResult } from './loop-early-wake.js'
-import { countPlan, formatPlanCounts, formatPlanRows, parsePlanRecord, planProgressFromResult } from './loop-plan.js'
 import type { EventCard, EventText, UICompaction, UIToolCall } from './message-types.js'
 
 // ---------------------------------------------------------------------------
@@ -40,6 +37,8 @@ function toolGlyph(name: string): ToolGlyph {
     case 'edit': case 'file_edit': case 'write': case 'file_write': return { icon: '✎' }
     // Background task tools act on a shell, so they share the bash glyph
     // family rather than falling through to the anonymous `·`.
+    case 'manage_task': case 'managetask': return { icon: '◷' }
+    case 'schedule': return { icon: '◷' }
     case 'task_output': case 'taskoutput': return { icon: '◷' }
     case 'task_list': case 'tasklist': return { icon: '◷' }
     case 'task_send_input': case 'tasksendinput': return { icon: '↳' }
@@ -54,6 +53,8 @@ function toolGlyph(name: string): ToolGlyph {
 /** User-facing label for internal tool names. Protocol names remain unchanged. */
 function toolDisplayName(name: string): string {
   switch (name.toLowerCase()) {
+    case 'manage_task': case 'managetask': return 'manage task'
+    case 'schedule': return 'schedule'
     case 'task_output': case 'taskoutput': return 'background shell'
     case 'task_list': case 'tasklist': return 'list tasks'
     case 'task_send_input': case 'tasksendinput': return 'send task input'
@@ -82,7 +83,8 @@ function taskCardSubject(details: Record<string, unknown>, previewCommand: strin
 /** True for the tools that act on an existing background task by id. */
 function isTaskTool(name: string): boolean {
   const n = name.toLowerCase()
-  return n === 'task_output' || n === 'taskoutput'
+  return n === 'manage_task' || n === 'managetask'
+    || n === 'task_output' || n === 'taskoutput'
     || n === 'task_stop' || n === 'taskstop'
     || n === 'task_send_input' || n === 'tasksendinput'
 }
@@ -191,9 +193,7 @@ function toolCallHeadline(
   options?: { failed?: boolean },
 ): OutputLine {
   const primary = toolPrimaryArg(name, args, previewCommand, expanded, options)
-  // The model's own phrase for the call ("Running unit tests") names it best.
-  const title = toolActivity({ args }) ?? toolDisplayName(name)
-  return cardHeadline(genId('tool'), toolGlyph(name).icon, title, primary)
+  return cardHeadline(genId('tool'), toolGlyph(name).icon, toolDisplayName(name), primary)
 }
 
 function toolDraftText(args: Record<string, unknown>, keys: string[]): string {
@@ -358,7 +358,7 @@ export interface OutputLine {
    * the card's edges, where the padded rows go.
    */
   toolCard?: ToolCardMembership
-  /** Structure of a card's headline, operation or status row, so the viewmodel styles
+  /** Structure of a card's headline or status row, so the viewmodel styles
    * it without parsing glyphs back out of `text`. */
   cardRow?: CardRow
   /** Display-only events persisted for sharing, independent of rendered copy. */
@@ -373,11 +373,9 @@ export type CardMark = '○' | '●' | '✓' | '✗' | '↻' | '⚠'
 
 export type CardRow =
   /** `<glyph> <name>  <arg>` */
-  | { role: 'headline'; glyph: string; name: string; arg: string; singleLine?: boolean }
+  | { role: 'headline'; glyph: string; name: string; arg: string }
   /** `  <mark><tail>` */
   | { role: 'status'; mark: CardMark; tail: string }
-  /** One operation within a group, without its result body. */
-  | { role: 'operation'; mark: CardMark; title: string; target: string; tail: string; file: boolean }
 
 /** A card headline, `<glyph> <name>  <arg>`. */
 export function cardHeadline(id: string, glyph: string, name: string, arg = ''): OutputLine {
@@ -576,8 +574,6 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
   // cancellation) separately. Rendering its engine-side lifecycle as a generic
   // tool card duplicates that UI with an unhelpful `ready/running` card.
   if (isAskUserTool(call.name)) return []
-  if (isScheduleWakeupTool(call.name)) return buildLoopCard(call, _now)
-  if (isLoopPlanTool(call.name)) return buildLoopPlanCard(call, expanded)
   if (call.name === MODEL_SWITCH_TOOL) return buildModelSwitchCard(call)
 
   const details = asDetails(call.details)
@@ -594,8 +590,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
   const lines = buildToolCall(
     call.name,
     args,
-    // A named call shows its command, not a description that restates the name.
-    isTaskTool(call.name) ? taskCardSubject(details, call.previewCommand, expanded || !!toolActivity(call)) : call.previewCommand,
+    isTaskTool(call.name) ? taskCardSubject(details, call.previewCommand, expanded) : call.previewCommand,
     expanded,
     { failed: settledFailed },
   )
@@ -615,7 +610,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
       lines.push(toolStatusLine('○', [call.argsComplete ? 'ready' : toolDraftSummary(call)]))
     } else if (call.status === 'running') {
       const progress = liveProgress(call, expanded)
-      lines.push(toolStatusLine('●', [...(toolActivity(call) ? [] : runningStatusParts(call.name, args)), ...progress.parts], progress.hint))
+      lines.push(toolStatusLine('●', [...runningStatusParts(call.name, args), ...progress.parts], progress.hint))
       for (const text of progress.rows) {
         lines.push({ id: genId('tool-progress'), kind: 'tool_result', text: `  ${text}` })
       }
@@ -666,7 +661,7 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
     appendWriteBody(lines, call)
   }
   const progress = liveProgress(call, expanded)
-  insertToolStatus(lines, toolStatusLine('●', [...(toolActivity(call) ? [] : runningStatusParts(call.name, args)), ...progress.parts], progress.hint))
+  insertToolStatus(lines, toolStatusLine('●', [...runningStatusParts(call.name, args), ...progress.parts], progress.hint))
   for (const text of progress.rows) {
     lines.push({ id: genId('tool-progress'), kind: 'tool_result', text: `  ${text}` })
   }
@@ -681,7 +676,11 @@ export function buildToolCard(call: UIToolCall, expanded?: boolean, _now = Date.
  * A single row shows inline; expanded mode shows everything.
  */
 function liveProgress(call: UIToolCall, expanded?: boolean): { parts: string[]; hint: string; rows: string[] } {
-  if (!call.progress) return { parts: [], hint: '', rows: [] }
+  // Keep shell output off the live timeline until Ctrl+O. A changing last
+  // line would otherwise resize the card on every progress notification.
+  if (!call.progress || (!expanded && (call.name.toLowerCase() === 'bash' || isTaskTool(call.name)))) {
+    return { parts: [], hint: '', rows: [] }
+  }
   const rows = toolResultLines(formatToolResultContent(call.progress), false, call.name, true)
   if (expanded || rows.length <= 1) return { parts: [], hint: '', rows }
   return { parts: [plural(rows.length, 'line')], hint: EXPAND_HINT, rows: [] }
@@ -715,6 +714,17 @@ function taskOutputBody(result: string): string {
  */
 function runningStatusParts(name: string, args: Record<string, unknown>): string[] {
   const n = name.toLowerCase()
+  if (n === 'manage_task' || n === 'managetask') {
+    switch (typeof args?.action === 'string' ? args.action : '') {
+      case 'wait': return ['waiting for task']
+      case 'status': return ['checking task']
+      case 'kill': return ['stopping task']
+      case 'send_input': return ['sending input']
+      case 'list': return ['listing tasks']
+      default: return ['managing task']
+    }
+  }
+  if (n === 'schedule') return ['scheduling']
   if (n === 'task_output' || n === 'taskoutput') {
     // `block` defaults to true, matching the engine's `is_none_or`.
     const blocking = args?.block !== false
@@ -1150,70 +1160,6 @@ function isAskUserTool(name: string): boolean {
   return normalized === 'askuser'
 }
 
-function isScheduleWakeupTool(name: string): boolean {
-  return name.toLowerCase().replace(/_/g, '') === 'schedulewakeup'
-}
-
-function isLoopPlanTool(name: string): boolean {
-  return name.toLowerCase().replace(/_/g, '') === 'loopplan'
-}
-
-/**
- * The loop's checklist as the host recorded it. The headline counts the
- * buckets; the rows mark what moved this tick. Between the first plan and
- * the stop, unchanged done rows fold into one count (ctrl+o expands) so a
- * long loop's card stays the size of its open work.
- */
-function buildLoopPlanCard(call: UIToolCall, expanded?: boolean): OutputLine[] {
-  const line = (text: string): OutputLine => ({ id: genId('loop-plan'), kind: 'tool', text })
-  if (call.status === 'queued' || call.status === 'running') {
-    return stampToolCard([line('▤ loop plan · recording…')], 'pending')
-  }
-  const record = typeof call.result === 'string' ? parsePlanRecord(call.result) : null
-  if (call.status === 'error' || !record) {
-    const lines = [line('✗ loop plan · not recorded')]
-    const detail = typeof call.result === 'string' ? call.result.trim() : ''
-    if (detail && !record) lines.push(line(`  ${detail}`))
-    return stampToolCard(lines, 'error')
-  }
-  const head = `▤ loop plan · ${formatPlanCounts(countPlan(record.items))}`
-  const rows = formatPlanRows(record.items, {
-    changed: record.first ? [] : record.changed,
-    fold: !record.first && !expanded,
-    foldHint: EXPAND_HINT,
-  })
-  return stampToolCard([line(head), ...rows.map(line)], 'success')
-}
-
-function buildLoopCard(call: UIToolCall, now: number): OutputLine[] {
-  const args = call.args
-  const reason = typeof args.reason === 'string' ? args.reason.trim() : ''
-  const stop = args.stop === true
-  const quiet = args.noop === true
-  const line = (text: string): OutputLine => ({ id: genId('loop'), kind: 'tool', text })
-
-  if (call.status === 'queued' || call.status === 'running') {
-    return stampToolCard([line(stop ? '⏹ loop · stopping…' : '◌ loop · scheduling next wakeup…')], 'pending')
-  }
-  if (call.status === 'error') {
-    const lines = [line('✗ loop · wakeup not scheduled')]
-    const detail = typeof call.result === 'string' ? call.result.trim() : ''
-    if (detail) lines.push(line(`  ${detail}`))
-    return stampToolCard(lines, 'error')
-  }
-
-  const progress = typeof call.result === 'string' ? planProgressFromResult(call.result) : null
-  const head = stop
-    ? '⏹ loop · stopping'
-    : `◌ loop${quiet ? ' · quiet' : ''}${progress ? ` · ${progress}` : ''} · ${loopNextWakeup(args, call.startedAt ?? now)}`
-  const lines = [line(head)]
-  if (reason) lines.push(line(`  ${reason}`))
-  // The host wrote the result; it knows which shells were running at the time.
-  const early = typeof call.result === 'string' ? earlyWakeFromResult(call.result) : null
-  if (early) lines.push(line(`  ${early}`))
-  return stampToolCard(lines, 'success')
-}
-
 function buildModelSwitchCard(call: UIToolCall): OutputLine[] {
   const route = modelSwitchRoute(call)
   const target = modelSwitchText(modelSwitchTarget(call.args).model) || 'the new model'
@@ -1234,13 +1180,6 @@ function buildModelSwitchCard(call: UIToolCall): OutputLine[] {
     case 'unconfirmed': return status('✗', 'Switch not confirmed', 'error')
     default: return status('●', `Waiting for ${target}…`, 'pending')
   }
-}
-
-function loopNextWakeup(args: Record<string, unknown>, from: number): string {
-  const requested = typeof args.delay_seconds === 'number' ? args.delay_seconds : NaN
-  if (!Number.isFinite(requested)) return 'next wakeup scheduled'
-  const seconds = Math.min(3600, Math.max(60, Math.round(requested)))
-  return `next wakeup in ${formatElapsed(seconds * 1000)} (${formatWallClock(from + seconds * 1000)})`
 }
 
 function parseJsonResult(content: string): unknown | undefined {

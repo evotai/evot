@@ -1,4 +1,3 @@
-import type { LoopSession } from '../../features/loop/session.js'
 import { formatModelOptionLabel, modelOptions } from '../../features/models/options.js'
 import type { Agent } from '../../native/index.js'
 import { isInteractiveSession, sessionLineTitle } from '../../session/resume.js'
@@ -18,7 +17,6 @@ import { currentQueueTarget, visiblePendingEntries } from '../app/queue/pending-
 export interface SuggestDeps {
   readonly agent: Agent
   readonly backgroundTerminals: BackgroundTerminals
-  readonly loopSession: LoopSession
   readonly pendingImages: PendingImages
   readonly resumeCache: ResumeSessionCache
   readonly runInteraction: RunInteraction
@@ -50,10 +48,7 @@ export function createSuggestController(st: ReplState, deps: SuggestDeps): Sugge
       && !st.editor.completion && !deps.pendingImages.awaiting && !st.pendingEnqueue && !st.queueEditState
   }
   function automaticSuggestionEligible(): boolean {
-    // Run interaction distinguishes active work from a blocking tool wait;
-    // isLoading alone cannot, since both still own the same agent turn.
-    // A loop between its timer and its run is neither parked nor waiting.
-    return (st.isLoading || !deps.loopSession.active || deps.loopSession.waiting) && composerPolicy().allowSuggestion
+    return composerPolicy().allowSuggestion
   }
   function suggestionInventory(sessionLimit = Infinity): CommandInventory {
     const sessions: CommandInventory['sessions'][number][] = []
@@ -75,17 +70,16 @@ export function createSuggestController(st: ReplState, deps: SuggestDeps): Sugge
    * stage a user acted from, so the trajectory carries real transitions. */
   function liveWorkflowRuntime(): WorkflowRuntime {
     const background = deps.backgroundTerminals.runningProcesses()
-    const loop = deps.loopSession.snapshot
     const toolWait = st.isLoading && deps.runInteraction.snapshot(deps.runInteractionInput()).kind === 'waiting-task'
     return {
       toolWait,
       execution: st.isLoading ? (toolWait ? 'waiting'
         : ['retrying', 'quota_waiting', 'outage_waiting'].includes(st.spinnerState.phase) ? 'retrying' : 'running')
-        : loop?.active || background.length > 0 ? 'waiting' : 'idle',
+        : background.length > 0 ? 'waiting' : 'idle',
       mode: 'normal',
       queued: visiblePendingEntries(st.pendingQueue, currentQueueTarget(st)).length,
       background: background.length,
-      activities: activeWork(background, loop, deps.loopSession.runInFlight),
+      activities: activeWork(background),
     }
   }
 

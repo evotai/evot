@@ -44,7 +44,6 @@ export interface PeerSpinnerSnapshot {
   retryMaxAttempts: number | null
   tokenCount: number
   streamStartedAt: number | null
-  glimmerPos: number
 }
 
 export interface PeerSpinnerStats {

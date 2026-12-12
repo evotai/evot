@@ -45,6 +45,14 @@ test('legacy task notifications replay as system notices, never user bubbles', (
   expect(rendered).not.toContain('▎')
 })
 
+test('step-linked short task notifications keep the full task-<step> ID on replay', () => {
+  const stepNotif = historical.replace('38d5f299-ea7e-4c3d-b24f-aa704129d831', 'task-5385').replace('killed', 'completed').replace('-1', '0')
+  const parts = replayUserText(stepNotif)
+  expect(parts).toEqual([{ kind: 'task-notification', text: '✓ Background task completed · task-5385 · exit 0' }])
+  const scopedNotif = historical.replace('38d5f299-ea7e-4c3d-b24f-aa704129d831', 'sess-1/task-12345')
+  expect(replayUserText(scopedNotif)).toEqual([{ kind: 'task-notification', text: '■ Background task cancelled · task-12345 · exit -1' }])
+})
+
 test('mixed user text and multiple notifications preserve order and user content', () => {
   const text = `check this\n${historical}\nthen this\n${historical.replace('killed', 'completed')}\nkeep this too`
   const parts = replayUserText(text)

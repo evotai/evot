@@ -232,7 +232,7 @@ test('rewrites at the start or on a previous line replace all text through the e
 })
 
 test('known slash commands use registered usage and cycle argument suggestions without executing', async () => {
-  for (const command of ['/loop', '/resume', '/sessions', '/task']) {
+  for (const command of ['/btw', '/resume', '/sessions', '/task']) {
     const h = harness(command)
     expect(h.input.handle({ type: 'tab' })).toBe(true)
     expect(h.requests[0]!.hints?.command?.name).toBe(command)
@@ -275,12 +275,12 @@ test('command names and fixed subcommands keep their local completion path', () 
     expect(h.input.handle({ type: 'tab' })).toBe(false)
     expect(h.requests).toHaveLength(0)
   }
-  const h = harness('/loop 5m old task')
-  h.setEditor({ ...insertText(createEditorState(), '/loop 5m old task'), cursorCol: 9 })
+  const h = harness('/btw check old task')
+  h.setEditor({ ...insertText(createEditorState(), '/btw check old task'), cursorCol: 11 })
   expect(h.input.handle({ type: 'tab' })).toBe(true)
-  expect(h.requests[0]!.hints?.draft).toBe('/loop 5m ')
+  expect(h.requests[0]!.hints?.draft).toBe('/btw check ')
   expect(h.requests[0]!.hints?.suffix).toBe('old task')
-  expect(h.requests[0]!.hints?.command?.name).toBe('/loop')
+  expect(h.requests[0]!.hints?.command?.name).toBe('/btw')
 })
 
 test('image references survive Tab cycling and acceptance while attachment data stays untouched', async () => {

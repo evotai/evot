@@ -2,7 +2,6 @@ import chalk from 'chalk'
 import { basename } from 'node:path'
 import type { RemoteSessionSearchHit } from '../../features/remote/protocol.js'
 import type { HostToolExtension } from '../../features/host-tools.js'
-import type { LoopSession } from '../../features/loop/session.js'
 import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems, resolveModelLabel } from '../../features/models/options.js'
 import { refreshTaskModelWindow } from '../../features/task/model-picker.js'
 import type { TaskSession } from '../../features/task/session.js'
@@ -53,7 +52,6 @@ export interface SessionDeps {
   readonly compactLines: OutputLine[]
   readonly expandedLines: OutputLine[]
   readonly frames: FrameController
-  readonly loopSession: LoopSession
   readonly privacyFeed: PrivacyFeed
   readonly refreshConfigInfo: () => void
   readonly renderer: TermRenderer
@@ -164,7 +162,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     st.suggestionContextId++
     deps.suggestions.cancel()
     deps.taskSession.cancelFlow()
-    deps.loopSession.reset()
     try {
       const cloudNotice = await pullBeforeResume(session.session_id)
       const { transcript, model, provider, thinkingLevel, cwd: sessionCwd } = await prepareResume(deps.agent, session)

@@ -74,6 +74,20 @@ impl Agent {
 
     fn new_inner(config: &Config, cwd: String, storage: Arc<dyn Storage>) -> Result<Self> {
         let system_prompt = format!("You are a helpful assistant. Working directory: {cwd}");
+        let assembler = TurnAssembler::new(config)?;
+        {
+            let store = storage.clone();
+            assembler.processes.set_schedule_saver(Arc::new(move |sid, schedules| {
+                let store = Arc::clone(&store);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if let Err(error) = store.save_schedules(&sid, schedules).await {
+                            tracing::warn!(session_id = %sid, %error, "failed to persist session schedules");
+                        }
+                    });
+                }
+            }));
+        }
         Ok(Self {
             selection: Arc::new(ModelSelection::new(
                 config
@@ -82,7 +96,7 @@ impl Agent {
             )),
             model_catalog_config: RwLock::new(Arc::new(config.clone())),
             system_prompt: RwLock::new(system_prompt),
-            assembler: Arc::new(TurnAssembler::new(config)?),
+            assembler: Arc::new(assembler),
             cwd,
             storage,
             active_runs: Arc::new(RunRegistry::default()),

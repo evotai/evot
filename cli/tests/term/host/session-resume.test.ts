@@ -20,7 +20,6 @@ function harness(agent: Record<string, unknown>) {
     queueLifecycle: { pause: () => {} },
     suggestions: { cancel: () => {} },
     taskSession: { cancelFlow: () => {} },
-    loopSession: { reset: () => {} },
     scrollback: { commitSystem: (_id: string, text: string) => { notices.push(text) } },
   } as unknown as SessionDeps)
   return { ctl, notices }

@@ -10,7 +10,7 @@ import { formatElapsed } from '../../../ui/format.js'
 import { taskTitle } from '../../../render/task-label.js'
 import { QUIET_NOTICE_MS, WAITING_MARK, sanitizeTerminalOutput } from './background-panel.js'
 
-export type ActiveItemKind = 'shell' | 'timer'
+export type ActiveItemKind = 'shell' | 'timer' | 'cron'
 
 export interface ActiveItem {
   readonly id: string
@@ -79,20 +79,32 @@ export function buildActiveItems(
     .sort(compareTasksNewestFirst)
 
   return live.map((process): ActiveItem => {
-    const kind: ActiveItemKind = process.kind === 'timer' ? 'timer' : 'shell'
-    // Match agy CLI's ActiveItemsModel / RenderTaskItem:
-    // - timers read concisely as "10m timer" / "20m timer"
-    // - shells always display the actual executed command flattened onto one line
-    //   (preserving setup/ssh/env flags just like agy), falling back to taskTitle
-    //   only when `command` is empty.
+    const kind: ActiveItemKind = process.kind === 'timer'
+      ? 'timer'
+      : process.kind === 'cron'
+        ? 'cron'
+        : 'shell'
     const rawCommand = sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim()
     const label = kind === 'timer'
       ? (rawCommand || 'timer')
-      : (rawCommand || sanitizeTerminalOutput(taskTitle(process)))
+      : kind === 'cron'
+        ? (rawCommand || 'cron')
+        : (rawCommand || sanitizeTerminalOutput(taskTitle(process)))
     const startedAtMs = process.started_at_ms ?? 0
 
     if (kind === 'timer') {
       return { id: process.task_id, kind, startedAtMs, label, statusText: 'running', tone: 'active', process }
+    }
+    if (kind === 'cron') {
+      return {
+        id: process.task_id,
+        kind,
+        startedAtMs,
+        label,
+        statusText: process.is_daemon ? 'daemon' : 'running',
+        tone: 'active',
+        process,
+      }
     }
 
     if (process.waiting_for_input) {

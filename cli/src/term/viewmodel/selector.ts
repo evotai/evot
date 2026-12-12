@@ -2,6 +2,7 @@ import { backgroundOutputViewport, backgroundOutputWarnings, backgroundStatusMar
 import { buildSessionRenameLines } from './session-rename.js'
 import { buildOutputBlocks } from './output.js'
 import { cardHeadline, cardStatus, type OutputLine } from '../../render/output.js'
+import { shortTaskId } from '../../render/task-label.js'
 import { clipDisplayText } from '../../ui/format.js'
 import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
@@ -89,8 +90,10 @@ export function buildBackgroundOutputRegionLines(state: BackgroundOutputState, c
     ? cardStatus('background-status', mark, tail)
     : { id: 'background-status', kind: 'tool', text: `  ${mark}${tail}` }
   const headline = state.kind === 'timer'
-    ? cardHeadline('background-title', '◷', `Scheduled timer · ${state.taskId.slice(0, 8)}`)
-    : cardHeadline('background-title', '⌘', `Background task · ${state.taskId.slice(0, 8)}`)
+    ? cardHeadline('background-title', '◷', `Scheduled timer · ${shortTaskId(state.taskId)}`)
+    : state.kind === 'cron'
+      ? cardHeadline('background-title', '◷', `Scheduled cron · ${shortTaskId(state.taskId)}`)
+      : cardHeadline('background-title', '⌘', `Background task · ${shortTaskId(state.taskId)}`)
   const header = [
     ...buildOutputBlocks([
       headline,

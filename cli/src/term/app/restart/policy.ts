@@ -17,14 +17,13 @@ export interface RestartFacts {
 /**
  * A safe restart carries the conversation, the composer and queued messages
  * to the next image. It never interrupts work whose state lives only in this
- * process: a turn, a question, background tasks with undelivered results or a
- * parked loop. Queued messages do not block: the restart takes them along.
+ * process: a turn, a question, or background tasks with undelivered results.
+ * Queued messages do not block: the restart takes them along.
  */
 export function restartWait(facts: RestartFacts): RestartWait | null {
   if (facts.question) return 'question'
   switch (facts.interaction) {
     case 'idle': break
-    case 'waiting-loop': return 'loop'
     case 'waiting-background': return 'background'
     default: return 'turn'
   }

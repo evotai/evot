@@ -37,7 +37,7 @@ export function upsertAssistantToolCall(
   toolCall: UIToolCall,
 ): UIAssistantBlock[] {
   return sorted([
-    ...content.filter(block => block.contentIndex !== contentIndex),
+    ...content.filter(block => block.contentIndex !== contentIndex && (block.type !== 'tool_call' || block.toolCall.id !== toolCall.id)),
     { type: 'tool_call', contentIndex, toolCall },
   ])
 }
@@ -74,27 +74,28 @@ export function completedAssistantContent(
   completed: unknown[] | undefined,
   streamed: UIAssistantBlock[],
 ): UIAssistantBlock[] {
-  if (!completed) return streamed
+  // A final snapshot may reorder blocks, retract text or repair arguments.
+  // Retain execution facts by id, never a provisional name or parsed prefix.
+  const tools = new Map(assistantToolCalls(streamed).map(call => [call.id, call]))
+  if (!completed) return streamed.map(block => block.type !== 'tool_call' ? block : {
+    ...block, toolCall: { ...block.toolCall, argsComplete: true, partialArgs: undefined },
+  })
   return completed.map((raw, contentIndex): UIAssistantBlock => {
     const block = raw as Record<string, unknown>
-    if (block.type === 'thinking') {
-      return { type: 'thinking', contentIndex, text: String(block.text ?? '') }
+    if (block.type !== 'tool_call') {
+      const type = block.type === 'thinking' ? 'thinking' : 'text'
+      const text = String(block.text ?? '')
+      const prev = streamed[contentIndex]
+      return prev?.contentIndex === contentIndex && prev.type === type && prev.text === text
+        ? prev : { type, contentIndex, text }
     }
-    if (block.type === 'tool_call') {
-      const id = String(block.id ?? '')
-      const current = findAssistantToolCall(streamed, id)
-      return {
-        type: 'tool_call',
-        contentIndex,
-        toolCall: current ?? {
-          id,
-          name: String(block.name ?? ''),
-          args: toolArgsRecord(block.input) ?? {},
-          status: 'queued',
-        },
-      }
-    }
-    return { type: 'text', contentIndex, text: String(block.text ?? '') }
+    const id = String(block.id ?? '')
+    const current = tools.get(id)
+    return { type: 'tool_call', contentIndex, toolCall: {
+      ...current, id, name: String(block.name ?? current?.name ?? ''),
+      args: toolArgsRecord(block.input) ?? current?.args ?? {},
+      status: current?.status ?? 'queued', argsComplete: true, partialArgs: undefined,
+    } }
   })
 }
 
@@ -118,27 +119,4 @@ export function updateToolCallInMessages(
 
 function sorted<T extends { contentIndex: number }>(content: T[]): T[] {
   return [...content].sort((a, b) => a.contentIndex - b.contentIndex)
-}
-
-/**
- * Status-line label while the model thinks, matching agy's
- * `render.LastThinkingSnippet`: the last non-empty line of the newest thinking
- * block, with markdown markers stripped and whitespace collapsed.
- */
-export function thinkingStatusSnippet(content: readonly UIAssistantBlock[]): string | undefined {
-  for (let i = content.length - 1; i >= 0; i--) {
-    const block = content[i]
-    if (block?.type !== 'thinking') continue
-    const lines = block.text.trim().split('\n')
-    for (let j = lines.length - 1; j >= 0; j--) {
-      const line = lines[j]!
-        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*)/, '')
-        .replace(/\*\*|__|`/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/[.:…]+$/, '')
-      if (line) return line
-    }
-  }
-  return undefined
 }

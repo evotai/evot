@@ -106,9 +106,6 @@ test('Remote supports utility slash commands while keeping TUI-only boundaries',
 
   const allowed: [string, string, string, boolean][] = [
     ['/compa keep diff', '/compact', '/compact keep diff', false],
-    ['/loop 5m watch build', '/loop', '/loop 5m watch build', false],
-    ['/loop status', '/loop', '/loop status', false],
-    ['/loop stop', '/loop', '/loop stop', false],
     ['/update', '/update', '/update', true],
     ['/restart', '/restart', '/restart', false],
     ['/restart cancel', '/restart', '/restart cancel', false],

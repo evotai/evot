@@ -5,7 +5,6 @@ import { decideReplControl } from '../../../src/term/app/composer/repl-control.j
 import { createEditorState } from '../../../src/term/input/editor.js'
 import { TerminalInputBuffer } from '../../../src/term/input/buffer.js'
 import type { SpinnerPhase } from '../../../src/term/widgets/spinner.js'
-import { LoopSession } from '../../../src/features/loop/session.js'
 
 describe('RunOwnership', () => {
   test('Esc owns setup and retains confirmation across streaming/retry phases', () => {
@@ -38,20 +37,17 @@ describe('RunOwnership', () => {
     expect(ownership.owns(generation)).toBe(false)
   })
 
-  test('terminal sequences cannot interrupt a loop; a genuine turn interrupt preserves it', () => {
-    const loop = new LoopSession({
-      runTurn: () => {}, canWake: () => true, notify: () => {}, requestRender: () => {},
-    })
+  test('terminal sequences cannot confirm a turn or background stop interrupt', () => {
     const ownership = new RunOwnership()
     const controller = new RunInteraction()
     const keyboard = new TerminalInputBuffer()
     const generation = ownership.begin()
     let active = true
-    loop.handleCommand('/loop watch PR', 'watch PR')
+    let backgroundTasks = 1
     const handle = (event: Parameters<typeof decideReplControl>[0]['event']) => {
       const input = {
         active, owner: active ? ownership.owner : null,
-        loopParked: loop.waiting && !loop.runInFlight, loopOwner: loop.snapshot?.startedAt,
+        backgroundTasks, backgroundOwner: backgroundTasks > 0 ? 'task-1' : null,
       }
       for (const action of decideReplControl({
         event, interaction: controller.snapshot(input), overlay: { kind: 'none' },
@@ -61,9 +57,10 @@ describe('RunOwnership', () => {
         if (action.kind === 'interrupt' && controller.requestInterrupt(input) === 'interrupt') {
           ownership.revoke()
           active = false
-          loop.endRun('interrupted')
         }
-        if (action.kind === 'stop-loop' && controller.requestInterrupt(input) === 'interrupt') loop.cancelWait()
+        if (action.kind === 'stop-background' && controller.requestInterrupt(input) === 'interrupt') {
+          backgroundTasks = 0
+        }
       }
     }
     const pressEsc = () => {
@@ -71,26 +68,18 @@ describe('RunOwnership', () => {
       for (const event of keyboard.flushPending()) handle(event)
     }
     const noise = '\x1bOP\x1bOQ\x1bx\x1b[15~\x1b[I\x1b[O\x1b[27;1:2u\x1b[27;1:3u'
-    try {
-      pressEsc() // a real first press must not be confirmed by terminal noise
-      for (const event of keyboard.write(noise)) handle(event)
-      expect(ownership.owns(generation)).toBe(true)
-      expect(loop.runInFlight).toBe(true)
-      expect(loop.active).toBe(true)
-      pressEsc()
-      expect(ownership.owns(generation)).toBe(false)
-      expect(loop.runInFlight).toBe(false)
-      expect(loop.active).toBe(true)
-      expect(loop.extension).toBeDefined()
-      expect(loop.waiting).toBe(true)
-      pressEsc()
-      for (const event of keyboard.write(noise)) handle(event)
-      expect(loop.active).toBe(true)
-      pressEsc() // explicit double Esc while parked still stops the loop
-      expect(loop.active).toBe(false)
-    } finally {
-      loop.dispose()
-    }
+    pressEsc()
+    for (const event of keyboard.write(noise)) handle(event)
+    expect(ownership.owns(generation)).toBe(true)
+    expect(backgroundTasks).toBe(1)
+    pressEsc()
+    expect(ownership.owns(generation)).toBe(false)
+    expect(backgroundTasks).toBe(1)
+    pressEsc()
+    for (const event of keyboard.write(noise)) handle(event)
+    expect(backgroundTasks).toBe(1)
+    pressEsc()
+    expect(backgroundTasks).toBe(0)
   })
 
   test('revokes an interrupted run before a replacement starts', () => {

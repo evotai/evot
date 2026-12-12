@@ -41,7 +41,8 @@ import { assistantRow } from '../app/remote/conversation.js'
 import { PARKED_CHECK_MS, canParkWindow, tmuxAttached, type ParkReason } from '../app/remote/parked-exit.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { BtwController } from '../app/btw/session.js'
-import { formatStepProgressLabel, isStepTrayOpen, stepTrayWindowRange } from '../app/progress/step-tray.js'
+import { liveSlots, liveTimeline } from '../app/run/live-display.js'
+import { formatStepProgressLabel, stepTrayWindowRange } from '../app/progress/step-tray.js'
 import type { ComposerController } from './composer.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
@@ -187,17 +188,22 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     const status = ask
       ? 'Waiting for your answer'
       : description?.label ??
-        (activity?.kind === 'loop'
-          ? `Loop · wakes in ${activity.wait.label}`
-          : !input
+        (!input
           ? 'Busy on the computer'
           : st.conversationTail.outcome ?? 'Ready')
     const live =
       st.streamMachine &&
       assistantRow(
-        st.streamMachine.pendingSwitch?.content ?? st.streamMachine.appState.currentAssistantContent,
+        liveTimeline(st.streamMachine.pendingSwitch?.content ?? st.streamMachine.appState.currentAssistantContent, st.expanded),
         st.expanded,
       )
+    const btw = deps.btw?.snapshot()
+    const slots = liveSlots({
+      active: st.isLoading, steps: st.liveSteps, covered: !!ask, typingCommand: false,
+      hasBtw: !!btw && st.overlay.kind === 'none', hasActivity: !!activity,
+      backgroundOnly: activity?.kind === 'spinner' && activity.state.phase === 'awaiting_background',
+      hasActiveItems: false, // Remote has a drawer, not a permanently visible task strip.
+    })
     const canSuggest = !!input && isEditorEmpty(st.editor) && deps.suggest.suggestionInputReady()
     const shareSuggestion = canSuggest && !deps.suggestions.completing() && !deps.suggestions.replacing()
     const suggestion = shareSuggestion ? deps.suggestions.text() || undefined : undefined
@@ -240,7 +246,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       expanded: st.expanded,
       ...(st.remoteSessionSearch ? { sessionSearch: st.remoteSessionSearch } : {}),
       // Same gate as the terminal tray (`frame.ts`): an open checklist of the running request.
-      ...(isStepTrayOpen(st.liveSteps, st.isLoading) ? (() => {
+      ...(slots.steps ? (() => {
         const win = stepTrayWindowRange(st.liveSteps)
         return {
           steps: {
@@ -251,18 +257,11 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
           },
         }
       })() : {}),
-      ...(st.overlay.kind === 'none' && deps.btw?.snapshot() ? (() => {
-        const snap = deps.btw!.snapshot()!
-        return {
-          btw: {
-            question: snap.question,
-            status: snap.status,
-            answer: snap.answer,
-            ...(snap.activity ? { activity: snap.activity } : {}),
-            ...(snap.error ? { error: snap.error } : {}),
-          },
-        }
-      })() : {}),
+      ...(slots.card === 'btw' && btw ? { btw: {
+        question: btw.question, status: btw.status, answer: btw.answer,
+        ...(btw.activity ? { activity: btw.activity } : {}),
+        ...(btw.error ? { error: btw.error } : {}),
+      } } : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
       promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.version === 1 && e.phoneDraftId ? {draftId:e.phoneDraftId} : {}) })),
       pendingDrafts: pending.map(e => e.phoneDraftId!),

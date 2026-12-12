@@ -4,6 +4,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use serde::Deserialize;
 use serde::Serialize;
 use tokio::process::Command;
 
@@ -14,12 +15,13 @@ pub fn now_epoch_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     #[default]
     Shell,
     Timer,
+    Cron,
 }
 
 impl TaskKind {
@@ -27,11 +29,16 @@ impl TaskKind {
         match self {
             Self::Shell => "shell",
             Self::Timer => "timer",
+            Self::Cron => "cron",
         }
+    }
+
+    pub fn is_schedule(&self) -> bool {
+        matches!(self, Self::Timer | Self::Cron)
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskOrigin {
     #[default]
@@ -49,14 +56,15 @@ impl TaskOrigin {
 }
 
 /// Early-cancellation policy for a one-shot scheduled timer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimerCondition {
     /// Always fires after `duration` unless explicitly cancelled.
     #[default]
     Never,
-    /// Cancelled silently if any background task finishes before expiry.
+    /// Cancelled silently if any background task message arrives before expiry.
     Any,
-    /// Cancelled silently if the specified background task finishes before expiry.
+    /// Cancelled silently if a message from the specified sender/task arrives first.
     TaskId(String),
 }
 
@@ -79,6 +87,14 @@ impl TimerCondition {
             Self::Never => "never",
             Self::Any => "any",
             Self::TaskId(id) => id.as_str(),
+        }
+    }
+
+    pub fn matches_sender(&self, sender_id: &str) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Any => true,
+            Self::TaskId(target) => target == sender_id,
         }
     }
 }
@@ -109,27 +125,95 @@ pub fn format_timer_label(duration: Duration) -> String {
     format!("{span} timer")
 }
 
-pub struct StartTimer {
-    pub duration: Duration,
+/// Request to schedule either a one-shot timer or a session-scoped recurring cron.
+#[derive(Debug, Clone)]
+pub enum StartSchedule {
+    Timer {
+        duration: Duration,
+        prompt: String,
+        condition: TimerCondition,
+        step_index: Option<u64>,
+    },
+    Cron {
+        expression: String,
+        prompt: String,
+        max_iterations: Option<u32>,
+        is_daemon: bool,
+        exact_timing: bool,
+        step_index: Option<u64>,
+    },
+}
+
+/// Durable representation of an active session Timer or Cron so the engine can
+/// restore pending schedules across restarts and `/resume` (matching agy's
+/// `ScheduleTool.Continue`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedSchedule {
+    pub task_id: String,
+    pub step_index: Option<u64>,
+    pub kind: TaskKind,
     pub prompt: String,
-    pub condition: TimerCondition,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron_expression: Option<String>,
+    #[serde(default)]
+    pub exact_timing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iterations: Option<u32>,
+    #[serde(default)]
+    pub iterations_completed: u32,
+    #[serde(default)]
+    pub is_daemon: bool,
 }
 
 /// Interval between user-facing progress updates while a task is watched.
-///
-/// Shared by `bash`'s foreground wait and `task_output`'s blocking wait so a
-/// watched task ticks at the same rate however it is being watched.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(3);
 /// Interval between partial output updates while a task is watched.
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// When a blocking `manage_task(action="wait")` stops trusting a silent task
+/// and hands the turn back to the model to inspect or kill it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StallPolicy {
+    /// Silence that ends a wait: no output at all for this long.
+    pub quiet: Duration,
+    /// Total runtime that ends a wait even while output keeps flowing.
+    pub hard_cap: Duration,
+}
+
+impl StallPolicy {
+    pub const DEFAULT: Self = Self {
+        quiet: Duration::from_secs(10 * 60),
+        hard_cap: Duration::from_secs(30 * 60),
+    };
+
+    const MAX_BACKOFF_SHIFT: u32 = 6;
+
+    fn backoff(base: Duration, wakes: u32) -> Duration {
+        base.saturating_mul(1u32 << wakes.min(Self::MAX_BACKOFF_SHIFT))
+    }
+
+    pub fn quiet_after(self, wakes: u32) -> Duration {
+        Self::backoff(self.quiet, wakes)
+    }
+
+    pub fn hard_cap_after(self, wakes: u32) -> Duration {
+        Self::backoff(self.hard_cap, wakes)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundReason {
     Explicit,
     YieldElapsed,
-    /// The `timeout` deadline elapsed. Matches Claude Code, where a timeout
-    /// auto-backgrounds rather than killing.
+    /// The `timeout` deadline elapsed. Auto-backgrounds rather than killing.
     TimeoutElapsed,
     UserRequested,
     MessageDelivery,
@@ -137,10 +221,6 @@ pub enum BackgroundReason {
     TaskNotification,
 }
 
-/// In-memory task state. Never persisted: the manager lives in
-/// `Agent::process_managers`, so every task dies with the process that started
-/// it. That is why there are no `Deserialize` impls here and no schema version —
-/// there is no old data to read back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "state", content = "reason")]
 pub enum ProcessStatus {
@@ -148,11 +228,6 @@ pub enum ProcessStatus {
     RunningBackground(BackgroundReason),
     Completed,
     Failed,
-    /// The deadline killed the command.
-    ///
-    /// Only reachable without background support: with a process manager the
-    /// deadline backgrounds instead, so this is the headless/readonly outcome
-    /// where the timeout is the only bound there is.
     TimedOut,
     Killed,
 }
@@ -180,6 +255,8 @@ impl ProcessStatus {
 #[derive(Debug, Clone)]
 pub struct ProcessSnapshot {
     pub task_id: String,
+    /// 1-based initiating session step bound to this task (`task-<step>`).
+    pub step_index: Option<u64>,
     pub kind: TaskKind,
     pub origin: TaskOrigin,
     pub tool_call_id: String,
@@ -199,56 +276,35 @@ pub struct ProcessSnapshot {
     pub timer_duration: Option<Duration>,
     pub timer_condition: Option<String>,
     pub timer_prompt: Option<String>,
+    pub cron_expression: Option<String>,
+    pub next_fire_at_ms: Option<u64>,
+    pub cron_iterations: Option<u32>,
+    pub cron_max_iterations: Option<u32>,
     /// True when a conditional timer was silently cancelled early because a
-    /// matching background task completed first.
+    /// matching message arrived first.
     pub cancelled_early: bool,
-    /// How long the task has produced no output (since start when it never
-    /// has). Frozen at the terminal instant like `elapsed`.
-    ///
-    /// A blocking wait uses this to tell a live build apart from a deadlocked
-    /// test: both look identical from `status` alone.
+    /// How long the task has produced no output (since start when it never has).
     pub quiet_for: Duration,
-    /// How many blocking waits on this task ended because it looked stalled.
-    /// Each one lengthens the next stall threshold, so re-waiting cannot
-    /// degrade into a poll loop.
     pub stall_wakes: u32,
-    /// True when the stop came from the user (`/stop`, background panel) rather
-    /// than from the model's own `task_stop` call.
-    ///
-    /// `Killed` alone does not say who killed it, which left the model guessing
-    /// — and guessing wrong, e.g. blaming turn teardown for a task the user had
-    /// stopped by hand.
     pub stopped_by_user: bool,
-    /// True when the command was launched as a long-lived daemon (e.g. a dev
-    /// server or file watcher). Daemons stay alive in the background without
-    /// holding turns open or triggering idle nudges.
     pub is_daemon: bool,
-    /// Optional per-task "still running" watchdog duration configured at launch.
     pub notification_timeout: Option<Duration>,
-    /// Prompt line detected when the process appears to be waiting for stdin.
     pub waiting_for_input: Option<String>,
 }
 
-/// Last lines of captured output kept on a listing. Small enough that pollers
-/// pay a fixed cost per task, large enough to say which step a script is on.
 pub const SUMMARY_OUTPUT_LINES: usize = 8;
 pub const SUMMARY_OUTPUT_BYTES: usize = 800;
 
-/// Listing-only view of a task. Deliberately excludes the full captured output
-/// so polling callers (the TUI footer) never copy megabytes of rolling tail
-/// just to count what is running; only a bounded `recent_output` is kept.
+/// Listing-only view of a task/timer/cron (omits full captured output).
 #[derive(Debug, Clone)]
 pub struct ProcessSummary {
     pub task_id: String,
+    /// 1-based initiating session step bound to this task (`task-<step>`).
+    pub step_index: Option<u64>,
     pub kind: TaskKind,
     pub origin: TaskOrigin,
     pub command: String,
-    /// Launch purpose, without needing to read captured output.
     pub description: Option<String>,
-    /// Up to `SUMMARY_OUTPUT_LINES` trailing lines, each already trimmed and
-    /// never longer than `SUMMARY_OUTPUT_BYTES` in total. Empty when the task
-    /// has printed nothing yet (a compile, a sleep loop): absence of lines is
-    /// not a stall, see `quiet_for`.
     pub recent_output: Vec<String>,
     pub quiet_for: Duration,
     pub cwd: PathBuf,
@@ -260,35 +316,23 @@ pub struct ProcessSummary {
     pub timer_duration: Option<Duration>,
     pub timer_condition: Option<String>,
     pub timer_prompt: Option<String>,
-    /// True when a conditional timer was silently cancelled early because a
-    /// matching background task completed first.
+    pub cron_expression: Option<String>,
+    pub next_fire_at_ms: Option<u64>,
+    pub cron_iterations: Option<u32>,
+    pub cron_max_iterations: Option<u32>,
     pub cancelled_early: bool,
     pub output_file_truncated: bool,
-    /// See `ProcessSnapshot::stopped_by_user`.
     pub stopped_by_user: bool,
-    /// See `ProcessSnapshot::is_daemon`.
     pub is_daemon: bool,
-    /// See `ProcessSnapshot::notification_timeout`.
     pub notification_timeout: Option<Duration>,
-    /// See `ProcessSnapshot::waiting_for_input`.
     pub waiting_for_input: Option<String>,
 }
 
-/// Compact width for the task label on a `task_output` / `task_stop` card.
 const TASK_LABEL_MAX_CHARS: usize = 40;
 
-/// Short label naming the task a card acts on.
-///
-/// The full command already appears on the `bash` card that started the task,
-/// so echoing it verbatim on every poll printed the same long pipeline twice and
-/// wrapped it across the terminal. A short head is all this label is for:
-/// telling concurrent tasks apart.
 pub fn task_label(command: &str) -> String {
-    // Collapse whitespace runs first: a multi-line command would otherwise put
-    // a newline into a single-line card headline.
     let collapsed = command.split_whitespace().collect::<Vec<_>>().join(" ");
     match collapsed.char_indices().nth(TASK_LABEL_MAX_CHARS) {
-        // `char_indices` yields boundaries, so this cannot split a code point.
         Some((boundary, _)) => format!("{}…", &collapsed[..boundary]),
         None => collapsed,
     }
@@ -300,24 +344,13 @@ pub struct StartProcess {
     pub description: Option<String>,
     pub origin: TaskOrigin,
     pub tool_call_id: String,
+    pub step_index: Option<u64>,
     pub cwd: PathBuf,
     pub timeout: Duration,
     pub output_dir: PathBuf,
     pub tail_bytes: usize,
     pub background_reason: Option<BackgroundReason>,
-    /// Whether the deadline may hand the command to the background.
-    ///
-    /// False when this runtime has no background support: with no yield, no
-    /// `task_output` and no notification path, backgrounding would orphan the
-    /// command and leave the caller nothing to collect. There the deadline is
-    /// the only bound that exists, so it must still kill.
     pub background_on_timeout: bool,
-    /// Long-running daemon flag (dev servers, watchers, tunnels). Daemons stay
-    /// running without blocking turn completion, triggering idle nudges, or
-    /// arming `notification_timeout`.
     pub is_daemon: bool,
-    /// Optional duration after moving to background before sending a
-    /// "still running" notification with recent output (ignored when
-    /// `is_daemon` is true).
     pub notification_timeout: Option<Duration>,
 }

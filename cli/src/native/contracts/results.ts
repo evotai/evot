@@ -30,7 +30,8 @@ export const queuedPrompt = object({ id: text, version: uint, message: record })
 export const queuedPrompts = array(queuedPrompt)
 export const backgroundProcess = object({
   task_id: text, command: text, cwd: text, output_path: text,
-  kind: optional(oneOf('shell', 'timer')),
+  step_index: optional(uint),
+  kind: optional(oneOf('shell', 'timer', 'cron')),
   origin: optional(oneOf('agent', 'user')),
   description: optional(nullable(text)), recent_output: optional(array(text)), quiet_for_ms: optional(uint),
   status: oneOf('running_foreground', 'running', 'completed', 'failed', 'killed'),
@@ -38,6 +39,10 @@ export const backgroundProcess = object({
   timer_duration_ms: optional(nullable(uint)),
   timer_condition: optional(nullable(text)),
   timer_prompt: optional(nullable(text)),
+  cron_expression: optional(nullable(text)),
+  next_fire_at_ms: optional(nullable(uint)),
+  cron_iterations: optional(nullable(uint)),
+  cron_max_iterations: optional(nullable(uint)),
   cancelled_early: optional(boolean),
   output_file_truncated: boolean, stopped_by_user: boolean,
   is_daemon: optional(boolean),

@@ -102,37 +102,37 @@ export function taskCommandLabel(command: string): string {
   return collapsed || '(empty)'
 }
 
-/** One shell entry point for a compact work row. Expanded cards use the
- * original command. Don't split a quoted search pattern on its semicolons. */
-export function workCommandLabel(command: string): string {
-  const input = command.trim()
-  if (input.length <= 48 && !/[\r\n]/.test(input)) return input
-  const { command: source } = stripTaskSetup(input)
-  const first = leadingSegments(source)[0]?.text.trim() || source
-  const inlineScript = /^(?:\S*\/)?(?:bun|node|deno|python[\d.]*|ruby|perl|bash|sh|zsh)\s+(?:-e|-c|--eval)\s+/.exec(first)
-  if (inlineScript && first.length > 48) return `${inlineScript[0].trimEnd()} …`
-  const line = first.split('\n', 1)[0]!
-  return line === source ? line : `${line} …`
+/** Human-readable short task ID: keeps step-linked `task-<N>` intact (after
+ *  stripping any `<session>/` scope) and abbreviates legacy UUIDs to 8 chars. */
+export function shortTaskId(id: string): string {
+  const trimmed = id.trim()
+  const slash = trimmed.lastIndexOf('/')
+  const local = slash >= 0 && slash + 1 < trimmed.length ? trimmed.slice(slash + 1) : trimmed
+  if (/^task-[1-9]\d*$/i.test(local)) return local
+  return local.slice(0, 8)
 }
 
 /** Human-readable label for a timer's early-cancel condition, if conditional. */
 export function formatTimerConditionBrief(condition: string | null | undefined): string | null {
   if (!condition || condition === 'never') return null
   if (condition === 'any') return 'cancels on any task'
-  return `cancels on ${condition.slice(0, 8)}`
+  return `cancels on ${shortTaskId(condition)}`
 }
 
 /** What the task is for: its timer summary, launch description, else its command label. */
 export function taskTitle(task: {
   command: string
   description?: string | null
-  kind?: 'shell' | 'timer'
+  kind?: 'shell' | 'timer' | 'cron'
   timer_condition?: string | null
 }): string {
   if (task.kind === 'timer') {
     const base = task.command.replace(/\s+/g, ' ').trim() || 'timer'
     const cond = formatTimerConditionBrief(task.timer_condition)
     return cond ? `${base} (${cond})` : base
+  }
+  if (task.kind === 'cron') {
+    return task.command.replace(/\s+/g, ' ').trim() || 'cron'
   }
   const description = task.description?.replace(/\s+/g, ' ').trim()
   return description || taskCommandLabel(task.command)

@@ -23,6 +23,7 @@ pub struct EngineOptions {
     pub path_guard: Arc<evot_engine::PathGuard>,
     pub spill_dir: Option<std::path::PathBuf>,
     pub process_manager: Option<Arc<evot_engine::tools::ProcessManager>>,
+    pub initial_step_seq: u64,
     pub prompt_cache_key: Option<String>,
     pub provider_override: Option<Arc<dyn evot_engine::provider::StreamProvider>>,
     /// The model that produced the current history, when it differs from the
@@ -99,6 +100,7 @@ pub(super) fn build_engine(
         .with_compaction_state_opt(options.compaction_state)
         .with_compaction_context(compaction_context)
         .with_prompt_cache_key_opt(options.prompt_cache_key)
+        .with_initial_step_seq(options.initial_step_seq)
         .with_spill_opt(
             options
                 .spill_dir

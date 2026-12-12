@@ -1034,6 +1034,15 @@ async fn calls_after_a_cancel_in_a_sequential_batch_are_answered_without_running
 
 #[tokio::test]
 async fn test_parallel_partitions_exclusive_tools_without_overlap() {
+    assert_exclusive_partitions(ToolExecutionStrategy::Parallel).await;
+}
+
+#[tokio::test]
+async fn batched_dispatch_never_crosses_an_exclusive_tool() {
+    assert_exclusive_partitions(ToolExecutionStrategy::Batched { size: 4 }).await;
+}
+
+async fn assert_exclusive_partitions(strategy: ToolExecutionStrategy) {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
@@ -1118,7 +1127,7 @@ async fn test_parallel_partitions_exclusive_tools_without_overlap() {
     ]);
 
     let mut config = make_config(provider);
-    config.tool_execution = ToolExecutionStrategy::Parallel;
+    config.tool_execution = strategy;
 
     let mut context = AgentContext {
         system_prompt: "test".into(),
@@ -1254,4 +1263,71 @@ async fn activity_is_shown_in_events_but_never_reaches_the_tool() {
         started.and_then(|args| args["activity"].as_str().map(str::to_string)),
         Some("Probing target".into())
     );
+}
+
+#[tokio::test]
+async fn agent_driver_assigns_deterministic_step_linked_ids_to_parallel_background_tasks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = std::sync::Arc::new(evotengine::tools::ProcessManager::for_session("sess-step"));
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![
+            MockToolCall {
+                name: "bash".into(),
+                arguments: serde_json::json!({
+                    "command": "sleep 30",
+                    "run_in_background": true,
+                    "description": "first job"
+                }),
+            },
+            MockToolCall {
+                name: "bash".into(),
+                arguments: serde_json::json!({
+                    "command": "sleep 30",
+                    "run_in_background": true,
+                    "description": "second job"
+                }),
+            },
+        ]),
+        MockResponse::Text("both running".into()),
+    ]);
+    let mut agent = evotengine::Agent::new(provider)
+        .with_model("mock")
+        .with_api_key("mock")
+        .with_cwd(dir.path().to_path_buf())
+        .with_path_guard(std::sync::Arc::new(evotengine::PathGuard::open()))
+        .with_process_manager(manager.clone())
+        .with_initial_step_seq(500)
+        .with_tools(vec![Box::new(
+            evotengine::tools::BashTool::new().with_process_manager(manager.clone()),
+        )]);
+
+    // Seeded at seq 500: user prompt -> 501, assistant message -> 502,
+    // parallel bash tool calls -> 503 and 504.
+    let (_handle, mut rx) = agent.submit_text("start two jobs").await;
+    let mut task_ids = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if let AgentEvent::ToolExecutionEnd {
+            tool_name, result, ..
+        } = event
+        {
+            if tool_name == "bash" {
+                if let Some(id) = result.details["task_id"].as_str() {
+                    task_ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    task_ids.sort();
+    assert_eq!(task_ids, vec!["task-503", "task-504"]);
+    assert_eq!(
+        manager.summary("task-503").and_then(|s| s.step_index),
+        Some(503)
+    );
+    assert_eq!(
+        manager.summary("task-504").and_then(|s| s.step_index),
+        Some(504)
+    );
+
+    let _ = manager.stop("task-503").await;
+    let _ = manager.stop("task-504").await;
 }

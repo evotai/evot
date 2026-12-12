@@ -147,6 +147,9 @@ impl NapiAgent {
 fn process_summary_json(summary: &evot_engine::tools::ProcessSummary) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     map.insert("task_id".into(), serde_json::json!(summary.task_id));
+    if let Some(step_index) = summary.step_index {
+        map.insert("step_index".into(), serde_json::json!(step_index));
+    }
     map.insert("kind".into(), serde_json::json!(summary.kind.as_str()));
     map.insert("origin".into(), serde_json::json!(summary.origin.as_str()));
     map.insert("command".into(), serde_json::json!(summary.command));
@@ -182,6 +185,18 @@ fn process_summary_json(summary: &evot_engine::tools::ProcessSummary) -> serde_j
     }
     if let Some(prompt) = &summary.timer_prompt {
         map.insert("timer_prompt".into(), serde_json::json!(prompt));
+    }
+    if let Some(expr) = &summary.cron_expression {
+        map.insert("cron_expression".into(), serde_json::json!(expr));
+    }
+    if let Some(next_ms) = summary.next_fire_at_ms {
+        map.insert("next_fire_at_ms".into(), serde_json::json!(next_ms));
+    }
+    if let Some(iters) = summary.cron_iterations {
+        map.insert("cron_iterations".into(), serde_json::json!(iters));
+    }
+    if let Some(max_iters) = summary.cron_max_iterations {
+        map.insert("cron_max_iterations".into(), serde_json::json!(max_iters));
     }
     if summary.cancelled_early {
         map.insert("cancelled_early".into(), serde_json::json!(true));

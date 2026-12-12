@@ -7,7 +7,7 @@ import { formatLlmCallStarted, formatLlmCallRetry, formatLlmCallCompleted, forma
 import { emptyRunStats, type AppState } from './state.js'
 import { streamTokenRate } from '../../../render/stream-rate.js'
 import type { MessageStats, UIAssistantBlock, UIMessage, UIToolCall } from '../../../render/message-types.js'
-import { appendAssistantDelta, assistantToolCalls, completedAssistantContent, findAssistantToolCall, updateAssistantToolCall, updateToolCallInMessages, upsertAssistantToolCall } from './assistant-content.js'
+import { appendAssistantDelta, completedAssistantContent, findAssistantToolCall, updateAssistantToolCall, updateToolCallInMessages, upsertAssistantToolCall } from './assistant-content.js'
 import { compactRecordFromResult } from './compaction-record.js'
 import { parseStreamingToolArgs, toolArgsRecord } from '../../../session/tool-args.js'
 import { usageIsPlausible } from './usage-plausibility.js'
@@ -81,6 +81,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
       const contentIndex = p.content_index
       if (!id || !Number.isInteger(contentIndex)) return state
       const current = findAssistantToolCall(state.currentAssistantContent, id)
+      if (current && current.status !== 'queued') return state
       const phase = p.phase
       const delta = p.delta
       const partialArgs = phase === 'start'
@@ -110,14 +111,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
       const p = event.payload
       const completed = p.content
       const streamedContent = state.currentAssistantContent
-      let content = completedAssistantContent(completed, streamedContent)
-      for (const toolCall of assistantToolCalls(content)) {
-        content = updateAssistantToolCall(content, toolCall.id, current => ({
-          ...current,
-          argsComplete: true,
-          partialArgs: undefined,
-        }))
-      }
+      const content = completedAssistantContent(completed, streamedContent)
       const text = content
         .filter((block): block is Extract<UIAssistantBlock, { type: 'text' }> => block.type === 'text')
         .map(block => block.text)
@@ -142,7 +136,7 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
     case 'tool_started': {
       const p = event.payload
       const id = p.tool_call_id
-      if (!id) return state
+      if (!id || findAssistantToolCall(state.currentAssistantContent, id)?.status !== 'queued') return state
       return {
         ...state,
         currentAssistantContent: updateAssistantToolCall(state.currentAssistantContent, id, current => ({
@@ -161,16 +155,18 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
     case 'tool_progress': {
       const p = event.payload
       const id = p.tool_call_id
-      if (!id || !findAssistantToolCall(state.currentAssistantContent, id)) return state
+      const call = findAssistantToolCall(state.currentAssistantContent, id)
+      if (!id || !call || call.status === 'done' || call.status === 'error') return state
       const text = p.text
+      // The status row already owns the clock. A heartbeat must not clear
+      // partial output or cause a new layout of the active card.
+      const progress = text && !/^(Running|Waiting)\.\.\. \d+s$/.test(text.trim()) ? text : call.progress
+      if (p.details == null && progress === call.progress) return state
       return {
         ...state,
         currentAssistantContent: updateAssistantToolCall(state.currentAssistantContent, id, current => ({
           ...current,
-          // Heartbeats carry no information the UI lacks — the spinner already
-          // renders an elapsed clock — so they must not displace streamed
-          // partial output. `bash` says "Running", `task_output` says "Waiting".
-          progress: text && !/^(Running|Waiting)\.\.\. \d+s$/.test(text.trim()) ? text : current.progress,
+          progress,
           details: mergeToolDetails(current.details, p.details),
         })),
       }
@@ -181,18 +177,19 @@ export function applyEvent(state: AppState, event: RunEvent): AppState {
       const id = p.tool_call_id
       const isError = !!p.is_error
       const current = findAssistantToolCall(state.currentAssistantContent, id)
-      const toolName = p.tool_name ?? current?.name ?? 'unknown'
+      if (!current || current.status === 'done' || current.status === 'error') return state
+      const toolName = p.tool_name ?? current.name
       const durationMs = p.duration_ms ?? 0
 
-      const finalDetails = mergeToolDetails(current?.details, p.details)
+      const finalDetails = mergeToolDetails(current.details, p.details)
       const finished: UIToolCall = {
         id,
         name: toolName,
-        args: current?.args ?? toolArgsRecord(rawPayload.args) ?? {},
+        args: current.args,
         status: isError ? 'error' : 'done',
         result: p.content,
         details: finalDetails,
-        previewCommand: current?.previewCommand,
+        previewCommand: current.previewCommand,
         durationMs,
       }
 

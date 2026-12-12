@@ -35,7 +35,7 @@ describe('typed run reducer', () => {
     }
   })
 
-  test('bash countdown updates in place and disappears when the tool finishes', () => {
+  test('bash countdown updates only in expanded details and disappears when the tool finishes', () => {
     const queuedState = apply(createInitialState('model', '/tmp'), 'assistant_tool_call', {
       content_index: 0, tool_call_id: 'bash', tool_name: 'bash', phase: 'end', args: { command: 'sleep 30' },
     })
@@ -47,7 +47,8 @@ describe('typed run reducer', () => {
       state = apply(state, 'tool_progress', { tool_call_id: 'bash', tool_name: 'bash', text })
       const tool = assistantToolCalls(state.currentAssistantContent)[0]!
       expect(tool.progress).toBe(text)
-      const lines = buildToolCard(tool).map(line => line.text).join('\n')
+      expect(buildToolCard(tool, false).map(line => line.text)).toEqual(['⌘ bash  sleep 30', '  ● · running'])
+      const lines = buildToolCard(tool, true).map(line => line.text).join('\n')
       expect(lines).toContain(text)
       expect(lines.match(/Moves to background/g)).toHaveLength(1)
     }
@@ -56,7 +57,7 @@ describe('typed run reducer', () => {
       details: { task_id: 'task', status: 'running' }, duration_ms: 10000,
     })
     const tool = assistantToolCalls(state.currentAssistantContent)[0]!
-    expect(buildToolCard(tool).map(line => line.text).join('\n')).not.toContain('Moves to background')
+    expect(buildToolCard(tool, true).map(line => line.text).join('\n')).not.toContain('Moves to background')
   })
 
   test('current Rust payload fixtures flow through decoder, stream and reducer', () => {

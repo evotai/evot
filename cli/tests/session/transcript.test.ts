@@ -89,8 +89,7 @@ describe('transcript conversion', () => {
 
     expect(messages[0]?.text).toBe('answer')
     expect(messages[0]?.content?.map(block => block.type)).toEqual(['thinking', 'tool_call', 'text'])
-    // Compact replay folds reasoning that led to a call into that call; expanded keeps it.
-    expect(messagesToOutputLines(messages).map(line => line.kind)).not.toContain('thinking')
+    expect(messagesToOutputLines(messages).map(line => line.kind)).toContain('thinking')
     expect(messagesToOutputLines(messages, true).map(line => line.kind)).toContain('thinking')
   })
 

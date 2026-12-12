@@ -4,7 +4,6 @@ import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/mod
 import { createCommandOutput } from '../widgets/command-output.js'
 import type { SandboxList } from '../../features/sandbox/list.js'
 import type { AskController } from './ask.js'
-import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { type Agent, taskShareId } from '../../native/index.js'
 import type { OutputLine } from '../../render/output.js'
@@ -64,7 +63,6 @@ export interface SlashDeps {
   readonly expandedLines: OutputLine[]
   readonly frames: FrameController
   readonly gitInfo: GitInfoProvider
-  readonly loopSession: LoopSession
   readonly privacyFeed: PrivacyFeed
   readonly queueLifecycle: import('../app/queue/queue-lifecycle.js').QueueLifecycle
   readonly pendingQueue: import('../app/queue/pending-queue.js').PendingQueue
@@ -111,7 +109,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.privacyFeed.forget(st.sessionId)
     deps.suggestions.cancel()
     deps.taskSession.cancelFlow()
-    deps.loopSession.reset()
     deps.runCtl.abandonRun()
     deps.queueLifecycle.pause()
     deps.sessionHook.endSession('new_session')
@@ -243,8 +240,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         if (listing !== null) output.list('sys-sandbox-list', listing)
       } else if (args) deps.startSandboxGuide(text.trim())
       else void deps.sandboxList.open()
-    } else if (name === '/loop') {
-      deps.loopSession.handleCommand(text.trim(), args)
     } else if (name === '/compact') {
       await deps.compaction.runManualCompaction(args)
     } else if (name === '/env') {

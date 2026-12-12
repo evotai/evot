@@ -24,6 +24,7 @@ use crate::types::VariableRecord;
 pub struct MemoryStorage {
     sessions: Mutex<HashMap<String, SessionMeta>>,
     entries: Mutex<Vec<TranscriptEntry>>,
+    schedules: Mutex<HashMap<String, Vec<evot_engine::tools::PersistedSchedule>>>,
 }
 
 impl Default for MemoryStorage {
@@ -37,6 +38,7 @@ impl MemoryStorage {
         Self {
             sessions: Mutex::new(HashMap::new()),
             entries: Mutex::new(Vec::new()),
+            schedules: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -247,6 +249,34 @@ impl Storage for MemoryStorage {
         };
         let entries = self.session_entries(session_id);
         Ok(Some(SessionWithText::extract(session, &entries)))
+    }
+
+    async fn load_schedules(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedSchedule>> {
+        let map = self
+            .schedules
+            .lock()
+            .map_err(|e| crate::base::error::EvotError::Store(e.to_string()))?;
+        Ok(map.get(session_id).cloned().unwrap_or_default())
+    }
+
+    async fn save_schedules(
+        &self,
+        session_id: &str,
+        schedules: Vec<evot_engine::tools::PersistedSchedule>,
+    ) -> Result<()> {
+        let mut map = self
+            .schedules
+            .lock()
+            .map_err(|e| crate::base::error::EvotError::Store(e.to_string()))?;
+        if schedules.is_empty() {
+            map.remove(session_id);
+        } else {
+            map.insert(session_id.to_string(), schedules);
+        }
+        Ok(())
     }
 }
 

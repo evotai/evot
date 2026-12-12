@@ -22,7 +22,6 @@ test('a safe restart waits for work that lives only in this process, and never f
   expect(restartWait({ ...idle, interaction: 'compacting' })).toBe('turn')
   expect(restartWait({ ...idle, interaction: 'waiting-background' })).toBe('background')
   expect(restartWait({ ...idle, undeliveredResults: 1 })).toBe('background')
-  expect(restartWait({ ...idle, interaction: 'waiting-loop' })).toBe('loop')
   expect(restartWait({ ...idle, queueBusy: true })).toBe('queue')
   expect(restartWait({ ...idle, local: true })).toBe('local')
   // A question outranks the turn it belongs to: that is what the user must act on.

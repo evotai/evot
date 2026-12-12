@@ -101,7 +101,8 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
       : overlay.kind === 'transcript-scroll'
         ? {
             overlay: {
-              lines: buildTranscriptScrollOverlay(contentLines, overlay.top, prompt.columns, prompt.rows, Boolean(input.expanded)).lines,
+              lines: buildTranscriptScrollOverlay(overlay.pager?.lines ?? contentLines, overlay.top, prompt.columns,
+                prompt.rows, Boolean(input.expanded), overlay.pager?.status).lines,
               fullScreen: true,
             },
           }

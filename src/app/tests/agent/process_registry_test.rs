@@ -88,6 +88,7 @@ async fn assert_manager_closed(manager: &evot_engine::tools::ProcessManager) -> 
         description: None,
         origin: Default::default(),
         tool_call_id: "closed".into(),
+        step_index: None,
         cwd: dir.path().to_path_buf(),
         timeout: std::time::Duration::from_secs(1),
         output_dir: dir.path().to_path_buf(),
@@ -229,5 +230,75 @@ async fn backend_auto_wake_opens_continuation_run_when_unwatched() -> TestResult
 
     let woken_session = tokio::time::timeout(std::time::Duration::from_secs(5), woke_rx).await??;
     assert_eq!(woken_session, initial_session);
+    Ok(())
+}
+
+#[tokio::test]
+async fn persisted_session_schedules_survive_registry_restart_on_fs_storage() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let storage: std::sync::Arc<dyn evot::session::storage::Storage> = std::sync::Arc::new(
+        evot::session::storage::fs::FsStorage::new(dir.path().to_path_buf()),
+    );
+    let session_id = "019a0000-0000-7000-8000-000000000042";
+
+    let make_saver = |store: std::sync::Arc<dyn evot::session::storage::Storage>| {
+        std::sync::Arc::new(
+            move |sid: String, schedules: Vec<evot_engine::tools::PersistedSchedule>| {
+                let store = std::sync::Arc::clone(&store);
+                tokio::spawn(async move {
+                    let _ = store.save_schedules(&sid, schedules).await;
+                });
+            },
+        )
+    };
+
+    // Process 1 creates a session cron; ProcessRegistry persists schedules.json via callback.
+    let reg1 = ProcessRegistry::new();
+    reg1.set_schedule_saver(make_saver(storage.clone()));
+    let mgr1 = reg1.acquire(session_id)?;
+    let cron_id = mgr1.start_schedule(evot_engine::tools::StartSchedule::Cron {
+        expression: "*/10 * * * *".into(),
+        prompt: "Check deployment health".into(),
+        max_iterations: Some(5),
+        is_daemon: true,
+        exact_timing: true,
+        step_index: Some(12),
+    })?;
+    assert_eq!(cron_id, "task-12");
+
+    // Wait briefly for the spawned async save_schedules task to flush schedules.json.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while storage.load_schedules(session_id).await?.is_empty()
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let on_disk = storage.load_schedules(session_id).await?;
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(on_disk[0].task_id, "task-12");
+    drop(reg1);
+    drop(mgr1);
+
+    // Process 2 opens the same session and restores the active cron automatically.
+    let reg2 = ProcessRegistry::new();
+    reg2.set_schedule_saver(make_saver(storage.clone()));
+    let mgr2 = reg2.acquire(session_id)?;
+    assert!(reg2.mark_schedules_restored(session_id));
+    let restored = mgr2.restore_schedules(storage.load_schedules(session_id).await?);
+    assert_eq!(restored, 1);
+    let snap = mgr2.snapshot("task-12").ok_or("restored cron missing")?;
+    assert_eq!(snap.kind, evot_engine::tools::TaskKind::Cron);
+    assert!(snap.is_daemon);
+    assert_eq!(snap.cron_expression.as_deref(), Some("*/10 * * * *"));
+
+    // Retiring the session clears persisted schedules cleanly.
+    reg2.retire(session_id).await;
+    let clear_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !storage.load_schedules(session_id).await?.is_empty()
+        && std::time::Instant::now() < clear_deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(storage.load_schedules(session_id).await?.is_empty());
     Ok(())
 }

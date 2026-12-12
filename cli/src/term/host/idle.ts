@@ -1,4 +1,3 @@
-import type { LoopSession } from '../../features/loop/session.js'
 import type { BackgroundProcess } from '../../native/index.js'
 import type { UIToolCall } from '../../render/message-types.js'
 import { taskTitle } from '../../render/task-label.js'
@@ -8,7 +7,7 @@ import type { RunInteraction, RunInteractionInput } from '../app/run/run-interac
 import type { TaskWaitSuggestion } from '../app/suggestion/index.js'
 import type { ReplState } from './state.js'
 import { SPINNER_INTERVAL_MS } from '../../ui/activity-frames.js'
-import { LOOP_TITLE_CLOCK, TITLE_INTERVAL_FRAMES } from './timing.js'
+import { TITLE_INTERVAL_FRAMES } from './timing.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import type { TerminalTitle } from '../screen/title.js'
 import type { AwaitedTasks } from '../viewmodel/run-status.js'
@@ -17,7 +16,6 @@ import { advanceSpinner } from '../widgets/spinner.js'
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface IdleDeps {
   readonly backgroundTerminals: BackgroundTerminals
-  readonly loopSession: LoopSession
   readonly renderer: TermRenderer
   readonly runInteraction: RunInteraction
   readonly runInteractionInput: () => RunInteractionInput
@@ -47,7 +45,6 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
   // the transcript) often falls back to a bare dot; the clock faces are in
   // every UI font, and the wait timer below animates them while parked.
   const idleWaitTitle = (): string => {
-    if (deps.loopSession.waiting) return `${LOOP_TITLE_CLOCK[0]} loop`
     if (st.backgroundWaitSince !== null) return '○ bg'
     return '✳'
   }
@@ -111,25 +108,15 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
   // be relied on to keep this glyph moving.
   function startIdleWaitTimer(): () => void {
     const timer = setInterval(() => {
-      if (st.isLoading) return
-      const loopWaiting = deps.loopSession.waiting
-      if (!loopWaiting && st.backgroundWaitSince === null) return
+      if (st.isLoading || st.backgroundWaitSince === null) return
       st.backgroundWaitSpinner = advanceSpinner(st.backgroundWaitSpinner)
       if (st.backgroundWaitSpinner.frame % TITLE_INTERVAL_FRAMES === 0) {
-        // A running turn blinks two braille dots in the tab. A parked loop is a
-        // different state, waiting for a clock, so it gets a clock: the hand
-        // sweeps a quarter turn per tick and is unmistakable next to the dots.
-        // A background wait keeps the dots: the agent is waiting on work.
         const frame = st.titleFrame++
-        if (loopWaiting) {
-          deps.setTerminalTitle(`${LOOP_TITLE_CLOCK[frame % LOOP_TITLE_CLOCK.length]} loop`)
-        } else {
-          deps.setTerminalTitle(`${['⠂', '⠐'][frame % 2]} bg ${deps.backgroundTerminals.runningCount()}`)
-        }
+        deps.setTerminalTitle(`${['⠂', '⠐'][frame % 2]} bg ${deps.backgroundTerminals.runningCount()}`)
       }
       // Keep the idle TUI calm (matching agy): only tick at 1 Hz for clocks/title
       // while parked on background tasks instead of repainting at 10fps.
-      if (loopWaiting || st.backgroundWaitSpinner.frame % 10 === 0) {
+      if (st.backgroundWaitSpinner.frame % 10 === 0) {
         deps.renderer.requestRender()
       }
     }, SPINNER_INTERVAL_MS)

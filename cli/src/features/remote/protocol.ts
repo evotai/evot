@@ -158,7 +158,7 @@ export interface RemoteBtw {
 }
 export interface RemoteBackgroundTask {
   id: string
-  kind?: 'shell' | 'timer'
+  kind?: 'shell' | 'timer' | 'cron'
   live?: boolean
   isDaemon?: boolean
   waitingForInput?: string
@@ -175,7 +175,7 @@ export interface RemoteBackground {
   subtitle?: string
   runningCount?: number
   tasks: RemoteBackgroundTask[]
-  output?: { id: string; kind?: 'shell' | 'timer'; live?: boolean; meta?: string[]; text: string }
+  output?: { id: string; kind?: 'shell' | 'timer' | 'cron'; live?: boolean; meta?: string[]; text: string }
 }
 /** A photo from the phone, already scaled down there; the engine resizes further if needed. */
 export interface RemoteImage { mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'; data: string }
@@ -213,6 +213,9 @@ function plain(value: unknown): value is string {
     typeof value === 'string' && value.length <= 8192 && !!value.trim() && !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value)
   )
 }
+export const validTaskId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
+
 export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (!value || typeof value !== 'object') return null
   const { generation, kind, text, id, answers, spec, effort, revision } = value as Record<string, unknown>
@@ -232,9 +235,9 @@ export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (kind === 'dismiss-btw') return { kind, generation }
   if (kind === 'stop-background' && 'target' in value && typeof value.target === 'string' && /^[0-9a-f]{64}$/.test(value.target))
     return { kind, generation, target: value.target }
-  if (kind === 'stop-task' && 'taskId' in value && typeof value.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.taskId))
+  if (kind === 'stop-task' && 'taskId' in value && validTaskId(value.taskId))
     return { kind, generation, taskId: value.taskId }
-  if (kind === 'send-task-input' && 'taskId' in value && typeof value.taskId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.taskId)) {
+  if (kind === 'send-task-input' && 'taskId' in value && validTaskId(value.taskId)) {
     const rawInput = (value as Record<string, unknown>).input
     const rawClose = (value as Record<string, unknown>).closeStdin
     if (rawClose !== undefined && typeof rawClose !== 'boolean') return null

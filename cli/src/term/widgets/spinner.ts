@@ -100,6 +100,8 @@ export function toolActionLabel(toolName: string): string {
     case 'edit': case 'file_edit': return 'Applying changes'
     case 'write': case 'file_write': return 'Writing file'
     case 'bash': return 'Running command'
+    case 'manage_task': case 'managetask': return 'Managing task'
+    case 'schedule': return 'Scheduling'
     case 'web_fetch': case 'webfetch': return 'Fetching'
     case 'skill': return 'Loading skill'
     case 'compact': return 'Compacting'
@@ -139,7 +141,6 @@ export interface SpinnerState {
   retryMaxAttempts: number | null
   tokenCount: number
   streamStartedAt: number | null
-  glimmerPos: number
 }
 
 export function createSpinnerState(): SpinnerState {
@@ -155,7 +156,6 @@ export function createSpinnerState(): SpinnerState {
     retryMaxAttempts: null,
     tokenCount: 0,
     streamStartedAt: null,
-    glimmerPos: -2,
   }
 }
 
@@ -163,7 +163,6 @@ export function advanceSpinner(state: SpinnerState): SpinnerState {
   return {
     ...state,
     frame: (state.frame + 1) % SPINNER_FRAMES.length,
-    glimmerPos: state.glimmerPos + 1 > 30 ? -2 : state.glimmerPos + 1,
   }
 }
 
@@ -282,8 +281,6 @@ export interface SpinnerFormatOptions {
   model?: string
   /** The tasks a blocking wait is on: named on the row, timed by their runtime. */
   awaitedTasks?: AwaitedTasks
-  /** Last line of the newest thinking block, shown instead of `Thinking…` (agy `LastThinkingSnippet`). */
-  thinkingLabel?: string
   /** The running call's model-written `activity`, shown instead of the generic tool action. */
   actionLabel?: string
   /** Inline checklist progress summary prefixed before the action label (e.g. `0/5 steps`). */
@@ -311,8 +308,7 @@ export function spinnerDescription(
     ? humanDuration(options.awaitedTasks.elapsedMs) : undefined
   const slow = presentation.allowSlowWarning && isSlow(state, now)
 
-  // Like agy's `activityCandidate`: the row names what is happening right now,
-  // in the model's words when it gave them (the call's activity, the thinking line).
+  // The row names the running call in the model's words when it gave an activity.
   const action = options.actionLabel?.trim() || (state.toolName ? toolActionLabel(state.toolName) : 'Working')
   let label: string
   switch (state.phase) {
@@ -358,7 +354,7 @@ export function spinnerDescription(
       break
     }
     case 'thinking':
-      label = slow ? 'Stream stalled…' : `${options.thinkingLabel?.trim() || 'Thinking'}…`
+      label = slow ? 'Stream stalled…' : 'Thinking…'
       break
     case 'responding':
       label = slow ? 'Stream stalled…' : 'Responding…'
@@ -400,7 +396,7 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
   const headline = stepPrefix ? `${stepPrefix} · ${label}` : label
   const content = slow
     ? `\x1b[31m${char}\x1b[0m \x1b[31m${headline}\x1b[0m\x1b[2m (${detail})`
-    : `\x1b[36m${char}\x1b[0m ${glimmerText(headline, state.glimmerPos)}\x1b[2m (${detail})`
+    : `\x1b[36m${char}\x1b[0m ${headline}\x1b[2m (${detail})`
   if (options.columns === undefined) return `${content}${interruptHint}\x1b[0m`
   const columns = Number.isFinite(options.columns) ? Math.max(1, Math.floor(options.columns)) : 80
   const hintWidth = visibleWidth(interruptHint)
@@ -410,20 +406,6 @@ export function formatSpinnerLine(state: SpinnerState, now: number, stats?: Spin
     return `${truncateAnsiToWidth(content, columns - hintWidth)}${interruptHint}\x1b[0m`
   }
   return truncateAnsiToWidth(`${content}${interruptHint}\x1b[0m`, columns)
-}
-
-function glimmerText(text: string, pos: number): string {
-  const start = pos - 1
-  const end = pos + 1
-  let result = ''
-  for (let i = 0; i < text.length; i++) {
-    if (i >= start && i <= end) {
-      result += `\x1b[1;37m${text[i]}\x1b[0m`
-    } else {
-      result += `\x1b[2m${text[i]}\x1b[0m`
-    }
-  }
-  return result
 }
 
 function formatWaitCountdown(totalSeconds: number): string {

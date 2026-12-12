@@ -19,7 +19,7 @@ function rendered(kind: RunInteractionState['kind'], suggestion = '') {
 }
 
 test('sampling and display share one state and mode matrix', () => {
-  for (const state of ['idle', 'waiting-loop', 'waiting-background', 'waiting-task'] as const) {
+  for (const state of ['idle', 'waiting-background', 'waiting-task'] as const) {
     expect(policy(state).allowSuggestion).toBe(true)
     expect(policy(state, 'log').allowSuggestion).toBe(false)
   }
@@ -36,16 +36,11 @@ test('waiting, compaction, retries and local operations describe actual input be
   expect(rendered('compacting')).toContain('input queues for after compaction')
   expect(rendered('retrying')).toContain('input queues for recovery')
   expect(rendered('local-operation')).toContain('Local operation in progress')
-  expect(rendered('waiting-loop')).toContain('type to act now')
   expect(policy('compacting', 'normal', 2).placeholder).not.toContain('Ctrl+G')
   expect(policy('active', 'normal', 2).placeholder).toContain('Ctrl+G')
 })
 
-test('ghost text never removes loop controls', () => {
-  const loop = rendered('waiting-loop', 'Run the targeted tests')
-  expect(loop).toContain('Run the targeted tests')
-  expect(loop).toContain('esc twice to stop')
-  expect(loop).toContain('/loop 15m')
+test('ghost text stays gated to eligible states', () => {
   expect(rendered('waiting-task', 'Show partial results')).toContain('Show partial results')
   expect(rendered('active', 'stale suggestion')).not.toContain('stale suggestion')
   expect(rendered('retrying', 'stale suggestion')).not.toContain('stale suggestion')
@@ -53,16 +48,16 @@ test('ghost text never removes loop controls', () => {
 })
 
 test('only exact registered actions exposed by the current state are acceptable', () => {
-  const actions = policy('waiting-loop').allowedCommands
-  for (const command of ['/loop 15m', '/loop stop']) expect(allowedSuggestionCommand(command, actions)).toBe(true)
-  for (const command of ['/new', '/loop stop; rm -rf .', '/loop 15m extra', '/done\n/new']) {
+  const actions = policy('waiting-background').allowedCommands
+  expect(allowedSuggestionCommand('/tasks', actions)).toBe(true)
+  for (const command of ['/new', '/tasks; rm -rf .', '/tasks extra', '/done\n/new']) {
     expect(allowedSuggestionCommand(command, actions)).toBe(false)
   }
   expect(allowedSuggestionCommand('/not_registered', ['/not_registered'])).toBe(false)
-  expect(allowedSuggestionCommand('/loop stop', policy('idle').allowedCommands)).toBe(false)
+  expect(allowedSuggestionCommand('/tasks', policy('idle').allowedCommands)).toBe(false)
 })
 
 test('product guidance and allowed actions remain local state, independent of model input', () => {
-  expect(policy('waiting-loop').allowedCommands).toEqual(['/loop 15m', '/loop stop'])
+  expect(policy('waiting-background').allowedCommands).toEqual(['/tasks'])
   expect(policy('retrying').allowSuggestion).toBe(false)
 })

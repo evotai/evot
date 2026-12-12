@@ -114,6 +114,8 @@ impl Agent {
         let config = self.build_config_with_queues(steering_queue, follow_up_queue);
         let progress = LoopProgress {
             turn_offset: self.turn_offset,
+            initial_step_seq: self.initial_step_seq,
+            process_manager: self.process_manager.clone(),
             tracker: self.execution_tracker.clone(),
             live_thinking_level: self.live_thinking_level.clone(),
             yield_before_request: self.yield_before_request.clone(),

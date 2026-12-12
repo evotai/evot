@@ -28,7 +28,6 @@ export type ReplControlAction =
   | { kind: 'reclaim-turn' }
   | { kind: 'interrupt' }
   | { kind: 'stop-background' }
-  | { kind: 'stop-loop' }
   | { kind: 'exit' }
   | { kind: 'show-exit-hint' }
   | { kind: 'clear-editor' }

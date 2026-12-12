@@ -80,7 +80,7 @@ function harness(findSession: (id: string) => Promise<SessionMeta | null> = asyn
   const runInteractionInput = () => ({active:st.isLoading, phase:st.spinnerState.phase, owner:1,
     localOperation:st.foregroundCommand !== null,
     backgroundTasks:st.backgroundWaitSince !== null ? 1 : 0, backgroundOwner:shells.target})
-  const activity = createActivityController(st, {manualCompaction:{active:false},loopSession:{waiting:false},runInteraction:new RunInteraction(),
+  const activity = createActivityController(st, {manualCompaction:{active:false},runInteraction:new RunInteraction(),
     awaitedTaskSummary:()=>undefined, runInteractionInput,
   } as unknown as ActivityDeps)
   const remote = createRemoteController(st, { terminalTitle: { refresh() {} }, activity, asks, pendingQueue, suggest:{suggestionInputReady:()=>true,suggestionInventory:()=>({models:[],sessions:[]})}, queueLifecycle:{reconcile(){ if (st.streamRef) pendingQueue.reconcile(st.streamRef) }, dispatchNext:() => calls.push('dispatch')}, agent:{cwd:'/fixture',findSession,listSessions,listSessionsWithText:async()=>[],deleteSession:async()=>true,
@@ -116,8 +116,8 @@ test('Remote dispatches utility slash commands, mirrors notices, and locks foreg
     slashCtl: {
       handleSlashInput: async (text: string) => {
         slashCalls.push(text)
-        if (text === '/loop status') {
-          scrollback.commitSystem('sys-loop', '  Loop is idle.', 'system', true)
+        if (text === '/compact keep diff') {
+          scrollback.commitSystem('sys-compact', '  Compacted context.', 'system', true)
         } else if (text === '/update') {
           deferred = Promise.withResolvers<void>()
           await deferred.promise
@@ -131,18 +131,18 @@ test('Remote dispatches utility slash commands, mirrors notices, and locks foreg
 
   // Non-foreground command runs immediately and mirrors its output notice.
   const beforeGen = remote.snapshot().generation
-  send('/loop status')
+  send('/compact keep diff')
   await Bun.sleep(0)
-  expect(slashCalls).toEqual(['/loop status'])
+  expect(slashCalls).toEqual(['/compact keep diff'])
   expect(remote.snapshot().generation).not.toBe(beforeGen)
-  expect(remote.snapshot().messages.at(-1)?.text).toContain('Loop is idle.')
+  expect(remote.snapshot().messages.at(-1)?.text).toContain('Compacted context.')
   expect(submissions).toEqual([])
 
   // Foreground command locks input until completion and then dispatches queued work.
   send('/update')
   expect(st.foregroundCommand).toBe('remote-command')
   expect(remote.snapshot()).toMatchObject({ input: null, status: 'Busy on the computer' })
-  expect(() => remote.act({ kind: 'send', text: '/loop status', generation: remote.snapshot().generation })).toThrow('no longer available')
+  expect(() => remote.act({ kind: 'send', text: '/compact keep diff', generation: remote.snapshot().generation })).toThrow('no longer available')
   deferred!.resolve()
   await Bun.sleep(0)
   expect(st.foregroundCommand).toBeNull()
@@ -994,7 +994,7 @@ test('Remote and local /sessions <query> share handleSessionSearch, publish rank
   const remote = createRemoteController(base.st, {
     terminalTitle: { refresh() {} },
     activity: createActivityController(base.st, {
-      manualCompaction: { active: false }, loopSession: { waiting: false }, runInteraction: new RunInteraction(),
+      manualCompaction: { active: false }, runInteraction: new RunInteraction(),
       awaitedTaskSummary: () => undefined,
       runInteractionInput: () => ({ active: base.st.isLoading, phase: base.st.spinnerState.phase, owner: 1, localOperation: false, backgroundTasks: 0, backgroundOwner: '' }),
     } as unknown as ActivityDeps),

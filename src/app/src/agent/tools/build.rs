@@ -100,11 +100,8 @@ pub(crate) fn build_tools(
             policy.host_tools && host_tools.is_some(),
         ));
         if let Some(process_manager) = process_manager.filter(|_| background_enabled) {
-            t.push(Box::new(TaskListTool::new(process_manager.clone())));
-            t.push(Box::new(TaskOutputTool::new(process_manager.clone())));
-            t.push(Box::new(TaskSendInputTool::new(process_manager.clone())));
-            t.push(Box::new(TaskStopTool::new(process_manager.clone())));
-            t.push(Box::new(ScheduleTimerTool::new(process_manager)));
+            t.push(Box::new(ManageTaskTool::new(process_manager.clone())));
+            t.push(Box::new(ScheduleTool::new(process_manager)));
         }
     }
 

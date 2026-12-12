@@ -1,7 +1,6 @@
 import { tabAction } from '../app/composer/input-action.js'
 import type { SuggestController } from './suggest.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
-import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { isBackgroundPanelShortcut } from '../app/background/background-panel.js'
 import { blurActiveItems, decideActiveItemsKey, reconcileActiveItemsNav } from '../app/background/active-items.js'
@@ -49,7 +48,6 @@ export interface KeysDeps {
   readonly exitAfterCleanup: (code: number) => void
   readonly idle: IdleController
   readonly insertPaste: (raw: string) => void
-  readonly loopSession: LoopSession
   readonly manualCompaction: ManualCompaction
   readonly pendingImages: PendingImages
   readonly suggest: SuggestController
@@ -78,6 +76,11 @@ export interface KeysController {
 export function createKeysController(st: ReplState, deps: KeysDeps): KeysController {
   function handleKey(event: KeyEvent) {
     if (event.type === 'ctrl' && event.key === 'z') { deps.terminal.suspend(); return }
+    if (st.overlay.kind === 'transcript-scroll' && st.overlay.pager?.handle(event)) {
+      st.overlay.top = st.overlay.pager.top
+      deps.renderer.requestRender()
+      return
+    }
     // The modal question owns ordinary typing, including slash commands.
     if (event.type === 'ctrl' && event.key === 'r' && st.overlay.kind === 'ask-user' && st.overlay.state.requestId) {
       deps.remoteCtl.command(st.remoteListener ? 'hide' : '')
@@ -283,15 +286,6 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         deps.renderer.requestRender()
         return true
       }
-      case 'stop-loop':
-        // Parked between loop ticks: Esc stops the loop, behind the same
-        // two-press window as a running turn. The wait row shows "esc again"
-        // after the first press; the second one is `/loop stop` without typing.
-        if (deps.runInteraction.requestInterrupt(deps.runCtl.runInteractionInput()) === 'interrupt') {
-          deps.loopSession.cancelWait()
-        }
-        deps.renderer.requestRender()
-        return true
       case 'interrupt':
         // Same gesture as opencode: the first Esc arms a short window and the
         // spinner switches to "esc again to interrupt"; only the second press
@@ -355,11 +349,11 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         return true
       }
       case 'scroll-transcript': {
-        const total = st.liveRegionStartRow
+        const pager = st.overlay.kind === 'transcript-scroll' ? st.overlay.pager : undefined
+        const total = pager?.lines.length ?? st.liveRegionStartRow
         const { bodyHeight, maxTop } = transcriptScrollGeometry(total, deps.renderer.termRows)
         if (st.overlay.kind !== 'transcript-scroll') {
-          const liveVisible = Math.max(1, deps.renderer.termRows - 6)
-          if (maxTop <= 0 && total <= liveVisible) return true
+          if (!total || (maxTop <= 0 && event.type === 'scroll-up')) return true
           const pageStep = Math.max(1, Math.floor(bodyHeight * 0.8))
           const step = action.move === 'page-up'
             ? -pageStep
@@ -384,10 +378,11 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         else if (action.move === 'half-up') next = current - halfStep
         else if (action.move === 'half-down') next = current + halfStep
         else next = current + action.move
-        if (next >= maxTop) {
+        if (!pager?.reviewing && next >= maxTop && (next > current || action.move === 'bottom')) {
           st.overlay = { kind: 'none' }
         } else {
-          st.overlay = { kind: 'transcript-scroll', top: Math.max(0, next) }
+          st.overlay.top = Math.max(0, Math.min(next, maxTop))
+          if (pager) pager.top = st.overlay.top
         }
         deps.renderer.requestRender()
         return true

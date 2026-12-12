@@ -662,6 +662,7 @@ async fn execute_validates_arguments_and_caps_calls_per_run() -> TestResult {
         path_guard: std::sync::Arc::new(evot_engine::PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     };
     let bad = tool
         .execute(serde_json::json!({"since_days": "two weeks"}), ctx())

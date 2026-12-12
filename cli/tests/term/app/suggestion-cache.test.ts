@@ -48,8 +48,11 @@ test('returning to the exact draft reuses a final result; task state or context 
 })
 
 test('command semantics remove provable duplicates and reject invalid results', () => {
-  const inventory = { models: [], sessions: [] }
-  const batch = new SuggestionCandidates([' 60s check CI', ' 1m check CI', ' 2h invalid interval', ' 5m check CI', ' status'], '/loop', () => false,
-    { suffix: '', command: '/loop' }, text => validCommandInput(text, inventory), text => commandIdentity(text, inventory))
-  expect(batch.values()).toEqual([' 60s check CI', ' 5m check CI', ' status'])
+  const inventory = {
+    models: [{ value: 'local:fast', label: 'Fast' }, { value: 'local:deep', label: 'Deep' }],
+    sessions: [{ value: '01234567-abcd-0000-0000-000000000001', label: 'Fix tests' }],
+  }
+  const batch = new SuggestionCandidates([' 01234567', ' 01234567-abcd-0000-0000-000000000001', ' deadbeef', ' fix tests'], '/resume', () => false,
+    { suffix: '', command: '/resume' }, text => validCommandInput(text, inventory), text => commandIdentity(text, inventory))
+  expect(batch.values()).toEqual([' 01234567', ' fix tests'])
 })

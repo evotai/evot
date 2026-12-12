@@ -31,6 +31,8 @@ export interface StyledLine {
 }
 
 export interface ViewBlock {
+  /** Semantic scroll target, independent of prompt glyphs and wrapped height. */
+  request?: import('../../render/output.js').OutputLine
   lines: StyledLine[]
   marginTop?: number
 }
@@ -105,12 +107,13 @@ function spansToAnsi(spans: StyledSpan[]): string {
   }).join('')
 }
 
-export function blocksToLines(blocks: ViewBlock[]): string[] {
+export function blocksToLines(blocks: ViewBlock[], onRequest?: (request: NonNullable<ViewBlock['request']>, row: number) => void): string[] {
   const result: string[] = []
   for (const block of blocks) {
     if (block.marginTop) {
       for (let i = 0; i < block.marginTop; i++) result.push('')
     }
+    if (block.request) onRequest?.(block.request, result.length)
     for (const line of block.lines) {
       const rendered = styledLineToAnsi(line)
       // Safety: if a span contains embedded newlines, split so the renderer

@@ -154,4 +154,38 @@ describe('stop messages', () => {
     expect(stopOneMessage(proc({ status: 'running' })))
       .toBe('  ● 028deb34 did not stop within the timeout and is still running  sleep 30')
   })
+
+  test('step-linked short task IDs and cron schedules render cleanly without 8-char truncation', async () => {
+    const { settledNoticeCard } = await import('../../../src/term/app/background/background-processes.js')
+    const { formatTimerConditionBrief, shortTaskId } = await import('../../../src/render/task-label.js')
+    const { createBackgroundOutputState } = await import('../../../src/term/app/background/background-panel.js')
+    const { buildActiveItems } = await import('../../../src/term/app/background/active-items.js')
+    const { buildBackgroundOutputRegionLines } = await import('../../../src/term/viewmodel/selector.js')
+    const stripAnsi = (await import('strip-ansi')).default
+
+    expect(shortTaskId('task-5385')).toBe('task-5385')
+    expect(shortTaskId('sess-a/task-12345')).toBe('task-12345')
+    expect(stopOneMessage(proc({ task_id: 'task-5385', status: 'killed' }))).toBe('  ■ Stopped task-5385  sleep 30')
+    expect(settledNoticeCard(proc({ task_id: 'task-12345', status: 'completed', exit_code: 0 })).summary)
+      .toBe('  ✓ completed in background · exit 0 · task-12345')
+    expect(settledNoticeCard(proc({ task_id: 'task-12345', kind: 'cron', status: 'killed', stopped_by_user: true })).summary)
+      .toBe('  ■ cron task-12345 was cancelled by the user')
+    expect(formatTimerConditionBrief('task-12345')).toBe('cancels on task-12345')
+    const cronProc = proc({
+      task_id: 'task-12345',
+      kind: 'cron',
+      command: 'cron (every 5m)',
+      cron_expression: '*/5 * * * *',
+      cron_iterations: 2,
+      cron_max_iterations: 5,
+      timer_prompt: 'Check CI',
+      is_daemon: true,
+    })
+    expect(buildActiveItems([cronProc])[0]).toMatchObject({ id: 'task-12345', kind: 'cron', label: 'cron (every 5m)', statusText: 'daemon' })
+    const detail = buildBackgroundOutputRegionLines(createBackgroundOutputState(cronProc, ''), 90, 20)
+      .map(stripAnsi).join('\n')
+    expect(detail).toContain('Scheduled cron · task-12345')
+    expect(detail).toContain('*/5 * * * * (daemon)')
+    expect(detail).toContain('Iterations: 2/5')
+  })
 })

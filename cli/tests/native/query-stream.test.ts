@@ -5,7 +5,7 @@ import events from '../fixtures/contracts/query-events.json'
 function fixture(values = events.map(event => JSON.stringify(event))) {
   let aborts = 0
   const raw: NativeRun = {
-    sessionId: 'session', next: async () => values.shift() ?? null, abort: () => { aborts++ },
+    sessionId: 'session-1', next: async () => values.shift() ?? null, abort: () => { aborts++ },
     steer: () => '{}', followUp: () => '{}', queuedPrompts: () => '[]', updateQueuedPrompt: () => '{}',
     removeQueuedPrompt: () => '{}', sendQueuedPromptNow: () => '{}', moveQueuedPrompt: () => '{}',
     clearQueuedPrompts: () => {}, respondHostTool: async () => {},
@@ -21,6 +21,13 @@ describe('query stream ownership', () => {
     expect(received).toEqual(events)
     expect(f.aborts()).toBe(0)
     expect(await f.stream.next()).toBeNull()
+  })
+
+  test('foreign session events are never delivered or retried', async () => {
+    const f = fixture([JSON.stringify({ ...events[0], session_id: 'other' })])
+    await expect(f.stream.next()).rejects.toThrow('different session')
+    expect(await f.stream.next()).toBeNull()
+    expect(f.aborts()).toBe(1)
   })
 
   test('early break cancels exactly once', async () => {

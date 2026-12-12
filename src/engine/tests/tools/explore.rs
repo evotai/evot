@@ -25,6 +25,7 @@ fn ctx_at(dir: &std::path::Path) -> ToolContext {
         path_guard: Arc::new(evotengine::PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     }
 }
 

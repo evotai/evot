@@ -12,7 +12,7 @@ export { profileKey, privateSocketDirectory, reapDeadSocket } from './socket-dir
 
 export type Phase = 'working' | 'input' | 'idle' | 'busy'
 /** More specific TUI states for live windows; older peers only send phase. */
-export type RunBadge = 'waiting-task' | 'waiting-background' | 'waiting-loop' | 'retrying' | 'compacting'
+export type RunBadge = 'waiting-task' | 'waiting-background' | 'retrying' | 'compacting'
 export interface SessionBadge {
   workspace: string
   /** Opaque cwd identity; only an accessible window's badge carries this. */

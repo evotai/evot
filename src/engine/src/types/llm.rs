@@ -133,11 +133,11 @@ pub enum ToolExecutionStrategy {
     /// Run tools one at a time, check steering between each.
     /// Use for debugging or tools with shared mutable state.
     Sequential,
-    /// Run all tool calls concurrently, check steering after all complete.
+    /// Run adjacent concurrency-safe calls together. Check steering between groups.
     /// Default — most tool calls are independent and this gives the best latency.
     #[default]
     Parallel,
-    /// Run in batches of N, check steering between batches.
+    /// Like parallel, but limit each concurrent group to at most N calls.
     /// Balances speed with human-in-the-loop control.
     Batched { size: usize },
 }

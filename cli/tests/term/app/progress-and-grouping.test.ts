@@ -15,7 +15,6 @@ import {
   liveProgressFrom,
   type StepItem,
 } from '../../../src/term/app/progress/step-tray.js'
-import { thinkingStatusSnippet } from '../../../src/term/app/run/assistant-content.js'
 import { createInitialState } from '../../../src/term/app/run/state.js'
 import { createStreamMachineState, reduceRunEvent } from '../../../src/term/app/run/stream.js'
 import { BackgroundTerminals } from '../../../src/term/app/background/background-terminals.js'
@@ -126,6 +125,9 @@ describe('stepTray (`update_steps`)', () => {
     expect(windowedRows[0]).toBe('  ⎿  ⋮ 3 earlier')
     expect(windowedRows[1]).toBe('     ✓ Step 4')
     expect(windowedRows[windowedRows.length - 1]).toBe('     ⋮ 2 more')
+    const small = (maxRows: number) => blocksToLines(buildStepTrayBlocks(ten, true, 40, { attachToSpinner: true, maxRows })).map(stripAnsi)
+    expect(small(1)).toEqual(['  ⎿  ● Step 6'])
+    expect(small(0)).toEqual([])
   })
 
   test('restores latest checklist on resume, ignores errors, shadows completed plans, and reads compaction snapshot', () => {
@@ -340,24 +342,15 @@ describe('stepTray (`update_steps`)', () => {
     expect(line).not.toContain('Inspecting')
   })
 
-  test('thinking phase shows the last line of the newest thinking block (agy LastThinkingSnippet)', () => {
-    const content: UIAssistantBlock[] = [
-      { type: 'thinking', contentIndex: 0, text: 'old idea' },
-      { type: 'text', contentIndex: 1, text: 'Checked.' },
-      { type: 'thinking', contentIndex: 2, text: '**Planning the fix**\n\n- Reading `run.ts` loop:\n\n' },
-    ]
-    expect(thinkingStatusSnippet(content)).toBe('Reading run.ts loop')
-    expect(thinkingStatusSnippet([{ type: 'text', contentIndex: 0, text: 'hi' }])).toBeUndefined()
-
+  test('thinking phase keeps the concise Thinking label on the spinner', () => {
     const spin = setSpinnerPhase(createSpinnerState(), 'thinking')
     const at = spin.phaseStartedAt + 1000
-    expect(stripAnsi(formatSpinnerLine(spin, at, undefined, { thinkingLabel: 'Reading run.ts loop' }))).toContain('Reading run.ts loop…')
     expect(stripAnsi(formatSpinnerLine(spin, at))).toContain('Thinking…')
   })
 })
 
 describe('progress meta-tool filtering', () => {
-  test('folds consecutive commands into one card while hiding progress meta-tools in compact mode', () => {
+  test('keeps independent commands while hiding progress meta-tools in compact mode', () => {
     const blocks: UIAssistantBlock[] = [
       toolBlock(0, { id: 'u1', name: 'update_focus', args: { focus: 'Checking cluster' } }),
       toolBlock(1, { id: 'b1', name: 'bash', args: { command: 'echo first' } }),
@@ -366,7 +359,7 @@ describe('progress meta-tool filtering', () => {
 
     const compact = assistantContentToOutputLines(blocks, false)
     const compactText = compact.map(l => l.text).join('\n')
-    expect(compactText).toContain('Worked  2 commands')
+    expect(compact.filter(line => line.toolCard?.first)).toHaveLength(2)
     expect(compactText).toContain('echo first')
     expect(compactText).toContain('echo second')
     expect(compactText).not.toContain('update focus')

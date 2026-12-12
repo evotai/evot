@@ -28,6 +28,7 @@ export interface StepTrayRenderOptions {
    * spinner line directly above, so omit the duplicate header and blank gap.
    */
   readonly attachToSpinner?: boolean
+  readonly maxRows?: number
 }
 
 const FIRST_ROW_PREFIX = '  ⎿  '
@@ -77,6 +78,16 @@ export function buildStepTrayBlocks(
     lines.push(line(nextPrefix(), dim(truncateToWidth(`⋮ ${win.more} more`, rowTextBudget))))
   }
 
+  const limit = options.maxRows
+  if (limit !== undefined && limit < lines.length + (attach ? 0 : 1)) {
+    // The progress counter already lives on the status row. Keep the
+    // in-progress titles ahead of context or overflow indicators.
+    if (limit <= 0) return []
+    const current = steps.filter(s => s.status === 'in_progress')
+    const focus = current.length ? current : steps.filter(s => s.status === 'failed' || s.status === 'pending')
+    firstRow = true
+    return [block(focus.slice(0, limit).map(step => renderStepRow(step, nextPrefix(), titleBudget, theme)))]
+  }
   return [block(lines, attach ? 0 : 1)]
 }
 

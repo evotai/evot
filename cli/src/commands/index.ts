@@ -32,7 +32,6 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/tasks', description: 'Show running and recent background tasks and timers', handler: 'builtin', minPrefixLength: 5, runSafe: true },
   { name: '/btw', description: 'Ask a quick read-only side question without interrupting the active run', usage: '/btw <question>', arguments: ['<question>'], handler: 'builtin', minPrefixLength: 4, runSafe: true, runSafeWithArgs: true },
   { name: '/sandbox', description: 'Personal sandboxes: n creates, s suspends, d deletes', usage: '/sandbox [request]', handler: 'builtin', minPrefixLength: 3, runSafe: true },
-  { name: '/loop', description: 'Keep the current work moving, or repeat a prompt, on an interval or self-paced until done', usage: '/loop [interval] [prompt] | stop | status', handler: 'builtin' },
   { name: '/login', description: 'Log in to evot cloud or a subscription (e.g. google-ai-ultra)', usage: '/login [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
   { name: '/logout', description: 'Log out of evot cloud or a subscription', usage: '/logout [google-ai-ultra]', arguments: ['google-ai-ultra'], handler: 'builtin' },
 ]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use evot_engine::tools::BackgroundReason;
+use evot_engine::tools::PersistedSchedule;
 use evot_engine::tools::ProcessManager;
 use evot_engine::tools::ProcessStatus;
 use evot_engine::tools::ProcessSummary;
@@ -22,9 +23,16 @@ use crate::base::error::Result;
 const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION_PROCESS_MANAGERS: usize = 256;
 
+/// Session-scoped persistence callback for active schedules (keeps
+/// `ProcessRegistry` decoupled from concrete storage backends).
+pub type SessionScheduleSaver = Arc<dyn Fn(String, Vec<PersistedSchedule>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct ProcessRegistry {
     managers: Mutex<HashMap<String, Arc<ProcessManager>>>,
+    schedule_saver: Mutex<Option<SessionScheduleSaver>>,
+    /// Sessions already restored from persisted schedules in this process.
+    schedules_restored: Mutex<HashSet<String>>,
     /// Sessions already told which transcript-announced tasks died with a
     /// previous process. Announcing once is enough; the notice stays in the
     /// context the model reads.
@@ -66,6 +74,10 @@ impl ProcessRegistry {
         Self::default()
     }
 
+    pub fn set_schedule_saver(&self, saver: SessionScheduleSaver) {
+        *self.schedule_saver.lock() = Some(saver);
+    }
+
     pub fn get(&self, session_id: &str) -> Option<Arc<ProcessManager>> {
         self.managers.lock().get(session_id).cloned()
     }
@@ -100,11 +112,25 @@ impl ProcessRegistry {
                 "too many sessions with retained background tasks (limit: {MAX_SESSION_PROCESS_MANAGERS}); inspect or clear completed tasks before starting another interactive session"
             )));
         }
-        let manager = Arc::new(ProcessManager::new());
+        let manager = Arc::new(ProcessManager::for_session(session_id));
+        if let Some(saver) = self.schedule_saver.lock().clone() {
+            let sid = session_id.to_string();
+            manager.set_schedule_persister(Arc::new(move |schedules| {
+                saver(sid.clone(), schedules);
+            }));
+        }
         managers.insert(session_id.to_string(), manager.clone());
         drop(managers);
         self.registry_notify.notify_waiters();
         Ok(manager)
+    }
+
+    /// Record whether `session_id` has already restored persisted schedules in
+    /// this process. Returns true once per session (until retired).
+    pub fn mark_schedules_restored(&self, session_id: &str) -> bool {
+        self.schedules_restored
+            .lock()
+            .insert(session_id.to_string())
     }
 
     /// Record that `session_id` has been told about its orphaned tasks.
@@ -118,11 +144,16 @@ impl ProcessRegistry {
     /// any clear/delete that follows, so no new turn acquires a replacement.
     pub async fn retire(&self, session_id: &str) {
         self.orphans_announced.lock().remove(session_id);
+        self.schedules_restored.lock().remove(session_id);
         let manager = self.managers.lock().remove(session_id);
         if let Some(manager) = manager {
             manager
                 .terminate_all_and_wait(PROCESS_SHUTDOWN_TIMEOUT)
                 .await;
+        }
+        let saver = self.schedule_saver.lock().clone();
+        if let Some(saver) = saver {
+            saver(session_id.to_string(), Vec::new());
         }
     }
 
@@ -168,7 +199,7 @@ impl ProcessRegistry {
             .map_err(|e| EvotError::Run(e.to_string()))
     }
 
-    /// Stop one background task by id or unique id prefix.
+    /// Stop one background task by id, qualified `<session>/task-<step>`, or unique legacy prefix.
     pub async fn stop_background(
         &self,
         session_id: &str,
@@ -177,23 +208,17 @@ impl ProcessRegistry {
         let Some(manager) = self.get(session_id) else {
             return Ok(None);
         };
-        let summaries = manager.summaries();
-        let matches = summaries
-            .iter()
-            .filter(|summary| {
-                matches!(&summary.status, ProcessStatus::RunningBackground(_))
-                    && (summary.task_id == task_id || summary.task_id.starts_with(task_id))
-            })
-            .collect::<Vec<_>>();
-        let resolved = match matches.as_slice() {
-            [] => return Ok(None),
-            [summary] => summary.task_id.clone(),
-            _ => {
-                return Err(EvotError::Run(format!(
-                    "background task ID prefix is ambiguous: {task_id}"
-                )))
-            }
+        let resolved = match manager.resolve_existing_id(task_id) {
+            Ok(Some(id)) => id,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(EvotError::Run(error.to_string())),
         };
+        if !matches!(
+            manager.summary(&resolved).map(|summary| summary.status),
+            Some(ProcessStatus::RunningBackground(_))
+        ) {
+            return Ok(None);
+        }
         // The pending notification is deliberately left in place: the model has
         // to learn the user stopped this task, and `summaries()` below reports
         // the outcome to the caller.

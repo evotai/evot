@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 
+use evot_engine::tools::short_task_id;
 use evot_engine::tools::ProcessManager;
 use evot_engine::AgentMessage;
 use evot_engine::Content;
@@ -176,8 +177,8 @@ pub fn orphan_notice(orphans: &[AnnouncedTask]) -> Option<String> {
         .iter()
         .take(MAX_LISTED)
         .map(|task| match &task.description {
-            Some(description) => format!("{} ({description})", short_id(&task.task_id)),
-            None => short_id(&task.task_id).to_string(),
+            Some(description) => format!("{} ({description})", short_task_id(&task.task_id)),
+            None => short_task_id(&task.task_id),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -195,8 +196,4 @@ pub fn orphan_notice(orphans: &[AnnouncedTask]) -> Option<String> {
         verb = if orphans.len() == 1 { "is" } else { "are" },
         pronoun = if orphans.len() == 1 { "it" } else { "them" },
     ))
-}
-
-fn short_id(task_id: &str) -> &str {
-    task_id.get(..8).unwrap_or(task_id)
 }

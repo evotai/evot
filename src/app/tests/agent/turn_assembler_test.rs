@@ -174,6 +174,7 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
                 description: Some("original task: collect benchmark results".into()),
                 origin: Default::default(),
                 tool_call_id: "fixture".into(),
+                step_index: None,
                 cwd: workspace.path().to_path_buf(),
                 timeout: std::time::Duration::from_secs(3),
                 output_dir: workspace.path().join("output"),

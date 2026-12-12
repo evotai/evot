@@ -741,6 +741,47 @@ impl Storage for FsStorage {
         let entries = self.session_entries_for_text(session_id).await;
         Ok(Some(SessionWithText::extract(session, &entries)))
     }
+
+    async fn load_schedules(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedSchedule>> {
+        let path = self.session_dir(session_id)?.join("schedules.json");
+        match fs::read_to_string(&path).await {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|error| {
+                EvotError::Store(format!(
+                    "corrupt schedules file {}: {error}",
+                    path.display()
+                ))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(EvotError::Io(error)),
+        }
+    }
+
+    async fn save_schedules(
+        &self,
+        session_id: &str,
+        schedules: Vec<evot_engine::tools::PersistedSchedule>,
+    ) -> Result<()> {
+        let dir = self.session_dir(session_id)?;
+        let path = dir.join("schedules.json");
+        if schedules.is_empty() {
+            match fs::remove_file(&path).await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(EvotError::Io(error)),
+            }
+        }
+        let payload = serde_json::to_vec_pretty(&schedules)
+            .map_err(|error| EvotError::Store(format!("serialize schedules: {error}")))?;
+        blocking_io("schedules writer", move |_| {
+            std::fs::create_dir_all(&dir)?;
+            crate::base::atomic_file::write_private_atomic(&path, &payload)?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 impl FsStorage {

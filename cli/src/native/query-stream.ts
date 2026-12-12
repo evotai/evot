@@ -1,4 +1,4 @@
-import { decodeQueryEvent, type QueryEvent } from './contracts/query-event.js'
+import { decodeQueryEvent, isHostToolEvent, type QueryEvent } from './contracts/query-event.js'
 
 import { decodeResult, queuedPrompt, queuedPrompts, type QueuedPrompt } from './contracts/results.js'
 export type { QueuedPrompt } from './contracts/results.js'
@@ -39,7 +39,11 @@ export class QueryStream {
         this.ended = true
         return null
       }
-      return decodeQueryEvent(json)
+      const event = decodeQueryEvent(json)
+      if (!isHostToolEvent(event) && event.session_id !== this.sessionId) {
+        throw new Error('Run event belongs to a different session')
+      }
+      return event
     } catch (error) {
       this.abort()
       throw error

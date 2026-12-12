@@ -7,6 +7,7 @@
  */
 
 import type { BackgroundProcess } from '../../../native/index.js'
+import { shortTaskId } from '../../../render/task-label.js'
 import { truncateHeadTail } from '../../../ui/format.js'
 import { BACKGROUND_PANEL_SHORTCUT_HINT, formatCommandLabel, sanitizeTerminalOutput } from './background-panel.js'
 
@@ -29,13 +30,20 @@ function isSettled(status: BackgroundProcess['status']): boolean {
  * advertise a key that would not do what it says.
  */
 export function settledNoticeCard(process: BackgroundProcess): { state: 'error' | 'success'; summary: string } {
-  const id = process.task_id.slice(0, 8)
+  const id = shortTaskId(process.task_id)
   if (process.kind === 'timer') {
     if (process.status === 'killed') {
       const how = process.stopped_by_user ? 'was cancelled by the user' : 'was cancelled'
       return { state: 'success', summary: `  ■ timer ${id} ${how}` }
     }
     return { state: 'success', summary: `  ◷ timer fired · ${id}` }
+  }
+  if (process.kind === 'cron') {
+    if (process.status === 'killed') {
+      const how = process.stopped_by_user ? 'was cancelled by the user' : 'was cancelled'
+      return { state: 'success', summary: `  ■ cron ${id} ${how}` }
+    }
+    return { state: 'success', summary: `  ◷ cron completed · ${id}` }
   }
   const exit = process.exit_code === null ? '' : ` · exit ${process.exit_code}`
   if (process.status === 'killed') {
@@ -223,7 +231,7 @@ export function stopAllMessage(stoppedCount: number): string {
  */
 export function stopOneMessage(stopped: BackgroundProcess): string {
   const command = stopped.command.split('\n', 1)[0] ?? stopped.command
-  const id = stopped.task_id.slice(0, 8)
+  const id = shortTaskId(stopped.task_id)
   if (stopped.status === 'running' || stopped.status === 'running_foreground') {
     return `  ● ${id} did not stop within the timeout and is still running  ${command}`
   }

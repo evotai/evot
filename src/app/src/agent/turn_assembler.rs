@@ -240,7 +240,19 @@ impl TurnAssembler {
         }
         let sandbox_rt = self.sandbox.build_runtime(cwd_path, &system_dirs)?;
         let process_manager = if policy.background_processes {
-            Some(self.processes.acquire(session_id)?)
+            let manager = self.processes.acquire(session_id)?;
+            if self.processes.mark_schedules_restored(session_id) {
+                match session.load_schedules().await {
+                    Ok(saved) if !saved.is_empty() => {
+                        manager.restore_schedules(saved);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(session_id = %session_id, %error, "failed to load persisted session schedules");
+                    }
+                }
+            }
+            Some(manager)
         } else {
             None
         };
@@ -318,6 +330,9 @@ impl TurnAssembler {
             .collect::<Vec<_>>()
             .join("\n\n");
         let (prior_messages, compaction_state, transcript_seq) = session.context_snapshot().await;
+        if let Some(process_manager) = process_manager.as_ref() {
+            process_manager.sync_step_floor(transcript_seq);
+        }
         let compaction_llm = previous_llm.filter(|previous| {
             (previous.model != llm.model || previous.provider != llm.provider)
                 && (resume
@@ -369,6 +384,7 @@ impl TurnAssembler {
                 path_guard: sandbox_rt.path_guard,
                 spill_dir,
                 process_manager,
+                initial_step_seq: transcript_seq,
                 prompt_cache_key: Some(session_id.to_string()),
                 provider_override: self.provider_override.read().clone(),
                 compaction_llm,

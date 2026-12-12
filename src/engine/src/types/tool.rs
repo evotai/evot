@@ -106,6 +106,9 @@ pub struct ToolContext {
     /// annotate image reads that the model cannot see, mirroring pi's
     /// `getNonVisionImageNote`. Defaults to `true` (vision-capable).
     pub supports_image: bool,
+    /// 1-based initiating transcript step index for this tool call in the
+    /// session, used to bind background tasks and timers (`task-<step>`).
+    pub step_index: Option<u64>,
 }
 
 impl Clone for ToolContext {
@@ -120,6 +123,7 @@ impl Clone for ToolContext {
             path_guard: self.path_guard.clone(),
             spill: self.spill.clone(),
             supports_image: self.supports_image,
+            step_index: self.step_index,
         }
     }
 }
@@ -138,6 +142,7 @@ impl std::fmt::Debug for ToolContext {
             .field("cwd", &self.cwd)
             .field("path_guard", &self.path_guard)
             .field("spill", &self.spill.as_ref().map(|_| "<spill>"))
+            .field("step_index", &self.step_index)
             .finish()
     }
 }

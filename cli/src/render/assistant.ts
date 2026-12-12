@@ -1,5 +1,5 @@
 import { buildAssistantLines, buildThinkingLines, buildToolCard, type OutputLine } from './output.js'
-import { buildToolGroupCard, segmentContent } from './tool-group.js'
+import { timelineBlocks } from './tool-timeline.js'
 import type { UIAssistantBlock } from './message-types.js'
 
 /**
@@ -17,7 +17,8 @@ import type { UIAssistantBlock } from './message-types.js'
  * wraps at width. Cached OutputLine objects are shared across frames and with
  * the commit path; they are treated as immutable everywhere.
  */
-const blockLineCache = new WeakMap<UIAssistantBlock, { key: string; lines: OutputLine[] }>()
+const blockLineCaches = [new WeakMap<UIAssistantBlock, { key: string; lines: OutputLine[] }>(),
+  new WeakMap<UIAssistantBlock, { key: string; lines: OutputLine[] }>()] as const
 
 function renderColumns(): number {
   const columns = process.stdout.columns
@@ -29,7 +30,8 @@ function renderBlockCached(
   expanded: boolean,
   streaming: boolean,
 ): OutputLine[] {
-  const key = `${expanded ? 1 : 0}|${streaming ? 1 : 0}|${renderColumns()}`
+  const blockLineCache = blockLineCaches[expanded ? 1 : 0]
+  const key = `${streaming && block.type !== 'tool_call' ? 1 : 0}|${renderColumns()}`
   const hit = blockLineCache.get(block)
   if (hit && hit.key === key) return hit.lines
 
@@ -58,7 +60,7 @@ export function assistantContentToOutputLines(
   expandedTools = false,
   options: { streaming?: boolean } = {},
 ): OutputLine[] {
-  const ordered = [...content].sort((a, b) => a.contentIndex - b.contentIndex)
+  const ordered = timelineBlocks(content, expandedTools)
   // Only the block still receiving deltas is streaming. Finished reasoning
   // keeps the same compact tail window. Timing belongs only in the final run
   // footer, not in a separate live status row or a committed thinking card.
@@ -66,21 +68,6 @@ export function assistantContentToOutputLines(
   // Empty/whitespace deltas do not finish the visible thinking window.
   const last = ordered.findLastIndex(block => block.type === 'tool_call' || block.text.trim().length > 0)
 
-  if (expandedTools) {
-    return ordered.flatMap((block, index) =>
-      renderBlockCached(block, true, streaming && index === last),
-    )
-  }
-
-  // Compact mode: the work between two replies folds into one card per run
-  // (see `segmentContent`); prose and file changes keep their own blocks.
-  return segmentContent(ordered).flatMap(segment => {
-    if (segment.kind === 'block') {
-      return renderBlockCached(segment.block, false, streaming && ordered[last] === segment.block)
-    }
-    if (segment.calls.length > 1) return buildToolGroupCard(segment.calls)
-    const only = segment.blocks.find(block => block.type === 'tool_call' && block.toolCall === segment.calls[0])!
-    return renderBlockCached(only, false, false)
-  })
+  return ordered.flatMap((block, index) => renderBlockCached(block, expandedTools, streaming && index === last))
 }
 

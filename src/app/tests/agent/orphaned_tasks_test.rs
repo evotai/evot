@@ -174,6 +174,7 @@ async fn only_tasks_unknown_to_this_process_are_orphans() -> TestResult {
             description: None,
             origin: Default::default(),
             tool_call_id: "fixture".into(),
+            step_index: None,
             cwd: dir.path().to_path_buf(),
             timeout: std::time::Duration::from_secs(3),
             output_dir: dir.path().join("output"),
@@ -231,4 +232,14 @@ fn the_notice_names_each_task_and_forbids_calling_it_a_watcher() {
     assert!(two.contains("Background tasks from a previous evot process: aaaaaaaa, bbbbbbbb (ci)."));
     assert!(two.contains("the tasks are no longer running"));
     assert!(two.contains("Do not report them as a running watcher."));
+
+    let step_notice = orphan_notice(&[AnnouncedTask {
+        task_id: "task-7817".into(),
+        description: Some("validation".into()),
+    }])
+    .unwrap_or_default();
+    assert!(
+        step_notice.contains("task-7817 (validation)"),
+        "{step_notice}"
+    );
 }

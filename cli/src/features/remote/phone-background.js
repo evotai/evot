@@ -14,6 +14,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
   let selected = null, background = null, connected = false, loading = false, shownTask = null;
 
   const isLive = (task) => task.live !== false;
+  const isSchedule = (task) => task?.kind === 'timer' || task?.kind === 'cron';
 
   function setConnected(yes) {
     if (connected === yes) return;
@@ -49,7 +50,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     inputForm.onsubmit = (e) => {
       e.preventDefault();
       const task = background?.tasks?.find(t => t.id === selected);
-      if (!task || task.kind === 'timer' || !isLive(task) || !onSendInput) return;
+      if (!task || isSchedule(task) || !isLive(task) || !onSendInput) return;
       const text = stdinField.value;
       if (!text) return;
       stdinField.value = '';
@@ -59,7 +60,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
   if (eofBtn) {
     eofBtn.onclick = () => {
       const task = background?.tasks?.find(t => t.id === selected);
-      if (!task || task.kind === 'timer' || !isLive(task) || !onSendInput) return;
+      if (!task || isSchedule(task) || !isLive(task) || !onSendInput) return;
       onSendInput(task.id, '', true);
     };
   }
@@ -218,7 +219,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     const data = task && !loading && background.output?.id === task.id ? background.output : null;
     const liveTask = task ? isLive(task) : false;
     el('bgTitle').textContent = task
-      ? (task.kind === 'timer' ? 'Scheduled timer' : task.isDaemon ? 'Daemon task' : 'Background task')
+      ? (task.kind === 'timer' ? 'Scheduled timer' : task.kind === 'cron' ? 'Scheduled cron' : task.isDaemon ? 'Daemon task' : 'Background task')
       : 'Tasks';
     outputActivity.hidden = !task || !liveTask;
     outputActivity.toggleAttribute('data-running', connected && liveTask);
@@ -227,7 +228,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     allTasks.hidden = !task || tasks.length < 2;
     if (stopTaskBtn) {
       stopTaskBtn.hidden = !task || !liveTask || !onStopTask;
-      stopTaskBtn.textContent = task?.kind === 'timer' ? 'Cancel timer' : 'Stop';
+      stopTaskBtn.textContent = task?.kind === 'cron' ? 'Cancel cron' : task?.kind === 'timer' ? 'Cancel timer' : 'Stop';
     }
     if (promptBanner) {
       const prompt = task && liveTask ? task.waitingForInput : null;
@@ -235,7 +236,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
       promptBanner.textContent = prompt ? `Waiting for input: ${prompt}` : '';
     }
     if (inputForm) {
-      const canSend = !!(task && liveTask && task.kind !== 'timer' && onSendInput);
+      const canSend = !!(task && liveTask && !isSchedule(task) && onSendInput);
       inputForm.hidden = !canSend;
       inputForm.toggleAttribute?.('data-waiting', !!(canSend && task.waitingForInput));
     }

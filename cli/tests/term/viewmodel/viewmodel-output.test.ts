@@ -253,14 +253,16 @@ describe('buildOutputBlocks', () => {
       }
     })
 
-    test('reasoning that leads to a tool call folds into it; the expanded view keeps it', () => {
+    test('a tool call landing after live reasoning keeps the reasoning window in place', () => {
+      const live = renderPlainWithColumns(assistantMessageToOutputLines(longBlock, false, { streaming: true }), 80)
       const content = [
         ...longBlock,
         { type: 'tool_call' as const, contentIndex: 1, toolCall: { id: 'c', name: 'read', args: { path: 'a' }, status: 'running' as const } },
       ]
       const compact = renderPlainWithColumns(assistantMessageToOutputLines(content, false, { streaming: true }), 80)
-      expect(compact).not.toContain('reasoning row')
-      expect(compact).toContain('◫ read')
+      expect(compact.startsWith(`${live}\n\n`)).toBe(true)
+      expect(compact).toContain('◫ read  a')
+      expect(compact).toContain('● · running')
       const expanded = renderPlainWithColumns(assistantMessageToOutputLines(content, true, { streaming: true }), 80)
       expect(expanded).toContain('reasoning row 20')
       expect(expanded.indexOf('reasoning row 20')).toBeLessThan(expanded.indexOf('◫ read'))

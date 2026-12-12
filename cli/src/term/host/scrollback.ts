@@ -82,7 +82,10 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     const footer = line ? st.conversationTail.append('footer', stripVTControlCharacters(line.text).trim()) : undefined
     if (line) commitLines([line])
     void st.turnChanges.finish(deps.cwd(), st.conversationTail.lastUserText,
-      footer ? changes => st.conversationTail.attachChanges(footer, changes) : null)
+      footer && line ? changes => {
+        st.turnSummaries.set(line, changes)
+        st.conversationTail.attachChanges(footer, changes)
+      } : null)
     // One memory line per run in the screen log: a report of a bloated
     // process then comes with the trend and what this client retained.
     deps.screenLog.logLines([memoryLine()])
@@ -154,12 +157,7 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
 
   /** Commit flush result with optional dual-commit (compact summary vs expanded full). */
   function commitFlushResult(flushed: { lines: OutputLine[]; expandedLines?: OutputLine[] }) {
-    if (flushed.lines.length === 0) return
-    if (flushed.expandedLines) {
-      deps.committer.commitDual(flushed.lines, flushed.expandedLines)
-    } else {
-      commitLines(flushed.lines)
-    }
+    deps.committer.commitDual(flushed.lines, flushed.expandedLines ?? flushed.lines)
   }
 
   /** Unique id per emission: these lines are history, not collapsible status. */

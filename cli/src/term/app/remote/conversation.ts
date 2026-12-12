@@ -7,7 +7,7 @@ import { colorizeUnifiedDiffRows } from '../../../render/diff.js'
 import { markdownToHtml } from '../../../markdown/render/html.js'
 import type { UIAssistantBlock, UIMessage } from '../../../render/message-types.js'
 import { assistantContentToOutputLines } from '../../../render/assistant.js'
-import { segmentContent } from '../../../render/tool-group.js'
+import { timelineBlocks } from '../../../render/tool-timeline.js'
 import { hasReasoningContent } from '../../../render/output.js'
 import { isLegacyContextSummary } from '../../../session/user-input.js'
 
@@ -62,11 +62,8 @@ function cardFromLines(lines: readonly OutputLine[]): RemoteBlock | null {
   // patch travels as rows, so the phone can lay it out the way the TUI does.
   const text = lines.filter((l) => l.diffText === undefined).map((l) => displayText(l.text)).join('\n')
   const diff = lines.flatMap((l) => (l.diffText !== undefined ? diffRows(l.diffText, l.diffGutter) : []))
-  // A grouped card contains operations, never full result bodies. Cutting its
-  // text by character count would silently lose commands in the middle.
-  const grouped = lines.some(l => l.cardRow?.role === 'operation')
   return state
-    ? { kind: 'tool', state, text: grouped || text.length <= MAX_TEXT ? text : text.slice(0, 3072) + '\n…\n' + text.slice(-5115),
+    ? { kind: 'tool', state, text: text.length <= MAX_TEXT ? text : text.slice(0, 3072) + '\n…\n' + text.slice(-5115),
         ...(diff.length ? { diff } : {}) }
     : null
 }
@@ -78,38 +75,10 @@ function toolCard(block: UIAssistantBlock, expanded: boolean): RemoteBlock | nul
   cache.set(block, card)
   return card
 }
-/** A run of calls folds into one card, exactly as the TUI's compact view shows it. */
-function workCard(blocks: UIAssistantBlock[]): RemoteBlock | null {
-  const last = blocks.at(-1)!
-  const cached = workCards.get(last)
-  // Blocks are immutable, so identical members mean an identical card.
-  if (cached && cached.blocks.length === blocks.length && cached.blocks.every((b, i) => b === blocks[i])) return cached.card
-  const card = cardFromLines(assistantContentToOutputLines(blocks))
-  workCards.set(last, { blocks, card })
-  return card
-}
-const workCards = new WeakMap<UIAssistantBlock, { blocks: UIAssistantBlock[]; card: RemoteBlock | null }>()
-
-/** Display units, newest last: each block on its own when expanded; grouped work in compact. */
-function displayUnits(content: readonly UIAssistantBlock[], expanded: boolean): Array<{ block: UIAssistantBlock } | { work: UIAssistantBlock[] }> {
-  const ordered = [...content].sort((a, b) => a.contentIndex - b.contentIndex)
-  if (expanded) return ordered.map((block) => ({ block }))
-  return segmentContent(ordered).map((segment) => {
-    if (segment.kind === 'block') return { block: segment.block }
-    if (segment.calls.length > 1) return { work: segment.blocks }
-    return { block: segment.blocks.find((b) => b.type === 'tool_call' && b.toolCall === segment.calls[0])! }
-  })
-}
 export function assistantRow(content: readonly UIAssistantBlock[], expanded = false): RemoteMessage | null {
   const blocks: RemoteBlock[] = [],
     budget = { text: MAX_TEXT, thinking: MAX_TEXT, tool: MAX_TEXT * 2 }
-  for (const unit of displayUnits(content, expanded).reverse()) {
-    if ('work' in unit) {
-      const card = workCard(unit.work)
-      if (card) blocks.push(card)
-      continue
-    }
-    const b = unit.block
+  for (const b of timelineBlocks(content, expanded).reverse()) {
     if (b.type === 'tool_call') {
       // Bound expanded output previews, not the operations themselves. The
       // compact card still carries the entire patch for both Edit and Write.

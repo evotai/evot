@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { buildToolCard } from '../../../../src/render/output.js'
-import { buildToolGroupCard } from '../../../../src/render/tool-group.js'
 import type { UIToolCall } from '../../../../src/render/message-types.js'
 import { ConversationTail, assistantRow, diffRows } from '../../../../src/term/app/remote/conversation.js'
 import chalk from 'chalk'
@@ -9,7 +8,7 @@ import chalk from 'chalk'
 // The oracle is the real TUI presenter, not a list of phone-specific labels.
 const calls: UIToolCall[] = [
   { id: '1', name: 'bash', status: 'queued', argsComplete: true, args: { command: 'ls -l' } },
-  { id: '2', name: 'bash', status: 'running', args: { command: 'make check' }, progress: 'compiling\ntesting' },
+  { id: '2', name: 'bash', status: 'running', args: { activity: 'Running checks', command: 'make check' }, progress: 'compiling\ntesting' },
   {
     id: '3',
     name: 'bash',
@@ -51,20 +50,19 @@ test('live, committed and resumed tools reuse compact and expanded TUI display a
   history.appendAssistant(content)
   resumed.replace([{ id: 'a', timestamp: 1, role: 'assistant', text: '', content }])
   for (const expanded of [false, true]) {
-    // Compact: the run of calls folds into one card; the edit keeps its diff card; ask_user has none.
-    const expected = expanded
-      ? calls.flatMap((call) => remoteCard(buildToolCard(call, true)))
-      : [...remoteCard(buildToolGroupCard(calls.slice(0, 6))), ...remoteCard(buildToolCard(calls[6]!, false))]
+    const expected = calls.flatMap(call => remoteCard(buildToolCard(call, expanded)))
+    expect(expected[1]?.text).toContain('⌘ bash  make check\n  ● · running')
+    expect(expected[1]?.text).not.toContain('Running checks')
+    expect(expected[1]?.text.includes('compiling')).toBe(expanded)
     expect(assistantRow(content, expanded)?.blocks).toEqual(expected)
-    // A failed poll's own card is an error; inside a run it is an ✗ row of a card still running.
     const failedPoll = expected.find(block => block.text.includes('failed · exit 66'))
-    expect(failedPoll?.state).toBe(expanded ? 'error' : 'pending')
+    expect(failedPoll?.state).toBe('error')
     expect(history.view(expanded)[0]?.blocks).toEqual(expected)
     expect(resumed.view(expanded)[0]?.blocks).toEqual(expected)
   }
 })
 
-test('a long mixed group keeps every call in one phone card', () => {
+test('a long mixed run keeps every call in its own phone card', () => {
   const content = Array.from({ length: 20 }, (_, i) => ({
     type: 'tool_call' as const, contentIndex: i,
     toolCall: { id: String(i), status: 'done' as const, ...(i % 4 === 3
@@ -72,9 +70,7 @@ test('a long mixed group keeps every call in one phone card', () => {
       : { name: 'read', args: { path: `file-${i}.ts` } }) },
   }))
   const blocks = assistantRow(content)?.blocks
-  expect(blocks).toHaveLength(1)
-  expect(blocks?.[0]?.text).toContain('Worked  15 reads, 5 commands')
-  const rows = blocks?.[0]?.text.split('\n').slice(1)
+  const rows = blocks?.map(block => block.text)
   expect(rows).toHaveLength(20)
   content.forEach((_, i) => expect(rows?.[i]).toContain(i % 4 === 3 ? `echo ${i}` : `file-${i}.ts`))
   expect(assistantRow(content, true)?.blocks).toHaveLength(20)

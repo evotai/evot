@@ -1,9 +1,8 @@
 import { sandboxGuide, type SandboxProgress } from '../../features/sandbox/guide.js'
-import { HOST_TOOL_SPECS, type AskUserParams, type HostToolExtension, composeExtensions, dispatchHostToolCall } from '../../features/host-tools.js'
+import { HOST_TOOL_SPECS, type AskUserParams, type HostToolExtension, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
-import type { LoopSession } from '../../features/loop/session.js'
 import type { TaskSession } from '../../features/task/session.js'
-import { isHostToolEvent } from '../../native/contracts/query-event.js'
+import { isHostToolEvent, isKnownRunEvent, type KnownRunEvent } from '../../native/contracts/query-event.js'
 import type { Agent, QueryStream } from '../../native/index.js'
 import type { RunThinking } from '../../render/run-thinking.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
@@ -53,7 +52,6 @@ export interface RunDeps {
   readonly committer: Committer
   readonly gitInfo: GitInfoProvider
   readonly idle: IdleController
-  readonly loopSession: LoopSession
   readonly manualCompaction: ManualCompaction
   readonly privacyFeed: PrivacyFeed
   readonly queueLifecycle: import('../app/queue/queue-lifecycle.js').QueueLifecycle
@@ -109,10 +107,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       backgroundTasks: deps.backgroundTerminals.runningCount(),
       backgroundOwner: deps.backgroundTerminals.stopTarget(),
       backgroundStopping: deps.backgroundTerminals.isStopping(),
-      loopParked: !st.isLoading && deps.loopSession.waiting,
-      // The start timestamp identifies one loop: `/loop` again, or a stop and
-      // restart, must not inherit an armed confirmation from the previous one.
-      loopOwner: deps.loopSession.snapshot?.startedAt ?? null,
     }
   }
   const beginRun = (newPrompt: boolean): number => {
@@ -227,12 +221,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     }
     const startupTarget = st.sessionId ?? st.queueStartupTarget
     const queueChain = deps.queueLifecycle.begin(startupTarget)
-    // Only a turn the loop itself launched is a loop run. A message the user
-    // types while the loop is parked runs as an ordinary turn: the wakeup
-    // timer keeps counting and the loop's reschedule contract does not apply.
-    // The tool is still offered, so "make it hourly" or "stop the loop" said
-    // in plain words takes effect now instead of at the next wakeup.
-    const loopRun = deps.loopSession.runInFlight
     // Notification-only wakeups continue the same user task; don't hide its
     // newly completed background work when the engine reads the result.
     const newPrompt = Boolean(text || contentJson || prebuiltStream)
@@ -250,14 +238,13 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     const generation = beginRun(newPrompt)
     // Ordinary interactive turns can create a sandbox; an interrupted turn
     // must not open a late confirmation.
-    if (!hostToolExtension && !loopRun && text && !prebuiltStream) {
+    if (!hostToolExtension && text && !prebuiltStream) {
       const askStep = async (params: AskUserParams) => {
         showHostStep(generation, 'ask_user')
         try { return await deps.asks.collectAskUserAnswers(params) } finally { showHostStep(generation, 'sandbox_propose') }
       }
       hostToolExtension = sandboxGuide(askStep, undefined, () => !st.destroyed && ownsRun(generation), sandboxProgress(generation))
     }
-    if (deps.loopSession.active) hostToolExtension = composeExtensions(hostToolExtension, deps.loopSession.extension)
     st.runStartedAt = Date.now()
     st.runTurnCount = 0
     st.activePrompt = text ? { id: generation, text, timestamp: st.runStartedAt } : null
@@ -310,13 +297,13 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
 
       // Smooth bursty assistant text deltas across frames while flushing
       // synchronously on every tool call, phase change, or turn boundary.
-      let dripTemplate: Record<string, unknown> | null = null
+      let dripTemplate: Extract<KnownRunEvent, { kind: 'assistant_delta' }> | undefined
       const textDrip = createDripScheduler((chunk) => {
         if (st.destroyed || !ownsRun(generation) || !st.streamMachine || !dripTemplate) return
         const synthetic = {
           ...dripTemplate,
-          payload: { ...(dripTemplate.payload as Record<string, unknown>), delta: chunk },
-        } as unknown as Parameters<typeof reduceRunEvent>[1]
+          payload: { ...dripTemplate.payload, delta: chunk },
+        }
         const update = reduceRunEvent(st.streamMachine, synthetic, {
           termRows: deps.renderer.termRows,
           cloudProvider: deps.cloudCtl.activeProviderIsCloud(),
@@ -335,20 +322,23 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
           st.conversationTail.updatedAt = Date.now()
 
           if (
-            !isHostToolEvent(event)
+            !isHostToolEvent(event) && isKnownRunEvent(event)
             && event.kind === 'assistant_delta'
             && event.payload?.content_type === 'text'
             && typeof event.payload?.delta === 'string'
           ) {
-            const prevIdx = (dripTemplate?.payload as Record<string, unknown> | undefined)?.content_index
-            if (dripTemplate && prevIdx !== event.payload.content_index) textDrip.flush()
-            dripTemplate = event as unknown as Record<string, unknown>
+            if (dripTemplate && dripTemplate.payload.content_index !== event.payload.content_index) textDrip.flush()
+            dripTemplate = event
             deps.runThinking.observe(event)
             deps.suggestionContext.observe(event)
             textDrip.enqueue(event.payload.delta)
             continue
           }
-          textDrip.flush()
+          // Never paint a buffered suffix just before the provider retracts it.
+          // A completion carries the complete text; other boundaries need a drain.
+          if (event.kind === 'assistant_completed' && Array.isArray(event.payload.content)) textDrip.dispose()
+          else textDrip.flush()
+          dripTemplate = undefined
 
           if (isHostToolEvent(event)) {
           deps.suggestions.cancelAutomatic()
@@ -450,7 +440,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // Git commands and background tasks can change inside tool subprocesses.
         // Refresh synchronously when any tool settles so the git branch and
         // inline active items strip appear in the same frame with zero pop-in flash.
-        if (event.kind === 'tool_finished') {
+        if (event.kind === 'tool_finished' && update.rerenderStatus) {
           deps.gitInfo.refresh()
           deps.idle.syncBackgroundNow?.()
         }
@@ -460,15 +450,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
           deps.renderer.requestRender()
         }
 
-        if (update.commitLines.length > 0) {
-          if (update.expandedCommitLines) {
-            // Dual-commit: compact in compactLines, expanded in expandedLines
-            const compact = update.commitLines
-            const exp = update.expandedCommitLines
-            deps.committer.commitDual(compact, exp)
-          } else {
-            deps.committer.commitDual(update.commitLines, update.commitLines)
-          }
+        if (update.commitLines.length || update.expandedCommitLines?.length) {
+          deps.scrollback.commitFlushResult({ lines: update.commitLines, expandedLines: update.expandedCommitLines })
         }
         // After this step's own lines, so a masked request's card follows the
         // text it produced rather than splitting it.
@@ -539,8 +522,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // The run no longer holds a wait; do not leave its suggestion until the next poll.
         deps.suggestionTaskWait.sync(false)
         if (!completed) deps.suggestions.cancelAutomatic()
-        if (loopRun) deps.loopSession.endRun(completed ? 'ok' : 'error')
-        else if (completed && deps.suggestionContext.hasAnswer) deps.suggest.requestProductSuggestion('answer')
+        if (completed && deps.suggestionContext.hasAnswer) deps.suggest.requestProductSuggestion('answer')
         deps.scrollback.commitRunFooter()
         deps.sessionSync?.bindOrAbsorb(st.sessionId)
         if (st.sessionId) deps.peerSync?.bind(st.sessionId)
@@ -623,10 +605,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // and its rejected Promise must not later emit a second Interrupted/error
     // or clear a newer query that the user starts immediately afterward.
     revokeRun()
-    // Esc cancels this turn, not the recurring task. Only an explicit loop
-    // stop (or confirmed Esc while parked) should cancel future wakeups.
-    deps.loopSession.endRun('interrupted')
-    if (deps.loopSession.active) text += ' Loop remains active; /loop stop to stop.'
     // If an interactive host-tool overlay is awaiting, resolve it as cancelled
     // so the suspended dispatch in runQuery unblocks instead of hanging the
     // run loop forever.

@@ -7,7 +7,6 @@
 export type RestartWait =
   | 'question'
   | 'turn'
-  | 'loop'
   | 'background'
   | 'queue'
   | 'local'
@@ -43,7 +42,7 @@ export function parseRestartRequest(value: unknown): RestartRequest | null {
   return action === 'restart' || action === 'cancel' ? { action } : null
 }
 
-const WAITS: readonly RestartWait[] = ['question', 'turn', 'loop', 'background', 'queue', 'local']
+const WAITS: readonly RestartWait[] = ['question', 'turn', 'background', 'queue', 'local']
 
 export function parseRestartStatus(value: unknown): RestartStatus | null {
   if (!value || typeof value !== 'object') return null
@@ -62,7 +61,6 @@ export function parseRestartStatus(value: unknown): RestartStatus | null {
 export const RESTART_WAIT_TEXT: Record<RestartWait, string> = {
   question: 'an unanswered question',
   turn: 'the current turn',
-  loop: 'the parked /loop',
   background: 'background tasks and their results',
   queue: 'a queued message being prepared or edited',
   local: 'a dialog or command open in the terminal',

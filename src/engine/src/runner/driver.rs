@@ -27,6 +27,7 @@ use super::tool_exec::execute_tool_calls;
 use super::tool_exec::fail_tool_calls;
 use super::tool_exec::skip_tool_call_doom_loop;
 use super::tool_exec::ToolExecEnv;
+use super::tool_plan::ToolPlan;
 use crate::context::ContextTracker;
 use crate::context::ExecutionTracker;
 use crate::context::SharedExecutionTracker;
@@ -40,6 +41,8 @@ use crate::types::*;
 #[derive(Default)]
 pub(crate) struct LoopProgress {
     pub(crate) turn_offset: usize,
+    pub(crate) initial_step_seq: Option<u64>,
+    pub(crate) process_manager: Option<Arc<crate::tools::ProcessManager>>,
     pub(crate) tracker: Option<SharedExecutionTracker>,
     pub(crate) live_thinking_level: Option<ThinkingLevelFn>,
     pub(crate) yield_before_request: tokio_util::sync::CancellationToken,
@@ -197,11 +200,17 @@ async fn run_loop(
 ) -> Option<crate::context::CompactionState> {
     let LoopProgress {
         turn_offset,
+        initial_step_seq,
+        process_manager,
         tracker,
         live_thinking_level,
         yield_before_request,
         check_context,
     } = progress;
+    let mut step_seq = initial_step_seq.unwrap_or(context.messages.len() as u64);
+    if let Some(manager) = process_manager.as_ref() {
+        manager.sync_step_floor(step_seq);
+    }
     let thinking_level = || {
         live_thinking_level
             .as_ref()
@@ -317,6 +326,7 @@ async fn run_loop(
         .await
         .ok();
         context.messages.push(prompt);
+        step_seq = step_seq.saturating_add(1);
     }
 
     // Check for steering messages and ready background notifications at start.
@@ -372,6 +382,7 @@ async fn run_loop(
                 .ok();
                 context.messages.push(msg.clone());
                 new_messages.push(msg);
+                step_seq = step_seq.saturating_add(1);
             }
         }
 
@@ -443,6 +454,7 @@ async fn run_loop(
         let agent_msg: AgentMessage = message.clone().into();
         context.messages.push(agent_msg.clone());
         new_messages.push(agent_msg.clone());
+        step_seq = step_seq.saturating_add(1);
 
         // Tool calls are extracted before compaction. A tool-use assistant
         // message must stay adjacent to its tool results; compacting before
@@ -564,6 +576,7 @@ async fn run_loop(
                     new_messages.push(am);
                     tool_results.push(result);
                 }
+                step_seq = step_seq.saturating_add(tool_results.len() as u64);
                 pending.push(intervention.steering_message);
 
                 // Track turn + emit TurnEnd, then continue inner loop.
@@ -585,39 +598,13 @@ async fn run_loop(
             }
         }
 
-        let segment_tool = tool_calls.iter().any(|(_, name, _)| {
-            context
-                .tools
-                .iter()
-                .find(|tool| tool.matches_call_name(name))
-                .is_some_and(|tool| tool.ends_segment())
-        });
         let mut segment_ended = false;
         let mut tool_results = Vec::new();
         let mut skipped_tool_calls = false;
         if has_tool_calls {
-            if matches!(message, Message::Assistant {
-                stop_reason: StopReason::Length,
-                ..
-            }) {
-                // A length-limited response can contain arguments salvaged by
-                // provider JSON repair. They may parse successfully while
-                // still being incomplete, so fail the whole batch and let the
-                // model re-issue it rather than executing corrupted input.
-                tool_results = fail_tool_calls(
-                    &tool_calls,
-                    tx,
-                    "the response hit the output token limit, so its arguments may be truncated. \
-                     Re-issue the tool call with complete arguments.",
-                )
-                .await;
-            } else if segment_tool && tool_calls.len() != 1 {
-                tool_results = fail_tool_calls(
-                    &tool_calls,
-                    tx,
-                    "a segment-ending tool must be called alone. Re-issue it in its own response.",
-                )
-                .await;
+            let plan = ToolPlan::select(&message, &context.tools, &tool_calls);
+            if let ToolPlan::Reject(reason) = plan {
+                tool_results = fail_tool_calls(&tool_calls, tx, reason).await;
             } else {
                 let execution = execute_tool_calls(
                     ToolExecEnv {
@@ -633,12 +620,13 @@ async fn run_loop(
                             .as_ref()
                             .map(|m| m.supports_image())
                             .unwrap_or(true),
+                        step_seq_base: step_seq,
                     },
                     &tool_calls,
                     config
                         .get_steering_messages
                         .as_ref()
-                        .filter(|_| !segment_tool),
+                        .filter(|_| plan != ToolPlan::EndSegment),
                     &config.tool_execution,
                 )
                 .await;
@@ -648,17 +636,17 @@ async fn run_loop(
                 skipped_tool_calls = execution.skipped_tool_calls;
             }
 
-            segment_ended = segment_tool
-                && matches!(tool_results.as_slice(), [Message::ToolResult {
-                    is_error: false,
-                    ..
-                }]);
-            turn_settled = settles_run(&context.tools, &tool_calls, &tool_results);
+            turn_settled = plan.settled(&tool_calls, &tool_results);
+            segment_ended = plan == ToolPlan::EndSegment && turn_settled;
 
             for result in &tool_results {
                 let am: AgentMessage = result.clone().into();
                 context.messages.push(am.clone());
                 new_messages.push(am);
+            }
+            step_seq = step_seq.saturating_add(tool_results.len() as u64);
+            if let Some(manager) = process_manager.as_ref() {
+                manager.sync_step_floor(step_seq);
             }
 
             if !segment_ended && steering_after_tools.is_none() {
@@ -931,28 +919,4 @@ fn record_execution_turn(
         };
         tracker.lock().record_turn(tokens);
     }
-}
-
-/// A tool turn settles the run when every call went to an `ends_turn` tool
-/// and none of them failed. The results are recorded but the model is not
-/// asked for a follow-up: there is nothing new for it to act on, and some
-/// providers answer that prompt with an empty completion.
-fn settles_run(
-    tools: &[Box<dyn AgentTool>],
-    tool_calls: &[(String, String, serde_json::Value)],
-    tool_results: &[Message],
-) -> bool {
-    if tool_calls.is_empty() {
-        return false;
-    }
-    let all_end_turn = tool_calls.iter().all(|(_, name, _)| {
-        tools
-            .iter()
-            .find(|t| t.matches_call_name(name))
-            .is_some_and(|t| t.ends_turn())
-    });
-    all_end_turn
-        && tool_results
-            .iter()
-            .all(|r| !matches!(r, Message::ToolResult { is_error: true, .. }))
 }

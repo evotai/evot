@@ -480,6 +480,32 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     }
   }, 60_000)
 
+  test('scrollback search and per-request review leave the draft untouched', async () => {
+    const session = await startEvot(true, false, false, undefined, home => {
+      seedSuggestionConversation(home, [
+        { role: 'user', text: 'Find the old request' },
+        { role: 'assistant', text: 'uniqueanchor\n' + 'old output\n'.repeat(50) },
+        { role: 'user', text: 'Find the new request' },
+        { role: 'assistant', text: 'Latest answer' },
+      ])
+    }, ['--resume', SEEDED_SESSION_ID])
+    try {
+      session.write('unsent draft')
+      await session.waitForScreen('unsent draft')
+      session.write('\x10') // Ctrl+P
+      await session.waitForScreen('Scroll ')
+      session.write('/uniqueanchor\r')
+      await session.waitForScreen(/uniqueanchor[\s\S]*1\/1/)
+      session.write(']r')
+      await session.waitForScreen(/Find the new request[\s\S]*Review 2/)
+      session.write('q')
+      await session.waitForScreen('/uniqueanchor')
+      session.write('q')
+      await session.waitForScreen(/Latest answer[\s\S]*unsent draft/)
+      expect(session.historyEntries()).toEqual([])
+    } finally { await session.kill() }
+  }, 30_000)
+
   test('renders the composer and echoes typed text', async () => {
     const session = await startEvot()
     try {
@@ -1416,8 +1442,8 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       let screen = await session.waitForScreen(/Read \.\.\/cli\/tests\/commands\/completion\.test\.ts/)
       expect(screen).not.toContain('suggesting…')
       expect(requests).toHaveLength(0)
-      session.write('\x15/loop inspect ../cli/tests/commands/completion.te\t')
-      screen = await session.waitForScreen(/\/loop inspect \.\.\/cli\/tests\/commands\/completion\.test\.ts/)
+      session.write('\x15/btw inspect ../cli/tests/commands/completion.te\t')
+      screen = await session.waitForScreen(/\/btw inspect \.\.\/cli\/tests\/commands\/completion\.test\.ts/)
       expect(screen).not.toContain('suggesting…')
       expect(requests).toHaveLength(0)
       // Once the path token is finished, a space returns Tab to intent input.
@@ -1443,7 +1469,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       prompts.push(prompt)
       expect(body.max_tokens).toBe(320)
       const options = prompt.includes('COMMAND ARGUMENT ASSISTANCE')
-        ? prompt.includes('"suffix":"rerun tests"') ? ['watch CI', 'rerun failed tests', 'check status'] : [' 5m watch CI', ' 10m rerun tests', ' status']
+        ? prompt.includes('"suffix":"rerun tests"') ? ['watch CI', 'rerun failed tests', 'check status'] : [' why did CI fail', ' rerun tests', ' check status']
         : ['unit tests', 'integration tests', 'smoke tests']
       const chunk = { id: 'suggestion', model: body.model, choices: [{ index: 0,
         delta: { role: 'assistant', content: JSON.stringify(options) }, finish_reason: 'stop' }] }
@@ -1471,23 +1497,23 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       expect(prompts).toHaveLength(1)
       // Partial names keep local completion and cannot issue a model request.
       session.write('\x15/lo\t')
-      await session.waitForScreen(/\/loop/)
+      await session.waitForScreen(/\/login/)
       expect(prompts).toHaveLength(1)
-      session.write('\x15/loop\t')
-      await session.waitForScreen(/5m watch CI\s+1\/3 ⇥/)
+      session.write('\x15/btw\t')
+      await session.waitForScreen(/why did CI fail\s+1\/3 ⇥/)
       expect(prompts[1]).toContain('COMMAND ARGUMENT ASSISTANCE')
-      expect(prompts[1]).toContain('/loop [interval] [prompt] | stop | status')
+      expect(prompts[1]).toContain('/btw <question>')
       session.write('\t')
-      await session.waitForScreen(/10m rerun tests\s+2\/3 ⇥/)
+      await session.waitForScreen(/rerun tests\s+2\/3 ⇥/)
       session.write('\x1b[C')
-      await session.waitForScreen(/^(?![\s\S]*⇥)[\s\S]*\/loop 10m rerun tests/)
+      await session.waitForScreen(/^(?![\s\S]*⇥)[\s\S]*\/btw rerun tests/)
       // Command arguments support the same caret rewrite as ordinary prose.
-      session.write('\x01' + '\x1b[C'.repeat(10) + '\t')
+      session.write('\x01' + '\x1b[C'.repeat(5) + '\t')
       await session.waitForScreen(/watch CI\s+1\/3.*replace rest/)
-      expect(prompts[2]).toContain('"prefix":"/loop 10m "')
+      expect(prompts[2]).toContain('"prefix":"/btw "')
       expect(prompts[2]).toContain('"suffix":"rerun tests"')
       session.write('\x1b[C')
-      await session.waitForScreen(/^(?![\s\S]*⇥)[\s\S]*\/loop 10m watch CI/)
+      await session.waitForScreen(/^(?![\s\S]*⇥)[\s\S]*\/btw watch CI/)
       expect(prompts).toHaveLength(3)
       expect(foregroundRequests).toBe(0)
       expect(session.historyEntries()).toEqual([])
@@ -1897,80 +1923,39 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     }
   }, 60_000)
 
-  test('a running loop exposes its current goal and cycle without suggesting a second run', async () => {
-    let mainCalls = 0
-    let suggestions = 0
+  test('schedule timer renders below the composer and wakes the session automatically when it fires', async () => {
+    let calls = 0
+    let wakeupPayload = ''
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => {
-      const body = await request.json() as Record<string, unknown>
-      if (body.model !== 'suggestion-fixture') {
-        mainCalls++
-        return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(': waiting\n\n')) } }), { headers: { 'content-type': 'text/event-stream' } })
+      const body = await request.json() as { model: string; tools?: unknown[]; messages: { role: string; content: unknown }[] }
+      if (!body.tools?.length) {
+        const chunk = { id: 'sug', model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: '[]' }, finish_reason: 'stop' }] }
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
       }
-      suggestions++
-      const prompt = suggestionInstructions(body)
-      expect(prompt).toContain('"kind":"loop"')
-      expect(prompt).toContain('"goal":"monitor authentication CI"')
-      expect(prompt).toContain('"phase":"running"')
-      expect(prompt).toContain('"iteration":1')
-      expect(suggestionWorkflow(body).runtime.activities?.length).toBeGreaterThan(0)
-      const chunk = { id: 'loop-suggestion', model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(['Check authentication CI progress']) }, finish_reason: 'stop' }] }
-      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
-    } })
-    let session: Session | undefined
-    try {
-      const base = `http://127.0.0.1:${server.port}/v1`
-      session = await startEvot(false, false, false, base, home => seedSuggestionService(home, base))
-      session.write('/loop 15m monitor authentication CI\x0d')
-      await session.waitForScreen(/Guide.*works/)
-      session.write('\t')
-      await session.waitForScreen(/Check authentication CI progress\s+⇥/)
-      expect(mainCalls).toBe(1)
-      expect(suggestions).toBe(1)
-    } finally {
-      if (session) await session.kill()
-      await server.stop(true)
-    }
-  }, 60_000)
-
-  test('loop waiting does not auto-sample incomplete tool flow, but manual Tab remains available', async () => {
-    let suggestions = 0
-    let foreground = 0
-    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => {
-      const body = await request.json() as { model: string; messages: { content: string }[] }
-      const suggesting = body.model === 'suggestion-fixture'
+      calls++
       let delta: Record<string, unknown>
-      if (suggesting) {
-        suggestions++
-        const prompt = suggestionInstructions(body)
-        expect(prompt).toContain('CURRENT STAGE: loop')
-        expect(prompt).toContain('"goal":"check the login tests"')
-        expect(prompt).toContain('"phase":"waiting"')
-        expect(prompt).toContain('"interval_ms":900000')
-        expect(prompt).toContain('"wait_reason":"Wait for the next check."')
-        delta = { role: 'assistant', content: JSON.stringify(['Check latest login test results', 'Which login tests still need attention?', 'Show changes since the last pass']) }
+      let finish = 'stop'
+      if (calls === 1) {
+        delta = { role: 'assistant', tool_calls: [{ index: 0, id: 'sched-1', type: 'function',
+          function: { name: 'schedule', arguments: JSON.stringify({ duration_seconds: 1, prompt: 'Check CI status now' }) } }] }
+        finish = 'tool_calls'
+      } else if (calls === 2) {
+        delta = { role: 'assistant', content: 'Scheduled a 1s check.' }
       } else {
-        foreground++
-        delta = { role: 'assistant', content: 'Waiting for the next check.', tool_calls: [{ index: 0, id: 'schedule-1', type: 'function',
-          function: { name: 'schedule_wakeup', arguments: JSON.stringify({ delay_seconds: 900, reason: 'Wait for the next check.', noop: false }) } }] }
+        wakeupPayload = JSON.stringify(body.messages)
+        delta = { role: 'assistant', content: 'Timer woke me up; CI is green.' }
       }
-      const chunk = { id: 'fixture', model: body.model, choices: [{ index: 0, delta, finish_reason: suggesting ? 'stop' : 'tool_calls' }] }
+      const chunk = { id: 'sched-fixture', model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] }
       return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
     } })
     let session: Session | undefined
     try {
-      const base = `http://127.0.0.1:${server.port}/v1`
-      session = await startEvot(false, false, false, base, home => seedSuggestionService(home, base))
-      session.write('/loop 15m check the login tests\x0d')
-      const screen = await session.waitForScreen(/Loop waiting/)
-      expect(screen).toContain('esc twice to stop')
-      expect(screen).not.toContain('⇥ next')
-      const before = foreground
-      expect(suggestions).toBe(0)
-      session.write('\t')
-      await session.waitForScreen(/Check latest login test results\s+1\/3 ⇥/)
-      expect(foreground).toBe(before)
-      expect(suggestions).toBe(1)
-      expect(session.historyEntries()).toEqual(['/loop 15m check the login tests'])
+      session = await startEvot(false, false, false, `http://127.0.0.1:${server.port}/v1`)
+      session.write('Check CI in 1 second\x0d')
+      await session.waitForScreen('Timer woke me up; CI is green.')
+      expect(calls).toBe(3)
+      expect(wakeupPayload).toContain('Check CI status now')
+      expect(wakeupPayload).toContain('task-3')
     } finally {
       if (session) await session.kill()
       await server.stop(true)
@@ -2182,8 +2167,10 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       expect((await post('/action', {kind:'send', generation:afterLocalPick.generation, text:'/version'})).status).toBe(204)
       await session.waitForScreen(/evot v\d+\.\d+/)
       expect((await state()).messages.at(-1)).toMatchObject({role:'notice',text:expect.stringMatching(/evot v\d+\.\d+/)})
-      session.write('Ask me which fixture name to use.\r'); await session.waitForScreen('Checking fixture scope.')
-      expect(await state()).toMatchObject({status:'Checking fixture scope…',liveBlocks:[{kind:'thinking',text:'Checking fixture scope.'}]})
+      session.write('Ask me which fixture name to use.\r')
+      await session.waitForScreen('Checking fixture scope.')
+      const thinking = await state()
+      expect(thinking).toMatchObject({ status: 'Thinking…', liveBlocks: [{ kind: 'thinking', text: 'Checking fixture scope.' }] })
       advance.resolve(); await session.waitForScreen('Which fixture name?')
       const first = await state(), reconnected = await state()
       expect(first.ask).not.toBeNull(); expect(reconnected).toEqual(first)

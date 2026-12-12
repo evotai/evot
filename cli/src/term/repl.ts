@@ -13,7 +13,6 @@ import { insideTmux } from '../ui/key-hints.js'
 import { renderErrorNotice } from '../ui/command-notice.js'
 import { Agent, fastExit, authNotices, privacyLive, type SessionMeta } from '../native/index.js'
 import { assistantToolCalls } from './app/run/assistant-content.js'
-import { releaseHeldWork } from './app/run/stream.js'
 import { HistoryManager } from '../session/history.js'
 import { ScreenLog } from './diagnostics/screen-log.js'
 import { SessionHook } from '../session/hook.js'
@@ -88,7 +87,6 @@ import { TaskSession } from '../features/task/session.js'
 import { SandboxList } from '../features/sandbox/list.js'
 import { SANDBOX_GUIDANCE } from '../features/sandbox/usage.js'
 import { buildCommandPrompt } from '../session/command-envelope.js'
-import { LoopSession } from '../features/loop/session.js'
 import { ensureFeishuDelivery } from '../features/channels/feishu/setup.js'
 import { waitForSetup } from '../features/channels/setup-wait.js'
 import { TerminalTitle } from './screen/title.js'
@@ -218,7 +216,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get compactHistoryCache() { return compactHistoryCache },
     get expandedHistoryCache() { return expandedHistoryCache },
     get gitInfo() { return gitInfo },
-    get loopSession() { return loopSession },
     get manualCompaction() { return manualCompaction },
     get runInteraction() { return runInteraction },
     get runInteractionInput() { return runCtl.runInteractionInput },
@@ -399,32 +396,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   })
   const setTerminalTitle = terminalTitle.set.bind(terminalTitle)
   const freezeTerminalTitle = terminalTitle.freeze.bind(terminalTitle)
-  const loopSession = new LoopSession({
-    runTurn: (userLine, prompt, extension) => {
-      if (userLine) scrollback.commitUserMessage(userLine)
-      void runCtl.runQuery(prompt, undefined, undefined, extension)
-    },
-    canWake: () => !st.isLoading && !st.destroyed && !st.pendingEnqueue
-      && pendingQueue.visible(currentQueueTarget(st)).length === 0
-      && st.overlay.kind !== 'ask-user',
-    notify: text => scrollback.commitSystem('sys-loop', `  ${text}`, 'system', true),
-    requestRender: () => renderer.requestRender(),
-    // Read at wakeup time; `backgroundTerminals` is initialised further down
-    // in this scope, long before the first wakeup can fire.
-    backgroundTasks: () => backgroundTerminals.runningProcesses().map(process => ({
-      taskId: process.task_id,
-      command: process.command,
-      elapsedMs: process.elapsed_ms,
-    })),
-    waitingChanged: waiting => {
-      suggestions.cancelAutomatic()
-      if (st.isLoading) return
-      if (waiting) suggest.requestProductSuggestion('loop_waiting')
-      sessionHook.state(waiting ? 'working' : 'idle')
-      setTerminalTitle(idle.idleWaitTitle())
-    },
-  })
-  resources.add(() => loopSession.dispose())
 
   const taskSession = new TaskSession({
     privacyStopped: stop => {
@@ -624,12 +595,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       frames.resetHistoryCache()
       // An in-place edit (erasing a revealed secret) must reach scrollback too.
       renderer.invalidateScrollback()
-    },
-    drainLive: () => {
-      if (!st.streamMachine?.heldWork.length) return null
-      const released = releaseHeldWork(st.streamMachine)
-      st.streamMachine = released.state
-      return { compact: released.lines, expanded: released.expandedLines ?? released.lines }
     },
   })
   const applyExternalTranscriptBatch = (batch: TranscriptSyncBatch) => {

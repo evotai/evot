@@ -1,6 +1,5 @@
 import type { BackgroundProcess } from '../../../native/contracts/results.js'
 import type { SuggestionActivity } from '../../../native/contracts/suggestion.js'
-import type { LoopSnapshot } from '../../../features/loop/controller.js'
 import { taskLabel } from './tasks.js'
 
 const COMMAND_LINES = 12
@@ -32,20 +31,8 @@ export function outputTail(lines: readonly string[] | undefined): string[] {
  * No extra polling or file reads. Minute buckets keep elapsed/quiet stable;
  * the tail changes only when the task prints, which is exactly when a fresh
  * suggestion is worth asking for. */
-export function activeWork(background: readonly BackgroundProcess[], loop: LoopSnapshot | null, loopRunning: boolean): SuggestionActivity[] {
+export function activeWork(background: readonly BackgroundProcess[]): SuggestionActivity[] {
   const activities: SuggestionActivity[] = []
-  if (loop?.active) {
-    const next = loop.nextFireAt === null ? undefined : new Date(loop.nextFireAt)
-    activities.push({
-      kind: 'loop', id: `loop:${loop.startedAt}`, goal: taskLabel(loop.task.label),
-      phase: loopRunning ? 'running' : 'waiting', iteration: loop.tick,
-      cadence: loop.mode.kind,
-      ...(loop.mode.kind === 'fixed' ? { interval_ms: loop.mode.intervalMs } : {}),
-      ...(next && Number.isFinite(next.getTime()) ? { next_check_at: next.toISOString() } : {}),
-      ...(loop.reason ? { wait_reason: taskLabel(loop.reason) } : {}),
-      unchanged_iterations: loop.noopStreak,
-    })
-  }
   for (const process of background.filter(process => process.status === 'running').slice(0, 6)) {
     const command = commandLabel(process.command)
     const tail = outputTail(process.recent_output)

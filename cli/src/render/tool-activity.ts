@@ -2,8 +2,8 @@
  * The model-written `activity` phrase on a tool call ("Checking git status").
  *
  * The engine adds the argument to every user-visible tool schema and strips it
- * before the tool runs (`src/engine/src/tools/activity.rs`). It names the call
- * on the status line and as the title of its row or card.
+ * before the tool runs (`src/engine/src/tools/activity.rs`). Only the live
+ * status line uses it; tool cards keep the actual tool name.
  */
 
 import type { UIToolCall } from './message-types.js'

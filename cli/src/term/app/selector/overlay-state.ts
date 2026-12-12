@@ -13,7 +13,7 @@ export type OverlayState =
   /** Full-width live output of one background task. */
   | { kind: 'background-output'; state: BackgroundOutputState }
   /** Full-viewport in-app transcript scrollback (for Mosh or PageUp/Ctrl+P). */
-  | { kind: 'transcript-scroll'; top: number }
+  | { kind: 'transcript-scroll'; top: number; pager?: import('../session/transcript-pager.js').TranscriptPager }
 
 /** The background panel overlay: the task list, or one task's live output. */
 export type BackgroundPanel = Extract<OverlayState, { kind: 'selector' | 'background-output' }>

@@ -42,8 +42,6 @@ export interface PromptSnapshot {
   suggestionExplicit?: boolean
   suggestionFrame?: number
   interaction?: RunInteractionState
-  /** A `/loop` is parked between ticks. */
-  loopParked?: boolean
   /** Prompts queued behind the running turn. */
   queuedCount?: number
 }
@@ -110,7 +108,7 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
     backgroundPanelDownAvailable: shouldDownOpenPanel({ editorEmpty: empty, running: input.backgroundProcessCount }),
     busy: input.busy ?? false,
     guidance: resolveComposerGuidance({
-      interaction: input.interaction ?? resolveRunInteraction({ active: input.busy ?? false, owner: null, loopParked: input.loopParked }),
+      interaction: input.interaction ?? resolveRunInteraction({ active: input.busy ?? false, owner: null }),
       mode: input.logMode ? 'log' : 'normal',
       queuedCount: input.queuedCount,
     }),
@@ -120,7 +118,6 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
     ...(input.suggestionReplacing ? { suggestionReplacing: true } : {}),
     ...(input.suggestionStatus ? { suggestionStatus: input.suggestionStatus, suggestionFrame: input.suggestionFrame ?? 0 } : {}),
     ...(input.suggestionExplicit ? { suggestionExplicit: true } : {}),
-    loopParked: input.loopParked ?? false,
     queuedCount: input.queuedCount ?? 0,
     thinkingLevel,
     ...(thinkingLevels?.length ? { thinkingLevels } : {}),

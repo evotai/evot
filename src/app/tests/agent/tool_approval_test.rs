@@ -71,6 +71,7 @@ fn ctx() -> ToolContext {
         path_guard: Arc::new(evot_engine::PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     }
 }
 

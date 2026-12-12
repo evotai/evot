@@ -40,6 +40,7 @@ pub fn ctx(name: &str) -> ToolContext {
         path_guard: Arc::new(evotengine::PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     }
 }
 
@@ -54,5 +55,6 @@ pub fn ctx_with_cancel(name: &str, cancel: CancellationToken) -> ToolContext {
         path_guard: Arc::new(evotengine::PathGuard::open()),
         spill: None,
         supports_image: true,
+        step_index: None,
     }
 }

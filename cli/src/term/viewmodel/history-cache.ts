@@ -24,6 +24,7 @@ import { blocksToLines } from './types.js'
 export class HistoryRenderCache {
   private lines: string[] = []
   private count = 0
+  requests: { row: number; index: number; request: OutputLine }[] = []
   private prevKind: string | undefined
   private dirty = true
   private columns = -1
@@ -56,16 +57,22 @@ export class HistoryRenderCache {
       this.count > history.length
 
     if (needFullRebuild) {
-      this.lines = history.length > 0
-        ? blocksToLines(buildOutputBlocks(history, { columns }))
-        : []
-      this.count = history.length
-      this.prevKind = advancePrevKind(undefined, history)
+      this.lines = []
+      this.requests = []
+      this.count = 0
+      this.prevKind = undefined
       this.dirty = false
       this.columns = columns
-    } else if (this.count < history.length) {
+    }
+    if (this.count < history.length) {
       const newLines = history.slice(this.count)
-      const appended = blocksToLines(buildOutputBlocks(newLines, { prevKind: this.prevKind, columns }))
+      const blocks = buildOutputBlocks(newLines, { prevKind: this.prevKind, columns })
+      let cursor = this.count
+      const appended = blocksToLines(blocks, (request, row) => {
+        const index = history.indexOf(request, cursor)
+        this.requests.push({ row: this.lines.length + row, index, request })
+        cursor = index + 1
+      })
       for (const line of appended) this.lines.push(line)
       this.prevKind = advancePrevKind(this.prevKind, newLines)
       this.count = history.length

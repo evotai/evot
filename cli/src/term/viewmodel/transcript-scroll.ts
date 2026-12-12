@@ -31,6 +31,7 @@ export function buildTranscriptScrollOverlay(
   columns: number,
   rows: number,
   expanded: boolean,
+  status?: string,
 ): TranscriptScrollView {
   const width = Math.max(1, finiteSize(columns, 80))
   const height = Math.max(1, finiteSize(rows, 24))
@@ -45,13 +46,13 @@ export function buildTranscriptScrollOverlay(
   const below = Math.max(0, maxTop - top)
   const { brandHex, selectionBgHex, selectionMutedHex } = getTheme()
 
-  const left: StyledSpan[] = [
+  const left: StyledSpan[] = status ? [{ text: ` ${status}`, hex: brandHex, bg: selectionBgHex }] : [
     { text: ' Scroll ', hex: brandHex, bold: true, bg: selectionBgHex },
     { text: `${firstRow}–${lastRow}/${total}`, hex: selectionMutedHex, bg: selectionBgHex },
     ...(below > 0 ? [{ text: ` · ↓${below}`, hex: brandHex, bg: selectionBgHex }] : []),
   ]
-  const rightCandidates = width >= 68
-    ? [`↑↓/PgUp/PgDn · Ctrl+O ${expanded ? 'compact' : 'expand'} · Esc live `]
+  const rightCandidates = status ? [] : width >= 68
+    ? [`[ ] requests · / search · r review · Ctrl+O ${expanded ? 'compact' : 'expand'} · Esc live `, '[ ] requests · / search · r review · Esc live ', '[ ] · / · r · Esc ']
     : width >= 46
       ? ['↑↓/PgUp/PgDn · Esc live ', '↑↓ · Esc live ', 'Esc ']
       : ['↑↓ · Esc live ', 'Esc ']

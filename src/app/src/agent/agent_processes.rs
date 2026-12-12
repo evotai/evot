@@ -11,6 +11,14 @@ impl Agent {
         command: String,
     ) -> Result<evot_engine::tools::ProcessSummary> {
         let cwd = std::path::PathBuf::from(self.cwd());
+        let manager = self.assembler.processes.acquire(session_id)?;
+        if manager.step_floor() == 0 {
+            if let Ok(entries) = self.storage.load_active_entries(session_id).await {
+                if let Some(last) = entries.last() {
+                    manager.sync_step_floor(last.seq);
+                }
+            }
+        }
         self.assembler
             .processes
             .start_user_background(session_id, command, cwd)

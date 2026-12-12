@@ -100,4 +100,22 @@ pub trait Storage: Send + Sync {
     /// Remove one variable, merging with whatever is on disk. Returns whether
     /// the key existed and the resulting set.
     async fn remove_variable(&self, key: String) -> Result<(bool, Vec<VariableRecord>)>;
+
+    /// Load active persisted session schedules (timers / session crons) so the
+    /// engine can restore them across restarts and `/resume`.
+    async fn load_schedules(
+        &self,
+        _session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedSchedule>> {
+        Ok(Vec::new())
+    }
+
+    /// Persist the active schedules for `session_id` (empty removes the file).
+    async fn save_schedules(
+        &self,
+        _session_id: &str,
+        _schedules: Vec<evot_engine::tools::PersistedSchedule>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }

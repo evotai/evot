@@ -65,11 +65,11 @@ describe('slash command completion', () => {
   })
 
   test('shows multiple candidates for ambiguous prefix', () => {
-    // /l matches /loop, /login, and /logout
+    // /l matches /login and /logout
     const result = complete('/l', 2)
     expect(result).not.toBeNull()
-    expect(result!.candidates).toContain('/loop')
     expect(result!.candidates).toContain('/login')
+    expect(result!.candidates).toContain('/logout')
   })
 })
 
@@ -79,19 +79,19 @@ describe('file path completion', () => {
       const text = `inspect ${word}`
       expect(fileCompletionTarget(text, text.length)).toMatchObject({ word, wordStart: 'inspect '.length })
     }
-    const text = '/loop check ../evot/xx then report'
-    const cursor = '/loop check ../evot/xx'.length
-    expect(fileCompletionTarget(text, cursor)).toMatchObject({ word: '../evot/xx', wordStart: '/loop check '.length })
-    for (const text of ['plain prose', '/lo', '/loop', '/model', '/btw', '/loop 5m run tests']) {
+    const text = '/btw check ../evot/xx then report'
+    const cursor = '/btw check ../evot/xx'.length
+    expect(fileCompletionTarget(text, cursor)).toMatchObject({ word: '../evot/xx', wordStart: '/btw check '.length })
+    for (const text of ['plain prose', '/lo', '/login', '/model', '/btw', '/btw run tests']) {
       expect(fileCompletionTarget(text, text.length)).toBeNull()
     }
   })
 
   test('paths also complete inside slash-command arguments', () => {
-    const text = '/loop inspect ./tests'
+    const text = '/btw inspect ./tests'
     const result = complete(text, text.length)
     expect(result).not.toBeNull()
-    expect(result!.wordStart).toBe('/loop inspect '.length)
+    expect(result!.wordStart).toBe('/btw inspect '.length)
     expect(result!.replacement).toBe('./tests/')
   })
   test('completes paths starting with ./', () => {

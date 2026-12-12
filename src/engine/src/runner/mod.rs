@@ -9,6 +9,7 @@ mod llm_call;
 mod steer_framing;
 mod thinking_only_guard;
 mod tool_exec;
+mod tool_plan;
 
 pub use config::AfterTurnFn;
 pub use config::AgentLoopConfig;
