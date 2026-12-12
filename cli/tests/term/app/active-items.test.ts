@@ -96,10 +96,18 @@ describe('active items sorting and projection', () => {
     expect(items[0]!.statusText).toBe('in 7m 42s')
   })
 
-  test('exposes awaited waiting and quiet duration signals inline after running', () => {
+  test('the strip shows task state without repeating the agent wait', () => {
+    const status = (overrides: Partial<BackgroundProcess>) =>
+      buildActiveItems([proc({ task_id: 'a', ...overrides })], ['a'])[0]!.statusText
+    expect(status({})).toBe('running')
+    expect(status({ is_daemon: true })).toBe('daemon')
+    expect(status({ waiting_for_input: true })).toBe('waiting for input')
+  })
+
+  test('quiet duration stays visible without warning for an awaited task', () => {
     const quietShell = proc({ task_id: 'q1', quiet_for_ms: 185_000, elapsed_ms: 300_000 })
     const items = buildActiveItems([quietShell], ['q1'])
-    expect(items[0]!.statusText).toBe('running · ◷ waiting · quiet 3m 5s')
+    expect(items[0]!.statusText).toBe('running · quiet 3m 5s')
     expect(items[0]!.tone).toBe('active')
 
     const unawaitedQuiet = buildActiveItems([quietShell], [])

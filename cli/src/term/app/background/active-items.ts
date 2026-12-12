@@ -8,7 +8,7 @@ import type { BackgroundProcess } from '../../../native/contracts/results.js'
 import type { KeyEvent } from '../../../ui/keys.js'
 import { formatElapsed } from '../../../ui/format.js'
 import { taskTitle } from '../../../render/task-label.js'
-import { QUIET_NOTICE_MS, WAITING_MARK, sanitizeTerminalOutput } from './background-panel.js'
+import { QUIET_NOTICE_MS, sanitizeTerminalOutput } from './background-panel.js'
 
 export type ActiveItemKind = 'shell' | 'timer' | 'cron'
 
@@ -156,14 +156,13 @@ export function buildActiveItems(
       }
     }
 
-    const isAwaited = awaitedIds.includes(process.task_id)
     if (process.is_daemon) {
       return {
         id: process.task_id,
         kind,
         startedAtMs,
         label,
-        statusText: isAwaited ? `daemon · ${WAITING_MARK}` : 'daemon',
+        statusText: 'daemon',
         tone: 'active',
         process,
       }
@@ -171,24 +170,13 @@ export function buildActiveItems(
 
     const quietMs = (process.quiet_for_ms ?? 0) > 0 ? (process.quiet_for_ms ?? 0) + Math.max(0, driftMs) : 0
     const quietSuffix = quietMs >= QUIET_NOTICE_MS ? ` · quiet ${formatElapsed(quietMs)}` : ''
-    if (isAwaited) {
-      return {
-        id: process.task_id,
-        kind,
-        startedAtMs,
-        label,
-        statusText: `running · ${WAITING_MARK}${quietSuffix}`,
-        tone: 'active',
-        process,
-      }
-    }
     return {
       id: process.task_id,
       kind,
       startedAtMs,
       label,
       statusText: `running${quietSuffix}`,
-      tone: quietSuffix ? 'warn' : 'active',
+      tone: quietSuffix && !awaitedIds.includes(process.task_id) ? 'warn' : 'active',
       process,
     }
   })
