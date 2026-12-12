@@ -51,6 +51,7 @@ integration('catalog sync refreshes live capacity without changing an admitted r
       const { Agent, authSyncModels } = await import('./src/native/index.ts');
       const { createReplState } = await import('./src/term/host/state.ts');
       const { createCloudController } = await import('./src/term/host/cloud.ts');
+      const { refreshModelConfig } = await import('./src/term/host/model-selection.ts');
       const { CloudSync, ModelAnnouncer } = await import('./src/term/app/session/cloud-sync.ts');
       await authSyncModels();
       const agent = await Agent.create();
@@ -67,6 +68,7 @@ integration('catalog sync refreshes live capacity without changing an admitted r
       });
       const cloud = createCloudController(state, {
         agent, cloudSync: sync, modelAnnouncer: new ModelAnnouncer(),
+        refreshConfigInfo: () => refreshModelConfig(state, agent),
         cloudModels: () => state.configInfo.availableModels,
         cloudSessions: { refreshIndex: async () => {} },
         commandWindow: { commandWindowMounted: () => false },

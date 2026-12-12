@@ -10,10 +10,12 @@
  * replay and the Remote view, so every surface groups a run identically.
  */
 
-import { formatElapsed } from '../ui/format.js'
+import stripAnsi from 'strip-ansi'
+import { clipDisplayText, formatElapsed } from '../ui/format.js'
+import { workCommandLabel } from './task-label.js'
 import type { UIAssistantBlock, UIToolCall } from './message-types.js'
 import { MODEL_SWITCH_TOOL } from './model-switch.js'
-import { buildToolCard, cardHeadline, cardStatus, type CardMark, type OutputLine, type ToolCardState } from './output.js'
+import { buildToolCard, cardHeadline, type CardMark, type OutputLine, type ToolCardState } from './output.js'
 
 /** How one block takes part in the compact layout. */
 type Role = 'text' | 'thinking' | 'hidden' | 'standalone' | 'grouped'
@@ -33,8 +35,6 @@ const EXPLORE_TOOLS = new Set([
   'read', 'read_code', 'grep', 'glob', 'find', 'search',
   'semantic_code_search', 'session_search', 'web_fetch', 'webfetch', 'task_list', 'tasklist',
 ])
-const MAX_VISIBLE_ROWS = 6
-const MAX_TARGET_CHARS = 56
 
 function roleOf(block: UIAssistantBlock): Role {
   if (block.type === 'text') return block.text.trim() ? 'text' : 'hidden'
@@ -140,17 +140,19 @@ function summarizeCategories(calls: readonly UIToolCall[]): string {
     .join(', ')
 }
 
-/** What an exploration call looked at, more precisely than its card headline. */
-function exploreTarget(call: UIToolCall): string | undefined {
+/** Prefer the actual command or file range over a compact headline preview. */
+function operationTarget(call: UIToolCall): string | undefined {
   const args = call.args ?? {}
   const str = (key: string) => (typeof args[key] === 'string' ? args[key].trim() : '')
   switch (call.name.toLowerCase()) {
+    case 'bash':
+      return workCommandLabel(typeof call.previewCommand === 'string' ? call.previewCommand : str('command'))
     case 'read': case 'read_code': {
       const path = str('path') || str('file') || str('file_path')
       const offset = typeof args.offset === 'number' ? args.offset : undefined
       const limit = typeof args.limit === 'number' ? args.limit : undefined
       if (!path) return undefined
-      if (offset && limit) return `${path}:${offset}-${offset + limit - 1}`
+      if (limit) return `${path}:${offset ?? 1}-${(offset ?? 1) + limit - 1}`
       return offset ? `${path}:${offset}+` : path
     }
     case 'grep': case 'search': case 'semantic_code_search': {
@@ -159,73 +161,56 @@ function exploreTarget(call: UIToolCall): string | undefined {
       return [pattern ? `"${pattern}"` : '', path ? `in ${path}` : ''].filter(Boolean).join(' ') || undefined
     }
     case 'glob': case 'find':
-      return str('pattern') || str('path') || undefined
+      return [str('pattern'), str('path')].filter(Boolean).join(' in ') || undefined
     default:
       return undefined
   }
 }
 
 /** One call as a card row, reusing its own card's title and status. */
-function callRow(call: UIToolCall): { mark: CardMark; text: string; failed: boolean } {
+function callRow(call: UIToolCall): OutputLine {
   const card = buildToolCard(call, false)
   const head = card.find(line => line.cardRow?.role === 'headline')?.cardRow
   const status = card.find(line => line.cardRow?.role === 'status')?.cardRow
-  const title = head?.role === 'headline' ? head.name : call.name
-  const rawTarget = (exploreTarget(call) ?? (head?.role === 'headline' ? head.arg : '')).replace(/\s+/g, ' ').trim()
-  const target = rawTarget.length > MAX_TARGET_CHARS ? `${rawTarget.slice(0, MAX_TARGET_CHARS - 1)}…` : rawTarget
+  const title = (head?.role === 'headline' ? head.name : call.name).replace(/[\r\n]+/g, ' ')
+  const file = categoryOf(call.name) === 'read'
+  const subject = stripAnsi(operationTarget(call) ?? (head?.role === 'headline' ? head.arg : ''))
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trim()
+  const target = file ? subject : clipDisplayText(subject, 72)
   const mark: CardMark = status?.role === 'status' ? status.mark : call.status === 'error' ? '✗' : '✓'
-  // Card hints belong to the group's own status row.
-  const tail = status?.role === 'status' ? status.tail.replace(/\s*\(ctrl\+o[^)]*\)/g, '').trimEnd() : ''
-  return { mark, text: `${mark} ${title}${target ? `  ${target}` : ''}${tail}`, failed: mark === '✗' }
-}
-
-/** Pick up to MAX_VISIBLE_ROWS rows, keeping failures and running calls. */
-function selectVisible<T>(rows: readonly T[], important: (row: T) => boolean): { visible: T[]; hidden: number } {
-  if (rows.length <= MAX_VISIBLE_ROWS) return { visible: [...rows], hidden: 0 }
-  const keep = new Set<number>()
-  rows.forEach((row, index) => { if (keep.size < MAX_VISIBLE_ROWS && important(row)) keep.add(index) })
-  for (let index = rows.length - 1; index >= 0 && keep.size < MAX_VISIBLE_ROWS; index--) keep.add(index)
-  const indices = [...keep].sort((a, b) => a - b)
-  return { visible: indices.map(index => rows[index]!), hidden: rows.length - indices.length }
+  // Ordinary results are one toggle away. Keep failures and background
+  // handoffs visible without repeating line counts and successful exits.
+  const meta = status?.role === 'status' ? status.tail.replace(/\s*\(ctrl\+o[^)]*\)/g, '').replace(/[\r\n]+/g, ' ').trimEnd() : ''
+  const tail = mark === '✗' ? meta : mark === '●' && call.status === 'done' ? ' · background' : ''
+  return {
+    id: `group-item-${call.id}`, kind: 'tool',
+    text: `  ${mark} ${title}${target ? `  ${target}` : ''}${tail}`,
+    cardRow: { role: 'operation', mark, title, target, tail, file },
+  }
 }
 
 /** Render 2+ calls of one run as a single card: what was done, then a row per call. */
 export function buildToolGroupCard(calls: readonly UIToolCall[]): OutputLine[] {
   const running = calls.filter(call => call.status === 'running' || call.status === 'queued').length
   const rows = calls.map(callRow)
-  const failed = rows.filter(row => row.failed).length
-  const done = calls.length - running - failed
+  const failed = rows.filter(row => row.cardRow?.role === 'operation' && row.cardRow.mark === '✗').length
   const totalMs = calls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0)
   const state: ToolCardState = running > 0 ? 'pending' : failed > 0 ? 'error' : 'success'
   const idPrefix = `group-${calls[0]!.id}`
   const exploring = calls.every(call => EXPLORE_TOOLS.has(call.name.toLowerCase()))
 
+  const summary = [summarizeCategories(calls)]
+  if (running) summary.push(`${calls.length - running}/${calls.length} done`)
+  if (failed) summary.push(`${failed} failed`)
+  if (!running && totalMs >= 1000) summary.push(formatElapsed(totalMs))
   const headline = cardHeadline(
     `${idPrefix}-head`,
     exploring ? '◫' : '⌘',
     exploring ? (running > 0 ? 'Exploring' : 'Explored') : (running > 0 ? 'Working' : 'Worked'),
-    summarizeCategories(calls),
+    `${summary.join(' · ')} (ctrl+o)`,
   )
-  const mark: CardMark = running > 0 ? '●' : failed > 0 ? '✗' : '✓'
-  const statusParts = running > 0
-    ? [`${done + failed}/${calls.length} done`]
-    : failed > 0
-      ? [`${failed} failed`, ...(done > 0 ? [`${done} ok`] : [])]
-      : [`${calls.length} calls`]
-  if (running === 0 && totalMs >= 1000) statusParts.push(formatElapsed(totalMs))
-  const hint = running === 0 ? ' (ctrl+o to expand)' : ''
-  const status = cardStatus(`${idPrefix}-status`, mark, ` · ${statusParts.join(' · ')}${hint}`)
-
-  const indexed = rows.map((row, index) => ({ row, running: calls[index]!.status === 'running' }))
-  const { visible, hidden } = selectVisible(indexed, item => item.row.failed || item.running)
-  const detailRows: OutputLine[] = visible.map(({ row }, index) => ({
-    id: `${idPrefix}-item-${index}`,
-    kind: row.failed ? 'error' : 'tool_result',
-    text: `  ${row.text}`,
-  }))
-  if (hidden > 0) detailRows.push({ id: `${idPrefix}-more`, kind: 'tool_result', text: `  … +${hidden} more` })
-
-  const lines = [headline, status, ...detailRows]
+  if (headline.cardRow?.role === 'headline') headline.cardRow.singleLine = true
+  const lines = [headline, ...rows]
   const last = lines.length - 1
   return lines.map((line, index) => ({ ...line, toolCard: { state, first: index === 0, last: index === last } }))
 }

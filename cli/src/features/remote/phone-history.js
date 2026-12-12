@@ -111,7 +111,7 @@ function paintBlock(node, block, expanded, s) {
 }
 // A tool card row for row as the TUI draws it: headline, status, body. Lines never
 // wrap; the card scrolls sideways. The ··· button stands in for the TUI's ctrl+o, so
-// its key hints are dropped. Only the status mark takes the card's state colour.
+// its key hints are dropped. A mixed group can have several different marks.
 function paintCard(rail, text) {
   const rows = text.replace(/\s*\(ctrl\+o[^)]*\)/g, '').split(/\r?\n/).filter((row, i) => i === 0 || row.trim());
   const lines = document.createElement('div');
@@ -122,6 +122,7 @@ function paintCard(rail, text) {
     const mark = /^(\s*)([✓✗●○■])(.*)$/.exec(row);
     if (mark) {
       const glyph = document.createElement('span'); glyph.className = 'card-mark'; glyph.textContent = mark[2];
+      glyph.dataset.mark = mark[2];
       line.append(mark[1], glyph, mark[3]);
     } else line.textContent = row || ' ';
     lines.append(line);

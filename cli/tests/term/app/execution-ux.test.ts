@@ -6,7 +6,9 @@ import { buildToolGroupCard, segmentContent, splitTrailingWork } from '../../../
 import { BtwController } from '../../../src/term/app/btw/session.js'
 import { TextDripBuffer, cutAtCodePointBoundary } from '../../../src/term/app/run/text-drip.js'
 import { buildBtwCardBlocks } from '../../../src/term/viewmodel/btw-card.js'
+import { buildOutputBlocks } from '../../../src/term/viewmodel/output.js'
 import { blocksToLines } from '../../../src/term/viewmodel/types.js'
+import { spansWidth } from '../../../src/term/viewmodel/width.js'
 import {
   TerminalProgressBar,
   deriveProgressBar,
@@ -37,14 +39,15 @@ describe('work between replies folds into one card', () => {
     const compact = assistantContentToOutputLines(blocks, false)
     const compactText = compact.map(l => l.text).join('\n')
     expect(compactText).toContain('Worked  1 read, 1 search, 1 command')
-    expect(compactText).toContain('✓ Reading runner  src/a.rs:1-50 · 2 lines')
+    expect(compactText).toContain('✓ Reading runner  src/a.rs:1-50')
+    expect(compactText).not.toContain(' · 2 lines')
     expect(compactText).toContain('✓ grep  "ProcessManager" in src/')
     expect(compactText).toContain('✓ Running unit tests  cargo test')
     // Reasoning that led to the calls folds into them; the edit keeps its own diff card.
     expect(compactText).not.toContain('Let me look around')
     expect(compact.some(l => l.diffText !== undefined)).toBe(true)
 
-    const groupLines = compact.filter(l => l.id.startsWith('group-r1'))
+    const groupLines = compact.filter(l => l.id.startsWith('group-'))
     expect(groupLines[0]?.toolCard).toEqual({ state: 'success', first: true, last: false })
     expect(groupLines.at(-1)?.toolCard).toEqual({ state: 'success', first: false, last: true })
 
@@ -62,21 +65,71 @@ describe('work between replies folds into one card', () => {
     expect(text).not.toContain('Worked')
   })
 
-  test('prioritizes failed and running items when capping compact rows and marks card state accurately', () => {
-    const calls: UIToolCall[] = Array.from({ length: 8 }, (_, i) => ({
+  test('keeps one aligned line per call, including long paths and inline scripts', () => {
+    const path = 'src/' + '目录/'.repeat(25) + 'runner.ts'
+    const command = `cd cli && bun -e 'import { render } from "./render"; render("${path}")'`
+    const content = [
+      callBlock(0, { id: 'r', name: 'read', args: { activity: '读取配置', path, offset: 50, limit: 24 } }),
+      callBlock(1, { id: 'b', name: 'bash', args: { activity: 'Previewing terminal layout', command }, details: { exit_code: 0 } }),
+      callBlock(2, { id: 'c', name: 'bash', args: { command: `rg 'a;b' src\necho finished` } }),
+    ]
+    const lines = assistantContentToOutputLines(content)
+    expect(lines[2]?.text).toEndWith('bun -e …')
+    expect(lines[3]?.text).toEndWith(`rg 'a;b' src …`)
+    const expanded = assistantContentToOutputLines(content, true).map(l => l.text).join('\n')
+    expect(expanded).toContain(command)
+    expect(expanded).toContain('echo finished')
+    for (const columns of [38, 80, 132, 220]) {
+      const view = buildOutputBlocks(lines, { columns })
+      expect(view.flatMap(b => b.lines).every(l => spansWidth(l.spans) <= columns)).toBe(true)
+      const rows = blocksToLines(view).map(l => stripAnsi(l).trimEnd()).filter(Boolean)
+      expect(rows).toHaveLength(4)
+      expect(rows[1]).toEndWith('runner.ts:50-73')
+      expect(rows[2]).toEndWith('bun -e …')
+      expect(rows[2]!.indexOf('bun -e')).toBe(rows[3]!.indexOf('rg '))
+    }
+  })
+
+  test('retains every call in order including failures and running items', () => {
+    const calls: UIToolCall[] = Array.from({ length: 20 }, (_, i) => ({
       id: `r-${i}`,
       name: 'read',
       args: { path: `file-${i}.ts` },
-      status: i === 1 ? 'error' : i === 7 ? 'running' : 'done',
-      result: i === 1 ? 'File not found' : 'ok',
+      status: i === 4 ? 'error' : i === 7 ? 'running' : 'done',
+      result: i === 4 ? 'File not found' : 'ok',
     }))
     const lines = buildToolGroupCard(calls)
     const text = lines.map(l => l.text).join('\n')
     expect(lines[0]?.toolCard?.state).toBe('pending')
-    expect(text).toContain('Exploring  8 reads')
-    expect(text).toContain('✗ read  file-1.ts · failed · File not found')
-    expect(text).toContain('● read  file-7.ts · running')
-    expect(text).toContain('… +2 more')
+    expect(text).toContain('Exploring  20 reads')
+    expect(text).toContain('(ctrl+o)')
+    expect(text).toContain('✗ read  file-4.ts · failed · File not found')
+    expect(lines[8]?.text).toEndWith('● read  file-7.ts')
+    expect(lines).toHaveLength(1 + calls.length)
+    calls.forEach((call, i) => expect(lines[i + 1]?.text).toContain(String(call.args.path)))
+    expect(text).not.toContain('… +')
+  })
+
+  test('Edit and Write expose the whole patch between runs in both layouts', () => {
+    const edit = '@@ -1 +1 @@\n-old value\n+new value'
+    const write = '@@ -0,0 +1,500 @@\n' + Array.from({ length: 500 }, (_, i) => `+row ${i}`).join('\n')
+    const blocks = [
+      callBlock(0, { id: 'r', name: 'read', args: { path: 'a.ts' } }),
+      callBlock(1, { id: 'g', name: 'grep', args: { pattern: 'old' } }),
+      callBlock(2, { id: 'e', name: 'edit', args: { path: 'a.ts' }, details: { diff: edit } }),
+      callBlock(3, { id: 'w', name: 'write', args: { path: 'b.ts', content: 'draft' }, details: { diff: write } }),
+      callBlock(4, { id: 'b', name: 'bash', args: { command: 'make check' } }),
+      callBlock(5, { id: 'c', name: 'bash', args: { command: 'git diff' } }),
+    ]
+    for (const expanded of [false, true]) {
+      const lines = assistantContentToOutputLines(blocks, expanded)
+      expect(lines.filter(l => l.diffText).map(l => l.diffText)).toEqual([edit, write])
+      expect(lines.filter(l => l.toolCard?.first)).toHaveLength(expanded ? 6 : 4)
+      for (const columns of [60, 144]) {
+        const output = stripAnsi(blocksToLines(buildOutputBlocks(lines, { columns })).join('\n'))
+        expect(output).toMatch(/old value.*new value.*row 0\s.*row 499.*make check/s)
+      }
+    }
   })
 
   test('the trailing work of a turn stays open; prose and standalone cards settle', () => {

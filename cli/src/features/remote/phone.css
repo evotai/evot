@@ -364,7 +364,7 @@ html.remote-shell[data-theme="light"] .remote-dialog::backdrop { background:#0f1
 .tool-rail { display:block; max-height:50dvh; padding:8px 0 8px 12px; overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; font:12.5px/19px ui-monospace,Menlo,monospace; color:var(--muted); scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
 .card-lines { width:max-content; min-width:100%; padding-inline-end:10px; }
 .card-row { white-space:pre; } .card-head { color:var(--ink); }
-.card-mark { color:var(--amber); } .tool-activity[data-state=success] .card-mark { color:var(--green); } .tool-activity[data-state=error] .card-mark { color:var(--red); }
+.card-mark { color:var(--amber); } .card-mark[data-mark="✓"] { color:var(--green); } .card-mark[data-mark="✗"] { color:var(--red); }
 .tool-activity .tool-diff { margin:0 8px 8px; }
 .tool-rail:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
 .tool-details { width:36px; min-height:32px; border:0; border-radius:8px; background:transparent; color:var(--faint); font-size:16px; cursor:pointer; }

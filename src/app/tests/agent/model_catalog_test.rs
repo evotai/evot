@@ -102,6 +102,11 @@ fn model_catalog_fallback_keeps_live_protocol_without_cloud_presentation() -> Te
         actual[1],
         json!({"provider":"hosted","protocol":"openai_responses","model":"unlisted","spec":"hosted:unlisted"})
     );
+    config.cloud_providers.insert("hosted".into());
+    let cloud = model_catalog(&config, &current, &HashMap::new(), &groups);
+    assert_eq!(cloud.len(), 1);
+    assert_eq!(cloud[0]["model"], "listed");
+    config.cloud_providers.clear();
     current.model = " listed ".into();
     assert_eq!(
         model_catalog(&config, &current, &HashMap::new(), &groups).len(),

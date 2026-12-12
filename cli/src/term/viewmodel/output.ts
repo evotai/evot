@@ -3,7 +3,7 @@ import type { OutputLine, ToolCardMembership, ToolCardState } from '../../render
 import { renderMarkdown } from '../../render/markdown.js'
 import stringWidth from 'string-width'
 import { line, block, plain, dim, bold, colored, ansi, type ViewBlock, type StyledLine, type StyledSpan } from './types.js'
-import { spansWidth, wrapTextByWidth, truncateToWidth } from './width.js'
+import { spansWidth, wrapTextByWidth, truncateToWidth, truncateTailToWidth } from './width.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
 import { clipDisplayText, formatWallClock } from '../../ui/format.js'
 import { isCompactWidth } from '../../ui/compact-width.js'
@@ -623,12 +623,34 @@ function paintToolCard(
 function buildToolBlock(ol: OutputLine, columns?: number, compact = false): ViewBlock {
   const text = ol.text
   const row = ol.cardRow
+  if (row?.role === 'operation') {
+    // Keep the columns stable as the run grows. Preserve file names and
+    // line ranges at the end, but commands and patterns at the beginning.
+    const { mark, title, target, tail } = row
+    const lead = colored(`  ${mark} `, statusMarkColor(mark), { bold: true })
+    const width = Math.max(0, (columns ?? 120) - 4)
+    if (!target || width < 10) return block([line(lead, plain(clipDisplayText(title + tail, width)))])
+    const titleWidth = Math.min(34, Math.floor(width * 0.4))
+    const label = clipDisplayText(title, titleWidth)
+    const gap = ' '.repeat(Math.max(2, titleWidth - stringWidth(label) + 2))
+    const available = width - titleWidth - 2
+    const status = clipDisplayText(tail, Math.floor(available / 2))
+    const room = available - stringWidth(status)
+    const subject = row.file ? truncateTailToWidth(target, room) : clipDisplayText(target, room)
+    return block([line(lead, plain(label), dim(gap + subject), mark === '✗' ? plain(status) : dim(status))])
+  }
   // Tool call line: `<glyph> <name>  <arg>` (no status mark — status lives on
   // the subordinate line below). Paint glyph cyan, name bold, arg dim. When the
   // line exceeds the terminal width, wrap the arg with aligned continuations.
   // Compact shell headings have a row budget; expanded headings show it all.
   if (row?.role === 'headline') {
     const { glyph, name } = row
+    if (row.singleLine) {
+      const prefix = `${glyph} ${name}`
+      const room = (columns ?? 120) - stringWidth(prefix) - 2
+      return block([line(colored(glyph, 'cyan', { bold: true }), bold(` ${name}`),
+        dim(room > 0 ? `  ${clipDisplayText(row.arg, room)}` : ''))], 1)
+    }
     const arg = row.arg.trimEnd()
     const maxRows = ol.commandMaxRows
     if (!arg) {

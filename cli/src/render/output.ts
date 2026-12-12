@@ -358,7 +358,7 @@ export interface OutputLine {
    * the card's edges, where the padded rows go.
    */
   toolCard?: ToolCardMembership
-  /** Structure of a card's headline or status row, so the viewmodel styles
+  /** Structure of a card's headline, operation or status row, so the viewmodel styles
    * it without parsing glyphs back out of `text`. */
   cardRow?: CardRow
   /** Display-only events persisted for sharing, independent of rendered copy. */
@@ -373,9 +373,11 @@ export type CardMark = '○' | '●' | '✓' | '✗' | '↻' | '⚠'
 
 export type CardRow =
   /** `<glyph> <name>  <arg>` */
-  | { role: 'headline'; glyph: string; name: string; arg: string }
+  | { role: 'headline'; glyph: string; name: string; arg: string; singleLine?: boolean }
   /** `  <mark><tail>` */
   | { role: 'status'; mark: CardMark; tail: string }
+  /** One operation within a group, without its result body. */
+  | { role: 'operation'; mark: CardMark; title: string; target: string; tail: string; file: boolean }
 
 /** A card headline, `<glyph> <name>  <arg>`. */
 export function cardHeadline(id: string, glyph: string, name: string, arg = ''): OutputLine {

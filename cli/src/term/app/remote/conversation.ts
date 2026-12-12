@@ -19,13 +19,12 @@ function boundedText(text: string, limit = MAX_TEXT): string {
 export const displayText = (text: string) =>
   stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
 
-// One immutable block, two TUI layouts. Cache the bounded display projection,
+// One immutable block, two TUI layouts. Cache the display projection,
 // not arguments/results. Polls of unchanged blocks do no formatting work.
 const cards = [
   new WeakMap<UIAssistantBlock, RemoteBlock | null>(),
   new WeakMap<UIAssistantBlock, RemoteBlock | null>(),
 ] as const
-const MAX_DIFF_ROWS = 400
 // SGR 48 opens a background (the word-level fill), 49 or a reset closes it.
 function codeSegments(styled: string): RemoteDiffRow['code'] {
   const out: RemoteDiffRow['code'] = []
@@ -46,18 +45,16 @@ function codeSegments(styled: string): RemoteDiffRow['code'] {
   })
   return out
 }
-/** The TUI's own unified rows (no signs, as on a narrow pane), bounded for the wire. */
+/** Keep every changed row, using the same unified layout as the narrow TUI. */
 export function diffRows(patch: string, gutter = 0): RemoteDiffRow[] {
   const rows = colorizeUnifiedDiffRows(patch, false, gutter)
-  const shown = rows.slice(0, MAX_DIFF_ROWS).map((row): RemoteDiffRow => {
+  return rows.map((row): RemoteDiffRow => {
     const num = row.gutter ? displayText(row.gutter).trimEnd() : undefined
     const code = codeSegments(row.code ?? row.text)
     // Header and separator rows carry the TUI's two-column indent; the phone's grid supplies its own.
     if ((row.kind === 'header' || row.kind === 'ellipsis') && code[0]) code[0].text = code[0].text.trimStart()
     return { kind: row.kind, ...(num !== undefined ? { num } : {}), code }
   })
-  if (rows.length > shown.length) shown.push({ kind: 'ellipsis', code: [{ text: `… ${rows.length - shown.length} more lines in the TUI` }] })
-  return shown
 }
 function cardFromLines(lines: readonly OutputLine[]): RemoteBlock | null {
   const state = lines[0]?.toolCard?.state
@@ -65,8 +62,11 @@ function cardFromLines(lines: readonly OutputLine[]): RemoteBlock | null {
   // patch travels as rows, so the phone can lay it out the way the TUI does.
   const text = lines.filter((l) => l.diffText === undefined).map((l) => displayText(l.text)).join('\n')
   const diff = lines.flatMap((l) => (l.diffText !== undefined ? diffRows(l.diffText, l.diffGutter) : []))
+  // A grouped card contains operations, never full result bodies. Cutting its
+  // text by character count would silently lose commands in the middle.
+  const grouped = lines.some(l => l.cardRow?.role === 'operation')
   return state
-    ? { kind: 'tool', state, text: text.length <= MAX_TEXT ? text : text.slice(0, 3072) + '\n…\n' + text.slice(-5115),
+    ? { kind: 'tool', state, text: grouped || text.length <= MAX_TEXT ? text : text.slice(0, 3072) + '\n…\n' + text.slice(-5115),
         ...(diff.length ? { diff } : {}) }
     : null
 }
@@ -102,20 +102,21 @@ function displayUnits(content: readonly UIAssistantBlock[], expanded: boolean): 
 }
 export function assistantRow(content: readonly UIAssistantBlock[], expanded = false): RemoteMessage | null {
   const blocks: RemoteBlock[] = [],
-    budget = { text: MAX_TEXT, thinking: MAX_TEXT, tool: MAX_TEXT * 2, diff: MAX_TEXT * 3 }
+    budget = { text: MAX_TEXT, thinking: MAX_TEXT, tool: MAX_TEXT * 2 }
   for (const unit of displayUnits(content, expanded).reverse()) {
-    if (blocks.length === 32) break
-    const b = 'block' in unit ? unit.block : undefined
-    if (!b || b.type === 'tool_call') {
-      if (budget.tool <= 0) continue
-      const card = b ? toolCard(b, expanded) : workCard((unit as { work: UIAssistantBlock[] }).work)
-      if (card?.kind === 'tool') {
-        // Patches have their own budget; past it, older cards keep their header only.
-        const size = card.diff ? JSON.stringify(card.diff).length : 0
-        if (size && size > budget.diff) { const { diff: _, ...bare } = card; blocks.push(bare) }
-        else { blocks.push(card); budget.diff -= size }
-        budget.tool -= card.text.length
-      }
+    if ('work' in unit) {
+      const card = workCard(unit.work)
+      if (card) blocks.push(card)
+      continue
+    }
+    const b = unit.block
+    if (b.type === 'tool_call') {
+      // Bound expanded output previews, not the operations themselves. The
+      // compact card still carries the entire patch for both Edit and Write.
+      const card = toolCard(b, expanded && budget.tool > 0)
+      if (card?.kind !== 'tool') continue
+      blocks.push(card)
+      budget.tool -= card.text.length
     } else if (budget[b.type] > 1 && (b.type === 'thinking' ? hasReasoningContent(b.text) : b.text.trim())) {
       const text = boundedText(b.text, budget[b.type])
       budget[b.type] -= text.length

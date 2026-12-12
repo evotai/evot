@@ -110,9 +110,9 @@ impl Agent {
         self.selection.reload_provider_for_resume(config, spec)
     }
 
-    /// Refresh the active cloud model's context capacity for future runs.
-    pub fn refresh_cloud_context_window(&self, config: &Config) {
-        self.selection.refresh_cloud_context_window(config);
+    /// Refresh the active cloud model's release and capacity for future runs.
+    pub fn refresh_cloud_selection(&self, config: &Config) {
+        self.selection.refresh_cloud_selection(config);
     }
 
     /// Refresh the available handoff targets without changing the active model.

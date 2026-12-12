@@ -102,6 +102,19 @@ export function taskCommandLabel(command: string): string {
   return collapsed || '(empty)'
 }
 
+/** One shell entry point for a compact work row. Expanded cards use the
+ * original command. Don't split a quoted search pattern on its semicolons. */
+export function workCommandLabel(command: string): string {
+  const input = command.trim()
+  if (input.length <= 48 && !/[\r\n]/.test(input)) return input
+  const { command: source } = stripTaskSetup(input)
+  const first = leadingSegments(source)[0]?.text.trim() || source
+  const inlineScript = /^(?:\S*\/)?(?:bun|node|deno|python[\d.]*|ruby|perl|bash|sh|zsh)\s+(?:-e|-c|--eval)\s+/.exec(first)
+  if (inlineScript && first.length > 48) return `${inlineScript[0].trimEnd()} …`
+  const line = first.split('\n', 1)[0]!
+  return line === source ? line : `${line} …`
+}
+
 /** Human-readable label for a timer's early-cancel condition, if conditional. */
 export function formatTimerConditionBrief(condition: string | null | undefined): string | null {
   if (!condition || condition === 'never') return null

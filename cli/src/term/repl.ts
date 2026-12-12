@@ -96,7 +96,7 @@ import {
   type ReplCommandContext,
 } from './command-handlers.js'
 
-import { createModelSelectionController, type ModelSelectionDeps } from './host/model-selection.js'
+import { createModelSelectionController, type ModelSelectionDeps, refreshModelConfig } from './host/model-selection.js'
 import { createActivityController, type ActivityDeps } from './host/activity.js'
 import { createRemoteController, type RemoteDeps } from './host/remote.js'
 import { createRestartController, type RestartDeps } from './host/restart.js'
@@ -760,7 +760,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   const refreshConfigInfo = () => {
     // Re-read backend config after a model switch so the footer reflects the
     // new provider's effective thinking level (it can differ per provider).
-    try { st.configInfo = agent.configInfo() } catch {}
+    try { refreshModelConfig(st, agent) } catch {}
   }
   refreshConfigInfo()
 

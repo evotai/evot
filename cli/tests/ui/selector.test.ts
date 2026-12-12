@@ -1119,6 +1119,17 @@ describe('selectorExpandItems', () => {
     expect(state.query).toBe('')
   })
 
+  test('follows the selected cloud release when its wire id changes', () => {
+    const sol = { label: 'Sol', id: 'pro:gpt-6.2-sol', identity: 'gpt-6.2-sol' }
+    const astra = (version: string) => ({ label: 'Astra', id: `pro:gpt-${version}-astra`, identity: `gpt-${version}-astra`, selected: true })
+    const initial = { ...createSelectorState('Models', [sol, astra('6.2')]), presentation: 'model' as const }
+    const focused = selectorFocusOn(initial, item => !!item.selected)
+    const refreshed = selectorExpandItems(focused, [sol, astra('6.3')])
+    expect(refreshed.items[refreshed.focusIndex]?.id).toBe('pro:gpt-6.3-astra')
+    const browsing = selectorExpandItems(initial, [sol, astra('6.3')])
+    expect(browsing.items[browsing.focusIndex]?.id).toBe(sol.id)
+  })
+
   test('follows the focused model when a refresh regroups its provider', () => {
     // The catalog merged `evot-pro-openai` into `evot-pro`: the row's id
     // (spec) changed under the user, but it is the same model. Enter must

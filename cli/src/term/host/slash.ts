@@ -151,6 +151,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     if (pendingCommand.kind === 'resolved' && pendingCommand.name === '/model') {
       try {
         st.configInfo = deps.agent.configInfo()
+        if (!st.isLoading) st.appState = { ...st.appState, model: deps.agent.model }
       } catch (err) {
         deps.scrollback.commitSystem('sys-model-config', renderErrorNotice(`Failed to reload model config: ${errorText(err)}`))
         deps.renderer.requestRender()

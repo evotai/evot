@@ -88,9 +88,10 @@ pub fn model_catalog(
     if !current.model.trim().is_empty()
         && !current_is_listed
         && config.providers.contains_key(&current.provider)
+        && !config.cloud_providers.contains(&current.provider)
     {
-        // Preserve the historical fallback: use the live protocol/model verbatim
-        // and do not attach cloud presentation to a model absent from the list.
+        // Custom providers can serve unlisted ids. Never reinsert a retired
+        // cloud id as a custom row: the server owns that list.
         let mut entry = json!({
             "provider": current.provider,
             "protocol": current.protocol.to_string(),

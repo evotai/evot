@@ -160,6 +160,42 @@ fn persisted_spec_does_not_migrate_into_byok_without_explicit_listing() -> TestR
     Ok(())
 }
 
+#[test]
+fn cloud_version_following_requires_one_newer_release_and_no_exact_match() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut config = tier_named_config(&dir);
+    let old = "gpt-6.2-astra";
+    let new = "gpt-6.3-astra";
+    let spec = "evot-pro:gpt-6.2-astra";
+    for models in [
+        vec!["gpt-6.3-sol"],
+        vec!["gpt-6.1-astra"],
+        vec!["gpt-7.0-astra"],
+        vec![new, "gpt-6.4-astra"],
+    ] {
+        config.providers["evot-pro"].models = models.into_iter().map(String::from).collect();
+        assert!(config.resolve_persisted_model_spec(spec).is_err());
+    }
+    config.providers["evot-pro"].models = vec![old.into(), new.into()];
+    assert_eq!(config.resolve_persisted_model_spec(spec)?.1, old);
+    config.providers["evot-pro"].models = vec![new.into()];
+    config
+        .providers
+        .insert("custom".into(), byok_profile(&[new]));
+    assert_eq!(
+        config
+            .resolve_persisted_model_spec("custom:gpt-6.2-astra")?
+            .1,
+        old
+    );
+    config.providers["custom"].models.push(old.into());
+    assert_eq!(
+        config.resolve_persisted_model_spec(spec)?,
+        ("custom".into(), old.into())
+    );
+    Ok(())
+}
+
 /// Cloud groups are one per tier; the protocol comes from the model.
 #[test]
 fn cloud_group_routes_each_model_by_its_own_protocol() -> TestResult {

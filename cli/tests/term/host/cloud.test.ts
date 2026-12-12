@@ -8,6 +8,7 @@ import type { SuggestionOutcome } from '../../../src/native/contracts/ports.js'
 import { PromptSuggestion, SuggestionContext } from '../../../src/term/app/suggestion/index.js'
 import { createEditorState, editorCursorOffset, getEditorText, insertText, showCompletions } from '../../../src/term/input/editor.js'
 import { createCloudController, type CloudDeps } from '../../../src/term/host/cloud.js'
+import { refreshModelConfig } from '../../../src/term/host/model-selection.js'
 import type { ReplState } from '../../../src/term/host/state.js'
 
 const current = readFileSync(new URL('../../fixtures/contracts/skill-command-v1.md', import.meta.url), 'utf8')
@@ -168,6 +169,26 @@ test('no-op and failed maintenance reconcile external changes without announcing
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('a cloud release rename updates the selection but not the running call', () => {
+  const old = 'gpt-6.2-astra', next = 'gpt-6.3-astra'
+  const appState = { model: old, lastCallModel: { model: old } }
+  const st = { appState, streamMachine: { appState }, isLoading: true, adSlot: { notices: [], ads: [] } } as unknown as ReplState
+  const agent = {
+    model: old,
+    configInfo() {
+      this.model = next
+      return { provider: 'evot-pro-openai', availableModels: [{ model: next }] }
+    },
+  }
+  const ctl = createCloudController(st, {
+    agent, refreshConfigInfo: () => refreshModelConfig(st, agent as unknown as CloudDeps['agent']),
+  } as unknown as CloudDeps)
+  ctl.reloadCloudContent([])
+  expect(st.appState.model).toBe(next)
+  expect(st.streamMachine?.appState.model).toBe(next)
+  expect(st.streamMachine?.appState.lastCallModel?.model).toBe(old)
 })
 
 test('a login adopted from another window replaces this window\'s signed-out warning', async () => {

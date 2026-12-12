@@ -8,6 +8,19 @@ import type { RunController } from './run.js'
 import type { ScrollbackController } from './scrollback.js'
 import type { ReplState } from './state.js'
 
+/** Reading the cloud catalog can advance a release id. Update the live
+ * selection in both snapshots without touching the in-flight lastCallModel. */
+export function refreshModelConfig(st: ReplState, agent: Agent): void {
+  st.configInfo = agent.configInfo()
+  const model = agent.model
+  if (st.appState.model === model) return
+  st.appState = { ...st.appState, model }
+  if (st.streamMachine) {
+    st.streamMachine = { ...st.streamMachine, appState: { ...st.streamMachine.appState, model } }
+  }
+  st.announcedUnavailableModel = null
+}
+
 export interface ModelSelectionDeps {
   readonly agent: Agent
   readonly runCtl: RunController

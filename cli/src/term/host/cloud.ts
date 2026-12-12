@@ -135,7 +135,6 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
     deps.suggestions.credentialsChanged()
     const previousModel = deps.agent.model
     const outcome = deps.agent.reloadSelectionOutcome()
-    deps.refreshConfigInfo()
     reloadCloudContent()
     if (outcome === 'unconfigured') {
       st.announcedUnavailableModel = null
@@ -250,8 +249,8 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
   /** Re-read the synced catalog: refresh model config and the ad/notice slot.
    *  Called after login, by the live-sync poller, and on demand. */
   function reloadCloudContent(fresh = cloudCampaigns()): void {
+    deps.refreshConfigInfo()
     refreshCampaigns(st.adSlot, fresh, hasPremiumModel(st.configInfo), Date.now())
-    try { st.configInfo = deps.agent.configInfo() } catch {}
   }
 
   /** Adopt a cloud auth change made by another evot process. */
@@ -289,6 +288,7 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
       const knownFingerprints = new Set([...st.adSlot.notices, ...st.adSlot.ads].map(campaignFingerprint))
       const knownAvailability = modelAvailabilityKey(st.configInfo)
       const knownContextWindow = st.configInfo?.contextWindow
+      const knownModel = st.appState.model
 
       const synced = await deps.cloudSync.run(force)
       if (st.destroyed || !synced) return
@@ -316,12 +316,13 @@ export function createCloudController(st: ReplState, deps: CloudDeps): CloudCont
         else showCloudCampaign(campaignId)
       }
       const refreshedOpenPicker = modelsSynced && deps.refreshOpenModelSelector()
-      // Redraw when the footer's availability or live context budget changes.
+      // A release id can change without changing the context budget or availability.
       const availabilityChanged = modelAvailabilityKey(st.configInfo) !== knownAvailability
       if (
         refreshedOpenPicker
         || availabilityChanged
         || st.configInfo?.contextWindow !== knownContextWindow
+        || st.appState.model !== knownModel
         || (!deps.commandWindow.commandWindowMounted() && (addedModels.length > 0 || addedCampaigns.length > 0 || copyChanged))
       ) {
         deps.renderer.requestRender()

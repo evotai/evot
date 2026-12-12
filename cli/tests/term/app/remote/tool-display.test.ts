@@ -64,6 +64,22 @@ test('live, committed and resumed tools reuse compact and expanded TUI display a
   }
 })
 
+test('a long mixed group keeps every call in one phone card', () => {
+  const content = Array.from({ length: 20 }, (_, i) => ({
+    type: 'tool_call' as const, contentIndex: i,
+    toolCall: { id: String(i), status: 'done' as const, ...(i % 4 === 3
+      ? { name: 'bash', args: { command: `echo ${i}` } }
+      : { name: 'read', args: { path: `file-${i}.ts` } }) },
+  }))
+  const blocks = assistantRow(content)?.blocks
+  expect(blocks).toHaveLength(1)
+  expect(blocks?.[0]?.text).toContain('Worked  15 reads, 5 commands')
+  const rows = blocks?.[0]?.text.split('\n').slice(1)
+  expect(rows).toHaveLength(20)
+  content.forEach((_, i) => expect(rows?.[i]).toContain(i % 4 === 3 ? `echo ${i}` : `file-${i}.ts`))
+  expect(assistantRow(content, true)?.blocks).toHaveLength(20)
+})
+
 test('a background failure is a compact card; only expanding it shows the terminal detail, old phones still get text', () => {
   const tail = new ConversationTail(), summary = '  ✗ failed in background · exit 66 · 93043e9e', text = `${summary}  command-preview`
   tail.appendNoticeCard(text,{state:'error',summary}); tail.append('notice','Ordinary notice')
@@ -73,7 +89,32 @@ test('a background failure is a compact card; only expanding it shows the termin
   }
 })
 
-test('a Write/Edit patch reaches the phone as the TUI unified rows, with changed words marked and a bounded length', () => {
+test('large Edit and Write diffs remain independent of long command cards, live and on resume', () => {
+  const diff = '@@ -1 +1,500 @@\n-old\n' + Array.from({ length: 500 }, (_, i) => `+changed ${i}`).join('\n')
+  const group = Array.from({ length: 100 }, (_, i): UIToolCall => ({
+    id: `b${i}`, name: 'bash', status: 'done', args: { command: `echo ${i} ${'abc'.repeat(45)}` },
+  }))
+  const content = [
+    { id: 'e', name: 'edit', status: 'done', args: { path: 'a.ts' }, details: { diff } } as const,
+    ...group,
+    { id: 'w', name: 'write', status: 'done', args: { path: 'b.ts', content: 'replacement' }, details: { diff } } as const,
+  ].map((toolCall, contentIndex) => ({ type: 'tool_call' as const, contentIndex, toolCall }))
+  const resumed = new ConversationTail()
+  resumed.replace([{ id: 'row', role: 'assistant', text: '', content, timestamp: 1 }])
+  for (const expanded of [false, true]) {
+    for (const row of [assistantRow(content, expanded), resumed.view(expanded)[0]]) {
+      const patches = row?.blocks?.flatMap(b => b.kind === 'tool' && b.diff ? [b.diff] : [])
+      expect(patches).toHaveLength(2)
+      for (const patch of patches!) {
+        expect(patch).toHaveLength(501)
+        expect(patch.at(-1)?.code[0]?.text).toBe('changed 499')
+      }
+      expect(row?.blocks?.map(b => b.text).join('\n')).toContain('echo 50 ')
+    }
+  }
+})
+
+test('a Write/Edit patch reaches the phone as the TUI unified rows, with changed words marked', () => {
   const level = chalk.level
   chalk.level = 3
   try {
@@ -87,8 +128,8 @@ test('a Write/Edit patch reaches the phone as the TUI unified rows, with changed
     const tabs = diffRows('@@ -1 +1 @@\n-\told\n+\tnew')
     expect(tabs[1]!.code.map((c) => c.text).join('')).toBe('    new')
     const long = diffRows('@@ -0,0 +1,500 @@\n' + Array.from({ length: 500 }, (_, i) => '+line ' + i).join('\n'), 4)
-    expect(long).toHaveLength(401)
-    expect(long.at(-1)).toMatchObject({ kind: 'ellipsis', code: [{ text: '… 100 more lines in the TUI' }] })
+    expect(long).toHaveLength(500)
+    expect(long.at(-1)).toMatchObject({ kind: 'add', code: [{ text: 'line 499' }] })
     expect(long[0]!.num).toBe('   1')
   } finally { chalk.level = level }
 })

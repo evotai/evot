@@ -17,7 +17,7 @@ pub enum SelectionReload {
     /// The same model id is now served by a different provider (the catalog
     /// moved it between groups); the selection followed the model.
     Followed,
-    /// There was no live model yet; the configured selection took over.
+    /// The model id changed (first login or a cloud release rename).
     Switched,
     /// The live model is no longer served. It stays selected, and runs on it
     /// are refused until the user picks another model.
@@ -265,49 +265,51 @@ impl ModelSelection {
         Ok(next)
     }
 
-    /// Adopt a new window for the same listed cloud model. A catalog poll
-    /// must not switch models. Runs already own their previous snapshot.
-    pub(crate) fn refresh_cloud_context_window(&self, config: &Config) {
+    /// A catalog poll can update capacity or follow a renamed cloud release,
+    /// never switch to the ranked default. Runs own their previous snapshot.
+    pub(crate) fn refresh_cloud_selection(&self, config: &Config) {
         let mut current = self.llm.write();
-        if !config.cloud_providers.contains(&current.provider)
-            || !config.serves(&current.provider, &current.model)
-        {
+        if !config.cloud_providers.contains(&current.provider) {
             return;
         }
-        let Some(next) = Self::rebuild_with_effort(config, &current.provider, &current) else {
+        let Some(next) = Self::rebuild_with_effort(config, &current) else {
             return;
         };
-        if current.model_config.context_window() != next.model_config.context_window()
+        // Provider changes belong to a full reload, not a capacity poll.
+        if next.provider != current.provider {
+            return;
+        }
+        if current.model != next.model
+            || current.model_config.context_window() != next.model_config.context_window()
             || current.model_config.advertised_context_window()
                 != next.model_config.advertised_context_window()
         {
             *current = next;
+            self.set_unavailable(false);
         }
     }
 
     /// Keep a still-served live selection on fresh configuration, inheriting
     /// and clamping effort. The model id is what the user chose: if the
     /// catalog moved that id to another provider (free → premium), follow it
-    /// there. A selection that is no longer served stays selected and is
+    /// there. A selection with no exact match or cloud successor is
     /// marked unavailable; only the user picks its replacement. With no live
     /// model yet (first login) the configured default lands, and a config
     /// with no usable model clears the selection. This is distinct from an
     /// interactive model switch.
     pub fn reload_selection(&self, config: &Config) -> SelectionReload {
         let mut current = self.llm.write();
-        if config.serves(&current.provider, &current.model) {
-            if let Some(next) = Self::rebuild_with_effort(config, &current.provider, &current) {
-                *current = next;
-                self.set_unavailable(false);
-                return SelectionReload::Kept;
-            }
-        }
-        if let Some(provider) = config.provider_listing_model(&current.model, &current.provider) {
-            if let Some(next) = Self::rebuild_with_effort(config, &provider, &current) {
-                *current = next;
-                self.set_unavailable(false);
-                return SelectionReload::Followed;
-            }
+        if let Some(next) = Self::rebuild_with_effort(config, &current) {
+            let outcome = if next.model != current.model {
+                SelectionReload::Switched
+            } else if next.provider != current.provider {
+                SelectionReload::Followed
+            } else {
+                SelectionReload::Kept
+            };
+            *current = next;
+            self.set_unavailable(false);
+            return outcome;
         }
         let has_live_model = !current.provider.is_empty() && !current.model.is_empty();
         match config.active_llm() {
@@ -328,16 +330,10 @@ impl ModelSelection {
         }
     }
 
-    /// Rebuild `current.model` under `provider`, inheriting and clamping the
-    /// live thinking effort. `None` when the provider cannot build it.
-    fn rebuild_with_effort(
-        config: &Config,
-        provider: &str,
-        current: &LlmConfig,
-    ) -> Option<LlmConfig> {
-        let mut next = config
-            .build_llm(provider, Some(current.model.clone()))
-            .ok()?;
+    /// Inherit the live thinking effort, clamped to the refreshed model.
+    fn rebuild_with_effort(config: &Config, current: &LlmConfig) -> Option<LlmConfig> {
+        let (provider, model) = config.resolve_previous_model(&current.provider, &current.model)?;
+        let mut next = config.build_llm(&provider, Some(model)).ok()?;
         next.thinking_level = next
             .model_config
             .effective_thinking_level(current.thinking_level);

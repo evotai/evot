@@ -317,7 +317,13 @@ export function selectorExpandItems(state: SelectorState, allItems: SelectorItem
   // The exact row is gone, but the same thing may be listed under a new id
   // (a catalog regrouped its providers). Follow it rather than jumping to
   // the top, where Enter would pick something the user never looked at.
-  return selectorFocusOn(next, item => item.identity === focused.identity)
+  const same = selectorFocusOn(next, item => item.identity === focused.identity)
+  // A cloud release rename also changes the wire id. Follow the new checkmark
+  // only when the user was looking at the active model, not browsing others.
+  if (same === next && state.presentation === 'model' && focused.selected) {
+    return selectorFocusOn(next, item => item.selected === true)
+  }
+  return same
 }
 
 /** Replace one row in both the visible list and the unfiltered pool. */

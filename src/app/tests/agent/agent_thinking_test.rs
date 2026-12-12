@@ -577,7 +577,7 @@ fn cloud_window_refresh_keeps_the_selection_and_existing_run_snapshot() -> TestR
 
     config.cloud_default_model = Some("other".into());
     config.cloud_context_windows.insert(model.into(), 500_000);
-    agent.refresh_cloud_context_window(&config);
+    agent.refresh_cloud_selection(&config);
     assert_eq!(agent.llm().model, model);
     assert_eq!(agent.llm().thinking_level, ThinkingLevel::Low);
     assert_eq!(agent.resolved_context_window(), 500_000);
@@ -589,13 +589,50 @@ fn cloud_window_refresh_keeps_the_selection_and_existing_run_snapshot() -> TestR
 
     let default_window = default_llm.model_config.context_window();
     config.cloud_context_windows.clear();
-    agent.refresh_cloud_context_window(&config);
+    agent.refresh_cloud_selection(&config);
     assert_eq!(agent.resolved_context_window(), default_window);
 
     config.cloud_context_windows.insert(model.into(), 272_000);
     config.cloud_providers.clear();
-    agent.refresh_cloud_context_window(&config);
+    agent.refresh_cloud_selection(&config);
     assert_eq!(agent.resolved_context_window(), default_window);
+    Ok(())
+}
+
+#[test]
+fn cloud_release_rename_follows_astra_on_poll_reload_and_resume() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut config = Config::new(dir.path().to_path_buf());
+    let provider = "evot-pro-openai";
+    let old = "gpt-6.2-astra";
+    let new = "gpt-6.3-astra";
+    let sol = "gpt-6.2-sol";
+    let mut profile = cloud_profile(&[sol, old]);
+    profile.protocol = Protocol::OpenAi;
+    config.providers.insert(provider.into(), profile);
+    config.cloud_providers.insert(provider.into());
+    config.cloud_default_model = Some(sol.into());
+    let agent = Agent::new(&config, "/work")?;
+    agent.set_model_by_spec(&config, old)?;
+    agent.set_thinking_level(ThinkingLevel::High);
+    let admitted = agent.llm();
+
+    config.providers[provider].models = vec![sol.into(), new.into()];
+    config.cloud_context_windows.insert(new.into(), 500_000);
+    agent.refresh_cloud_selection(&config);
+    assert_eq!(agent.llm().model, new);
+    assert_eq!(agent.llm().thinking_level, ThinkingLevel::High);
+    assert_eq!(agent.resolved_context_window(), 500_000);
+    assert_eq!(admitted.model, old);
+
+    agent.set_llm(admitted);
+    assert_eq!(agent.reload_selection(&config), SelectionReload::Switched);
+    assert_eq!(agent.llm().model, new);
+    assert_eq!(agent.reload_selection(&config), SelectionReload::Kept);
+    agent.set_model_by_spec(&config, sol)?;
+    assert!(agent.reload_provider_for_resume(&config, &format!("{provider}:{old}"))?);
+    assert_eq!(agent.llm().model, new);
+    assert!(agent.unavailable_model().is_none());
     Ok(())
 }
 
