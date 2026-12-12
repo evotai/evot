@@ -296,7 +296,6 @@ fn dedicated_search_tools_suppress_bash_exploration_guideline() {
 fn ctx(mode: PromptMode) -> DynamicContext {
     DynamicContext {
         mode,
-        sandbox: false,
         variables: Vec::new(),
     }
 }
@@ -317,27 +316,25 @@ fn headless_and_readonly_add_no_mode_section() {
 }
 
 #[test]
-fn sandbox_and_variables_layer_onto_mode_section() {
+fn variables_layer_onto_mode_section() {
     let sections = dynamic_sections(&DynamicContext {
         mode: PromptMode::Headless,
-        sandbox: true,
         variables: vec!["TOKEN".to_string(), "REGION".to_string()],
     });
     // Headless contributes no mode section; runtime state still applies.
-    assert_eq!(names(&sections), vec!["sandbox", "variables"]);
-    let vars = &sections[1].text;
+    assert_eq!(names(&sections), vec!["variables"]);
+    let vars = &sections[0].text;
     assert!(vars.contains("TOKEN"));
     assert!(vars.contains("REGION"));
 }
 
 #[test]
-fn interactive_with_sandbox_orders_mode_before_runtime_state() {
+fn interactive_with_variables_orders_mode_before_runtime_state() {
     let sections = dynamic_sections(&DynamicContext {
         mode: PromptMode::Interactive,
-        sandbox: true,
-        variables: Vec::new(),
+        variables: vec!["TOKEN".to_string()],
     });
-    assert_eq!(names(&sections), vec!["language", "sandbox"]);
+    assert_eq!(names(&sections), vec!["language", "variables"]);
 }
 
 #[test]

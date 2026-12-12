@@ -6,9 +6,32 @@
 //! dropping the unfinished work.
 
 use crate::types::AgentMessage;
+use crate::types::InputSource;
 use crate::types::Message;
 
 pub(super) const STEER_NOTICE_KIND: &str = "steer_notice";
+
+/// Mirror agy's `prehooks.shouldFrameSteer`: frame steering ONLY when a genuine
+/// user-authored message (not purely runtime notices) arrived while an
+/// unfinished foreground tool batch was in flight.
+pub(super) fn should_frame_steer(
+    messages: &[AgentMessage],
+    interrupted_foreground_tool_batch: bool,
+) -> bool {
+    if !interrupted_foreground_tool_batch {
+        return false;
+    }
+    messages.iter().any(|message| match message {
+        AgentMessage::Llm(Message::User { provenance, .. }) => {
+            !provenance.as_ref().is_some_and(|p| {
+                p.sources
+                    .iter()
+                    .all(|s| matches!(s, InputSource::Runtime { .. }))
+            })
+        }
+        _ => false,
+    })
+}
 
 const SYSTEM_MESSAGE_PREAMBLE: &str =
     "The following is a <SYSTEM_MESSAGE> not actually sent by the user. \
@@ -34,10 +57,7 @@ pub(super) fn frame(
     skipped_tool_calls: bool,
     has_active_steps: bool,
 ) -> Vec<AgentMessage> {
-    let has_user_message = messages
-        .iter()
-        .any(|message| matches!(message, AgentMessage::Llm(Message::User { .. })));
-    if has_user_message {
+    if should_frame_steer(&messages, true) {
         messages.push(AgentMessage::Llm(Message::runtime_user(
             notice_text(skipped_tool_calls, has_active_steps),
             STEER_NOTICE_KIND,

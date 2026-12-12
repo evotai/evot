@@ -733,16 +733,32 @@ async fn llm_summarize_propagates_cancellation() {
 #[test]
 fn summary_prompts_ask_for_a_short_merged_handoff() {
     let initial = prompt::format_initial("[User]: hi", None);
-    let update = prompt::format_update("[User]: more", "## Goal\nOld", None, false);
+    let update = prompt::format_update("[User]: more", "## 1. Task Overview\nOld", None, false);
     for text in [&initial, &update] {
-        assert!(text.contains("## Goal"));
-        assert!(text.contains("## Next Steps"));
-        assert!(text.contains("under 600 words"));
-        assert!(text.contains("Never narrate turn by turn"));
+        assert!(text.contains("## 1. Task Overview"));
+        assert!(text.contains("## 4. Errors & Fixes"));
+        assert!(text.contains("## 6. Next Steps"));
+        assert!(text.contains("## 7. Commitments & Constraints"));
+        assert!(text.contains("Be concise but complete"));
         assert!(!text.contains("Play-by-Play"));
     }
     assert!(update.contains("merging rather than appending"));
     assert!(update.contains("must not grow with each update"));
+}
+
+#[tokio::test]
+async fn llm_summarize_retries_with_feedback_on_empty_summary_output() {
+    let (result, captured) = summarize_capturing(base_input("[User]: fix the bug"), 4096, vec![
+        Reply::text("   "),
+        Reply::text("<summary>\n## 1. Task Overview\nFix the bug\n</summary>"),
+    ])
+    .await;
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => panic!("expected summary after validation retry, got {error:?}"),
+    };
+    assert!(output.summary.contains("Fix the bug"));
+    assert_eq!(captured.lock().len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

@@ -54,8 +54,6 @@ pub struct BashTool {
     pub deny_patterns: Vec<String>,
     /// Environment variables injected into every bash subprocess.
     pub envs: Vec<(String, String)>,
-    /// Directories the OS sandbox allows the child process to access.
-    pub sandbox_dirs: Option<Vec<PathBuf>>,
     process_manager: Arc<ProcessManager>,
     background_enabled: bool,
     foreground_wait: Option<Duration>,
@@ -76,7 +74,6 @@ impl Default for BashTool {
                 ":(){:|:&};:".into(),
             ],
             envs: Vec::new(),
-            sandbox_dirs: None,
             process_manager: Arc::new(ProcessManager::new()),
             background_enabled: false,
             foreground_wait: NO_FOREGROUND_WAIT,
@@ -106,11 +103,6 @@ impl BashTool {
 
     pub fn with_envs(mut self, envs: impl IntoIterator<Item = (String, String)>) -> Self {
         self.envs = envs.into_iter().collect();
-        self
-    }
-
-    pub fn with_sandbox_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
-        self.sandbox_dirs = Some(dirs);
         self
     }
 
@@ -299,12 +291,6 @@ impl AgentTool for BashTool {
         let output_dir = process_output_dir(&ctx);
         let mut command = Command::new("bash");
         command.arg("-c").arg(command_text);
-        if let Some(dirs) = &self.sandbox_dirs {
-            super::sandbox::wrap_command(&mut command, dirs)
-                .map_err(|error| ToolError::Failed(format!("Sandbox setup failed: {error}")))?;
-        }
-        // macOS sandbox wrapping replaces the Command. Set execution context
-        // afterwards so cwd and run-local temp variables survive the wrapper.
         command.current_dir(&cwd);
         if !self.envs.is_empty() {
             command.envs(self.envs.iter().map(|(key, value)| (key, value)));
@@ -368,7 +354,7 @@ impl AgentTool for BashTool {
                 .snapshot(&task_id)
                 .ok_or_else(|| ToolError::Failed(format!("Process task disappeared: {task_id}")))?;
             if snapshot.status.is_terminal() {
-                let result = format_terminal_result(snapshot, self.sandbox_dirs.is_some());
+                let result = format_terminal_result(snapshot);
                 self.process_manager.forget(&task_id);
                 return result;
             }
@@ -412,11 +398,7 @@ impl AgentTool for BashTool {
                         yield_time,
                     );
                 }
-                return completed_result(
-                    &self.process_manager,
-                    &task_id,
-                    self.sandbox_dirs.is_some(),
-                );
+                return completed_result(&self.process_manager, &task_id);
             }
 
             if let Some(limit) = yield_time.map(|limit| limit.min(timeout)) {
@@ -517,7 +499,7 @@ fn background_result(
         .map(|description| format!("Task: {description}\n"))
         .unwrap_or_default();
     let daemon_note = if snapshot.is_daemon {
-        "Mode: daemon (stays running in the background; stop explicitly with task_stop when no longer needed).\n"
+        "Mode: daemon (stays running in the background; stop explicitly with manage_task(action=\"kill\") when no longer needed).\n"
     } else {
         ""
     };
@@ -652,23 +634,16 @@ const BACKGROUND_GUIDANCE: &str = concat!(
     "Use manage_task(action=\"kill\") to terminate it.",
 );
 
-fn completed_result(
-    manager: &ProcessManager,
-    task_id: &str,
-    sandboxed: bool,
-) -> Result<ToolResult, ToolError> {
+fn completed_result(manager: &ProcessManager, task_id: &str) -> Result<ToolResult, ToolError> {
     let snapshot = manager
         .snapshot(task_id)
         .ok_or_else(|| ToolError::Failed(format!("Process task disappeared: {task_id}")))?;
-    let result = format_terminal_result(snapshot, sandboxed);
+    let result = format_terminal_result(snapshot);
     manager.forget(task_id);
     result
 }
 
-fn format_terminal_result(
-    snapshot: ProcessSnapshot,
-    sandboxed: bool,
-) -> Result<ToolResult, ToolError> {
+fn format_terminal_result(snapshot: ProcessSnapshot) -> Result<ToolResult, ToolError> {
     let exit_code = snapshot.exit_code.unwrap_or(-1);
     let display = tail_truncate(&truncate_long_lines(&snapshot.output)).0;
 
@@ -722,15 +697,6 @@ fn format_terminal_result(
     }
     if exit_code != 0 {
         output = format!("Exit code: {}\n{}", exit_code, output);
-    }
-    if sandboxed
-        && exit_code != 0
-        && (snapshot.output.contains("Operation not permitted")
-            || snapshot.output.contains("Permission denied"))
-    {
-        output.push_str(
-            "\n\n[Sandbox] This command failed due to OS-level sandbox restrictions. File access is limited to the allowed directories. Do not retry — the restriction is enforced by the kernel.",
-        );
     }
 
     let full_output_path = if was_truncated {

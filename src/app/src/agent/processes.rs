@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use evot_engine::tools::BackgroundReason;
+use evot_engine::tools::PersistedMessage;
 use evot_engine::tools::PersistedSchedule;
 use evot_engine::tools::ProcessManager;
 use evot_engine::tools::ProcessStatus;
@@ -27,10 +28,14 @@ const MAX_SESSION_PROCESS_MANAGERS: usize = 256;
 /// `ProcessRegistry` decoupled from concrete storage backends).
 pub type SessionScheduleSaver = Arc<dyn Fn(String, Vec<PersistedSchedule>) + Send + Sync>;
 
+/// Session-scoped persistence callback for undelivered bus messages.
+pub type SessionMessageSaver = Arc<dyn Fn(String, Vec<PersistedMessage>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct ProcessRegistry {
     managers: Mutex<HashMap<String, Arc<ProcessManager>>>,
     schedule_saver: Mutex<Option<SessionScheduleSaver>>,
+    message_saver: Mutex<Option<SessionMessageSaver>>,
     /// Sessions already restored from persisted schedules in this process.
     schedules_restored: Mutex<HashSet<String>>,
     /// Sessions already told which transcript-announced tasks died with a
@@ -78,6 +83,10 @@ impl ProcessRegistry {
         *self.schedule_saver.lock() = Some(saver);
     }
 
+    pub fn set_message_saver(&self, saver: SessionMessageSaver) {
+        *self.message_saver.lock() = Some(saver);
+    }
+
     pub fn get(&self, session_id: &str) -> Option<Arc<ProcessManager>> {
         self.managers.lock().get(session_id).cloned()
     }
@@ -117,6 +126,12 @@ impl ProcessRegistry {
             let sid = session_id.to_string();
             manager.set_schedule_persister(Arc::new(move |schedules| {
                 saver(sid.clone(), schedules);
+            }));
+        }
+        if let Some(saver) = self.message_saver.lock().clone() {
+            let sid = session_id.to_string();
+            manager.set_message_persister(Arc::new(move |messages| {
+                saver(sid.clone(), messages);
             }));
         }
         managers.insert(session_id.to_string(), manager.clone());

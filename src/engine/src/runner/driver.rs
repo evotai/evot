@@ -16,12 +16,13 @@ use super::compaction_check::CompactionCheckPhase;
 use super::compaction_check::CompactionRequestShape;
 use super::config::AgentLoopConfig;
 use super::config::ThinkingLevelFn;
-use super::doom_loop::DoomLoopDetector;
 use super::event_sink::EventSink;
+use super::hooks::drain_background_notifications;
+use super::hooks::HookDecision;
+use super::hooks::RunnerHooks;
+use super::hooks::StopHookFn;
 use super::llm_call::stream_assistant_response;
 use super::llm_call::AssistantStreamInput;
-use super::steer_framing;
-use super::thinking_only_guard::ThinkingOnlyGuard;
 use super::tool_exec::build_tool_definitions;
 use super::tool_exec::execute_tool_calls;
 use super::tool_exec::fail_tool_calls;
@@ -47,6 +48,7 @@ pub(crate) struct LoopProgress {
     pub(crate) live_thinking_level: Option<ThinkingLevelFn>,
     pub(crate) yield_before_request: tokio_util::sync::CancellationToken,
     pub(crate) check_context: bool,
+    pub(crate) stop_hooks: Vec<StopHookFn>,
 }
 
 pub(crate) struct AgentLoopOutcome {
@@ -206,6 +208,7 @@ async fn run_loop(
         live_thinking_level,
         yield_before_request,
         check_context,
+        stop_hooks,
     } = progress;
     let mut step_seq = initial_step_seq.unwrap_or(context.messages.len() as u64);
     if let Some(manager) = process_manager.as_ref() {
@@ -225,10 +228,7 @@ async fn run_loop(
             .map(|limits| Arc::new(parking_lot::Mutex::new(ExecutionTracker::new(limits))))
     });
     let idle_clock = tracker.as_ref().map(|tracker| tracker.lock().idle_clock());
-    let mut doom_detector = DoomLoopDetector::new(3);
-
-    let mut thinking_only_guard = ThinkingOnlyGuard::new();
-    let mut incomplete_steps_guard = super::incomplete_steps_guard::IncompleteStepsGuard::new();
+    let mut hooks = RunnerHooks::new(stop_hooks);
     let mut context_tracker = ContextTracker::new();
     if let Some(timestamp) = config
         .initial_compaction_state
@@ -364,7 +364,7 @@ async fn run_loop(
         let injected_count = pending.len();
         if !pending.is_empty() {
             for msg in pending.drain(..) {
-                incomplete_steps_guard.on_message(&msg);
+                hooks.on_message(&msg);
                 if matches!(msg, AgentMessage::Llm(Message::User { .. })) {
                     if let Some(controller) = compaction_controller.as_mut() {
                         controller.on_user_message();
@@ -564,10 +564,9 @@ async fn run_loop(
             }
         }
 
-        // Doom-loop detection: if the same tool batch repeats >= threshold
-        // times, skip execution and inject a steering message instead.
+        // PreTool hook: doom-loop detection.
         if has_tool_calls {
-            if let Some(intervention) = doom_detector.check(&tool_calls) {
+            if let Some(intervention) = hooks.pre_tool_check(&tool_calls) {
                 let mut tool_results = Vec::new();
                 for (id, name, args) in &tool_calls {
                     let result = skip_tool_call_doom_loop(id, name, args, tx).await;
@@ -659,15 +658,16 @@ async fn run_loop(
                     steering_after_tools = Some(steering);
                 }
             }
-            // Only frame steering that interrupted unfinished foreground tool
-            // work. If an `ends_turn` tool already settled the run, a queued
-            // message begins a fresh user turn without steer framing.
-            if !turn_settled {
-                let has_active_steps = crate::tools::has_active_steps(&context.messages);
-                steering_after_tools = steering_after_tools.map(|steering| {
-                    steer_framing::frame(steering, skipped_tool_calls, has_active_steps)
-                });
-            }
+            // PreInvocation steer framing: only frame steering that interrupted
+            // unfinished foreground tool work with a genuine user message.
+            steering_after_tools = steering_after_tools.map(|steering| {
+                hooks.frame_steering(
+                    steering,
+                    !turn_settled,
+                    skipped_tool_calls,
+                    &context.messages,
+                )
+            });
         }
 
         // Track turn for execution limits
@@ -764,15 +764,12 @@ async fn run_loop(
             .as_ref()
             .map(|f| f())
             .unwrap_or_default();
-        pending = if has_tool_calls && !turn_settled {
-            steer_framing::frame(
-                steering,
-                false,
-                crate::tools::has_active_steps(&context.messages),
-            )
-        } else {
-            steering
-        };
+        pending = hooks.frame_steering(
+            steering,
+            has_tool_calls && !turn_settled,
+            false,
+            &context.messages,
+        );
         if !pending.is_empty() || (has_tool_calls && !turn_settled) {
             if can_drain_bg {
                 pending.extend(drain_background_notifications(config));
@@ -780,61 +777,36 @@ async fn run_loop(
             continue;
         }
 
-        // A thinking-only response gets one internal nudge before the run
-        // is considered settled.
-        if let Some(nudge) = thinking_only_guard.check(&message, false) {
-            pending = vec![nudge];
-            continue;
-        }
-        // The nudges are spent and the model still returned only reasoning: a
-        // signature is replay state, not an answer. Ending here would report a
-        // successful run with nothing the user can see or act on.
-        if thinking_only_guard.exhausted() && super::thinking_only_guard::is_thinking_only(&message)
-        {
-            tx.send(AgentEvent::Error {
-                error: AgentErrorInfo {
-                    kind: AgentErrorKind::Runtime,
-                    message: "The model produced only internal reasoning and no visible \
-                              answer after retries. Retry the turn, or switch models."
-                        .into(),
-                },
-            })
-            .await
-            .ok();
-            break;
-        }
-
-        // Follow-ups and ready background notifications are part of the same run
-        // and must drain before the final assistant response is compacted.
-        let mut follow_ups = config
-            .get_follow_up_messages
-            .as_ref()
-            .map(|f| f())
-            .unwrap_or_default();
-        if can_drain_bg {
-            follow_ups.extend(drain_background_notifications(config));
-        }
-        if !follow_ups.is_empty() {
-            pending = follow_ups;
-            continue;
-        }
-
-        // Before ending the run cleanly, nudge once if an `update_steps`
-        // checklist still has unfinished entries while no agent background
-        // tasks/timers remain running to wake the session later.
-        if can_drain_bg && !turn_settled {
-            let has_running_bg = config
-                .has_running_background_tasks
-                .as_ref()
-                .is_some_and(|f| f());
-            if let Some(nudge) = incomplete_steps_guard.check(
-                &message,
-                &context.messages,
-                &context.tools,
-                has_running_bg,
-            ) {
-                pending = vec![nudge];
+        // PostInvocation hooks (ThinkingOnlyGuard + MessageContinueCheck).
+        match hooks.post_invocation_check(&message, config, can_drain_bg) {
+            HookDecision::Pass => {}
+            HookDecision::Inject(injected) => {
+                pending = injected;
                 continue;
+            }
+            HookDecision::Fail(error) => {
+                tx.send(AgentEvent::Error { error }).await.ok();
+                break;
+            }
+        }
+
+        // Stop hooks (IncompleteStepsGuard + custom stop hooks).
+        match hooks.stop_check(
+            &message,
+            &context.messages,
+            &context.tools,
+            config,
+            can_drain_bg,
+            turn_settled,
+        ) {
+            HookDecision::Pass => {}
+            HookDecision::Inject(injected) => {
+                pending = injected;
+                continue;
+            }
+            HookDecision::Fail(error) => {
+                tx.send(AgentEvent::Error { error }).await.ok();
+                break;
             }
         }
 
@@ -897,14 +869,6 @@ async fn run_loop(
     compaction_controller
         .map(|controller| controller.state().clone())
         .or_else(|| config.initial_compaction_state.clone())
-}
-
-fn drain_background_notifications(config: &AgentLoopConfig) -> Vec<AgentMessage> {
-    config
-        .get_background_notifications
-        .as_ref()
-        .map(|f| f())
-        .unwrap_or_default()
 }
 
 fn record_execution_turn(

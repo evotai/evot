@@ -83,7 +83,7 @@ where
     let files = ConfigFiles::for_config(&config)?.map(tokio::sync::Mutex::new);
     let server = Arc::new(Server {
         agent,
-        mcp_enabled: options.mode == crate::agent::ToolMode::Interactive && !config.sandbox.enabled,
+        mcp_enabled: options.mode == crate::agent::ToolMode::Interactive,
         config: RwLock::new(config),
         files,
         options,

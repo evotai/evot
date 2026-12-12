@@ -29,7 +29,6 @@ pub enum PromptMode {
 /// Runtime inputs that decide which dynamic sections apply this turn.
 pub struct DynamicContext {
     pub mode: PromptMode,
-    pub sandbox: bool,
     pub variables: Vec<String>,
 }
 
@@ -40,18 +39,6 @@ Use the language established by the user's requests and preferences. \
 Runtime notifications and tool output do not change that language. \
 Technical terms, code, identifiers, file paths, and command names stay \
 in their original form — never translate them.";
-
-/// Sandbox constraints. Active only when the agent runs sandboxed.
-const SANDBOX_SECTION: &str = "\
-# Sandbox Mode\n\
-You are running in a sandboxed environment with OS-level filesystem restrictions.\n\
-- File access is restricted to the project workspace and explicitly allowed directories.\n\
-- The user's home directory ($HOME) is NOT accessible except for allowed paths.\n\
-- Do NOT attempt to install packages (pip install, brew install, curl | sh, etc.) — \
-they will fail with \"Operation not permitted\".\n\
-- Do NOT retry commands that fail with permission errors — the restriction is \
-enforced by the kernel and cannot be bypassed.\n\
-- Use only tools and binaries already available on PATH.";
 
 fn variables_text(names: &[String]) -> String {
     format!(
@@ -75,15 +62,8 @@ pub fn dynamic_sections(ctx: &DynamicContext) -> Vec<Section> {
             text: LANGUAGE_SECTION.to_string(),
         }),
         PromptMode::Headless | PromptMode::Readonly => {}
-        // Sandbox rules and variable names only matter to a shell.
+        // Variable names only matter to a shell.
         PromptMode::Chat => return sections,
-    }
-
-    if ctx.sandbox {
-        sections.push(Section {
-            name: "sandbox",
-            text: SANDBOX_SECTION.to_string(),
-        });
     }
 
     if !ctx.variables.is_empty() {

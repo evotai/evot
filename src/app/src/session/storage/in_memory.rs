@@ -25,6 +25,7 @@ pub struct MemoryStorage {
     sessions: Mutex<HashMap<String, SessionMeta>>,
     entries: Mutex<Vec<TranscriptEntry>>,
     schedules: Mutex<HashMap<String, Vec<evot_engine::tools::PersistedSchedule>>>,
+    pending_messages: Mutex<HashMap<String, Vec<evot_engine::tools::PersistedMessage>>>,
 }
 
 impl Default for MemoryStorage {
@@ -39,6 +40,7 @@ impl MemoryStorage {
             sessions: Mutex::new(HashMap::new()),
             entries: Mutex::new(Vec::new()),
             schedules: Mutex::new(HashMap::new()),
+            pending_messages: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -275,6 +277,34 @@ impl Storage for MemoryStorage {
             map.remove(session_id);
         } else {
             map.insert(session_id.to_string(), schedules);
+        }
+        Ok(())
+    }
+
+    async fn load_pending_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedMessage>> {
+        let map = self
+            .pending_messages
+            .lock()
+            .map_err(|e| crate::base::error::EvotError::Store(e.to_string()))?;
+        Ok(map.get(session_id).cloned().unwrap_or_default())
+    }
+
+    async fn save_pending_messages(
+        &self,
+        session_id: &str,
+        messages: Vec<evot_engine::tools::PersistedMessage>,
+    ) -> Result<()> {
+        let mut map = self
+            .pending_messages
+            .lock()
+            .map_err(|e| crate::base::error::EvotError::Store(e.to_string()))?;
+        if messages.is_empty() {
+            map.remove(session_id);
+        } else {
+            map.insert(session_id.to_string(), messages);
         }
         Ok(())
     }

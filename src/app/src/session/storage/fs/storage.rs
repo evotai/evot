@@ -782,6 +782,47 @@ impl Storage for FsStorage {
         })
         .await
     }
+
+    async fn load_pending_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedMessage>> {
+        let path = self.session_dir(session_id)?.join("pending_messages.json");
+        match fs::read_to_string(&path).await {
+            Ok(content) => serde_json::from_str(&content).map_err(|error| {
+                EvotError::Store(format!(
+                    "parse pending messages {}: {error}",
+                    path.display()
+                ))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(EvotError::Io(error)),
+        }
+    }
+
+    async fn save_pending_messages(
+        &self,
+        session_id: &str,
+        messages: Vec<evot_engine::tools::PersistedMessage>,
+    ) -> Result<()> {
+        let dir = self.session_dir(session_id)?;
+        let path = dir.join("pending_messages.json");
+        if messages.is_empty() {
+            match fs::remove_file(&path).await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(EvotError::Io(error)),
+            }
+        }
+        let payload = serde_json::to_vec_pretty(&messages)
+            .map_err(|error| EvotError::Store(format!("serialize pending messages: {error}")))?;
+        blocking_io("pending messages writer", move |_| {
+            std::fs::create_dir_all(&dir)?;
+            crate::base::atomic_file::write_private_atomic(&path, &payload)?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 impl FsStorage {

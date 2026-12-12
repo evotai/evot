@@ -56,7 +56,21 @@ const CONCLUSION_MAX_CHARS: usize = 300;
 pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
     let mut requests = Vec::new();
     for msg in messages {
-        if let AgentMessage::Llm(Message::User { content, .. }) = msg {
+        if let AgentMessage::Llm(Message::User {
+            provenance,
+            content,
+            ..
+        }) = msg
+        {
+            // Skip purely runtime-injected user messages (background task
+            // notifications, tool availability notices, steer framing).
+            if provenance.as_ref().is_some_and(|p| {
+                p.sources
+                    .iter()
+                    .all(|s| matches!(s, InputSource::Runtime { .. }))
+            }) {
+                continue;
+            }
             let text: String = content
                 .iter()
                 .filter_map(|c| match c {
@@ -66,7 +80,12 @@ pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join(" ");
             let trimmed = text.trim();
-            if trimmed.is_empty() || trimmed.starts_with("[Context compacted") {
+            if trimmed.is_empty()
+                || trimmed.starts_with("[Context compacted")
+                || trimmed.starts_with(super::config::COMPACT_SUMMARY_PREFIX.trim())
+                || trimmed.starts_with("<task-notification>")
+                || trimmed.starts_with("<system-reminder>")
+            {
                 continue;
             }
             let short = if trimmed.len() > ANCHOR_MAX_CHARS {
@@ -77,10 +96,39 @@ pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
             } else {
                 trimmed.to_string()
             };
-            requests.push(short);
+            if requests.last().map(String::as_str) != Some(short.as_str()) {
+                requests.push(short);
+            }
         }
     }
     requests
+}
+
+/// Deterministic verbatim user objectives section appended across compaction
+/// boundaries (aligned with agy's `CaptureUserRequests` / `# USER Objective:`).
+/// Keeps the original opening objective plus the latest distinct user requests
+/// so repeated LLM summarization cannot paraphrase away core requirements.
+pub fn format_user_objectives_snapshot(state: &CompactionState) -> Option<String> {
+    if state.completed_requests.is_empty() {
+        return None;
+    }
+    let total = state.completed_requests.len();
+    let mut picked: Vec<&str> = Vec::new();
+    // Always preserve the opening objective, plus up to the 5 most recent
+    // distinct user requests.
+    picked.push(state.completed_requests[0].as_str());
+    let tail_start = total.saturating_sub(5).max(1);
+    for req in &state.completed_requests[tail_start..] {
+        if !picked.contains(&req.as_str()) {
+            picked.push(req.as_str());
+        }
+    }
+    let mut out = String::from("# User Objectives (Verbatim)\n");
+    for (i, req) in picked.iter().enumerate() {
+        out.push_str(&format!("{}. {req}\n", i + 1));
+    }
+    out.pop();
+    Some(out)
 }
 
 pub fn extract_file_ops(

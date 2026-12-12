@@ -1,7 +1,5 @@
 //! Tool-set construction: engine-owned built-ins plus host-delegated tools.
 
-use std::path::PathBuf;
-
 use evot_engine::host::HostTool;
 use evot_engine::host::HostToolSpec;
 use evot_engine::host::SharedHost;
@@ -39,7 +37,6 @@ impl HostTools {
 
 fn build_bash_tool(
     envs: Vec<(String, String)>,
-    sandbox_dirs: Option<Vec<PathBuf>>,
     process_manager: Option<std::sync::Arc<ProcessManager>>,
     interactive: bool,
 ) -> Box<dyn evot_engine::AgentTool> {
@@ -52,9 +49,6 @@ fn build_bash_tool(
             bash = bash.with_foreground_wait(std::time::Duration::from_secs(10));
         }
     }
-    if let Some(dirs) = sandbox_dirs {
-        bash = bash.with_sandbox_dirs(dirs);
-    }
     Box::new(bash)
 }
 
@@ -65,9 +59,8 @@ fn build_bash_tool(
 pub(crate) fn build_tools(
     policy: RunPolicy,
     envs: Vec<(String, String)>,
-    allow_bash: bool,
-    sandbox_dirs: Option<Vec<PathBuf>>,
     process_manager: Option<std::sync::Arc<ProcessManager>>,
+    session_dir: Option<&std::path::Path>,
     host_tools: Option<HostTools>,
 ) -> Vec<Box<dyn evot_engine::AgentTool>> {
     if policy.tools == ToolAccess::None {
@@ -75,12 +68,16 @@ pub(crate) fn build_tools(
     }
     if policy.tools == ToolAccess::Readonly {
         // Read-only mode: read + structured search, no mutation or shell.
-        return vec![
+        let mut readonly: Vec<Box<dyn evot_engine::AgentTool>> = vec![
             Box::new(ReadFileTool::default()),
             Box::new(GrepTool::new()),
             Box::new(GlobTool::new()),
             Box::new(SearchTool::new()),
         ];
+        if let Some(dir) = session_dir {
+            readonly.push(Box::new(SearchTranscriptTool::new(dir.to_path_buf())));
+        }
+        return readonly;
     }
 
     let mut t: Vec<Box<dyn evot_engine::AgentTool>> = Vec::new();
@@ -91,18 +88,15 @@ pub(crate) fn build_tools(
     // available in Readonly mode above, which has no shell.
     t.push(Box::new(ReadFileTool::default()));
 
-    if allow_bash {
-        let background_enabled = policy.background_processes && process_manager.is_some();
-        t.push(build_bash_tool(
-            envs,
-            sandbox_dirs,
-            process_manager.clone().filter(|_| background_enabled),
-            policy.host_tools && host_tools.is_some(),
-        ));
-        if let Some(process_manager) = process_manager.filter(|_| background_enabled) {
-            t.push(Box::new(ManageTaskTool::new(process_manager.clone())));
-            t.push(Box::new(ScheduleTool::new(process_manager)));
-        }
+    let background_enabled = policy.background_processes && process_manager.is_some();
+    t.push(build_bash_tool(
+        envs,
+        process_manager.clone().filter(|_| background_enabled),
+        policy.host_tools && host_tools.is_some(),
+    ));
+    if let Some(process_manager) = process_manager.filter(|_| background_enabled) {
+        t.push(Box::new(ManageTaskTool::new(process_manager.clone())));
+        t.push(Box::new(ScheduleTool::new(process_manager)));
     }
 
     t.push(Box::new(EditFileTool::new()));
@@ -112,6 +106,9 @@ pub(crate) fn build_tools(
     // comes from each call's own `activity` phrase.
     if policy.background_processes {
         t.push(Box::new(UpdateStepsTool::new()));
+    }
+    if let Some(dir) = session_dir {
+        t.push(Box::new(SearchTranscriptTool::new(dir.to_path_buf())));
     }
 
     // evot-specific tools, appended after the pi-aligned core set.

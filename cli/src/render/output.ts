@@ -32,9 +32,10 @@ function toolGlyph(name: string): ToolGlyph {
   switch (name.toLowerCase()) {
     case 'bash': return { icon: '⌘' }
     case 'read': case 'read_code': return { icon: '◫' }
-    case 'grep': case 'glob': case 'find': case 'search': case 'session_search': return { icon: '⌕' }
+    case 'grep': case 'glob': case 'find': case 'search': case 'session_search': case 'search_transcript': return { icon: '⌕' }
     case 'web_fetch': case 'webfetch': return { icon: '⊕' }
     case 'edit': case 'file_edit': case 'write': case 'file_write': return { icon: '✎' }
+    case 'invoke_subagent': case 'invokesubagent': case 'manage_subagents': case 'managesubagents': return { icon: '◇' }
     // Background task tools act on a shell, so they share the bash glyph
     // family rather than falling through to the anonymous `·`.
     case 'manage_task': case 'managetask': return { icon: '◷' }
@@ -63,6 +64,9 @@ function toolDisplayName(name: string): string {
     case 'update_steps': case 'updatesteps': return 'update steps'
     case 'update_focus': case 'updatefocus': return 'update focus'
     case 'session_search': return 'search sessions'
+    case 'search_transcript': return 'search transcript'
+    case 'invoke_subagent': case 'invokesubagent': return 'invoke subagent'
+    case 'manage_subagents': case 'managesubagents': return 'manage subagents'
     case 'sandbox_propose': return 'create sandbox'
     case 'sandbox_delete': return 'delete sandbox'
     default: return name
@@ -725,6 +729,9 @@ function runningStatusParts(name: string, args: Record<string, unknown>): string
     }
   }
   if (n === 'schedule') return ['scheduling']
+  if (n === 'search_transcript') return ['searching transcript']
+  if (n === 'invoke_subagent' || n === 'invokesubagent') return ['spawning subagent']
+  if (n === 'manage_subagents' || n === 'managesubagents') return ['managing subagents']
   if (n === 'task_output' || n === 'taskoutput') {
     // `block` defaults to true, matching the engine's `is_none_or`.
     const blocking = args?.block !== false

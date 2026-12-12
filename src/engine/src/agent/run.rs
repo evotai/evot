@@ -120,6 +120,7 @@ impl Agent {
             live_thinking_level: self.live_thinking_level.clone(),
             yield_before_request: self.yield_before_request.clone(),
             check_context: matches!(&kind, RunKind::Continue),
+            stop_hooks: Vec::new(),
         };
 
         let handle = tokio::spawn(async move {
@@ -240,11 +241,31 @@ impl Agent {
                 std::sync::Arc::new(move || manager.has_running_agent_tasks())
                     as crate::runner::HasRunningTasksFn
             }),
-            compaction_auxiliary_snapshot: self.process_manager.clone().map(|manager| {
-                std::sync::Arc::new(move |_: &[AgentMessage]| {
-                    manager.format_running_tasks_snapshot()
-                }) as crate::context::AuxiliarySnapshotFn
-            }),
+            compaction_auxiliary_snapshot: {
+                let manager = self.process_manager.clone();
+                let session_dir = self.spill.as_ref().and_then(|spill| {
+                    spill
+                        .path_for_key("probe")
+                        .parent()?
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                });
+                if manager.is_some() || session_dir.is_some() {
+                    Some(std::sync::Arc::new(move |_: &[AgentMessage]| {
+                        crate::context::combine_auxiliary_sections([
+                            manager
+                                .as_ref()
+                                .and_then(|m| m.format_running_tasks_snapshot()),
+                            session_dir
+                                .as_deref()
+                                .map(crate::tools::format_conversation_logs_snapshot),
+                        ])
+                    })
+                        as crate::context::AuxiliarySnapshotFn)
+                } else {
+                    None
+                }
+            },
             before_turn: self.before_turn.clone(),
             after_turn: self.after_turn.clone(),
             spill: self.spill.clone(),

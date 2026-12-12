@@ -142,7 +142,17 @@ async fn auto_compaction_persists_structured_compact_item() -> TestResult {
             _ => None,
         })
         .ok_or_else(|| std::io::Error::other("missing structured compact item"))?;
-    assert_eq!(compact.0, "AUTO SUMMARY FROM LLM");
+    assert!(
+        compact.0.starts_with("AUTO SUMMARY FROM LLM"),
+        "{}",
+        compact.0
+    );
+    assert!(
+        compact.0.contains("# User Objectives (Verbatim)"),
+        "{}",
+        compact.0
+    );
+    assert!(compact.0.contains("# Conversation Logs"), "{}", compact.0);
     assert!(!compact.1.is_empty());
     assert!(!compact.2.is_empty());
     assert_eq!(

@@ -4,6 +4,7 @@ mod driver;
 pub(crate) mod event_sink;
 
 pub(crate) mod doom_loop;
+pub mod hooks;
 mod incomplete_steps_guard;
 mod llm_call;
 mod steer_framing;
@@ -25,4 +26,6 @@ pub use driver::agent_loop_continue;
 pub(crate) use driver::agent_loop_continue_with_state;
 pub(crate) use driver::agent_loop_with_state;
 pub(crate) use driver::LoopProgress;
+pub use hooks::StopHookContext;
+pub use hooks::StopHookFn;
 pub use thinking_only_guard::ThinkingOnlyGuard;

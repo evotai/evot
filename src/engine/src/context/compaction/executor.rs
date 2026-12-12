@@ -115,12 +115,25 @@ pub async fn execute_with_contexts(
         return ExecutionResult::Skipped(messages);
     }
 
-    // Step 3: assemble the summary and retained tail without replay repairs.
+    // Step 3: build cumulative cross-compaction state first so deterministic
+    // verbatim user objectives can ride into the auxiliary context for LLM
+    // summaries without duplicating emergency fallback's built-in request list
+    // or polluting `last_summary` used for chained updates.
+    let mut state = memory::build_state(evicted, turn_prefix, prev_state);
+    let verbatim_objectives = (!result.used_fallback)
+        .then(|| memory::format_user_objectives_snapshot(&state))
+        .flatten();
+    let combined_aux =
+        super::config::combine_auxiliary_sections([verbatim_objectives, options.auxiliary_context]);
+
+    // Assemble the summary and retained tail without replay repairs.
     // These messages can be persisted in a compact snapshot. Missing-outcome
     // placeholders and failed-turn filtering belong only to the outgoing view.
     // The context message carries the same framing as a manual `/compact`.
-    let final_summary =
-        super::config::append_auxiliary_context(&result.text, options.auxiliary_context.as_deref());
+    let final_summary = super::config::truncate_summary(
+        &super::config::append_auxiliary_context(&result.text, combined_aux.as_deref()),
+        config.summary_max_bytes(),
+    );
     let summary_text = super::config::compact_summary_text(&final_summary);
     let summary_message = AgentMessage::Llm(Message::User {
         provenance: None,
@@ -133,10 +146,9 @@ pub async fn execute_with_contexts(
     rebuilt.push(summary_message);
     rebuilt.extend_from_slice(&messages[plan.first_kept..]);
 
-    // Step 4: cross-compaction state. Keep the un-augmented summary for chaining
-    // so stale live-task snapshots do not accumulate across compactions, while
-    // storing the exact rendered context message so dedupe matches verbatim.
-    let mut state = memory::build_state(evicted, turn_prefix, prev_state);
+    // Step 4: keep the un-augmented summary for chaining so stale live-task
+    // snapshots do not accumulate across compactions, while storing the exact
+    // rendered context message so dedupe matches verbatim.
     state.last_summary = Some(result.text);
     state.context_summary_message = Some(summary_text);
 

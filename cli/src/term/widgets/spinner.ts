@@ -96,12 +96,14 @@ export function compactionToolName(phase: string | null, activity?: string | nul
 export function toolActionLabel(toolName: string): string {
   switch (toolName.toLowerCase()) {
     case 'read': case 'read_code': return 'Reading'
-    case 'grep': case 'glob': case 'find': case 'search': case 'semantic_code_search': return 'Searching'
+    case 'grep': case 'glob': case 'find': case 'search': case 'semantic_code_search': case 'search_transcript': return 'Searching'
     case 'edit': case 'file_edit': return 'Applying changes'
     case 'write': case 'file_write': return 'Writing file'
     case 'bash': return 'Running command'
     case 'manage_task': case 'managetask': return 'Managing task'
     case 'schedule': return 'Scheduling'
+    case 'invoke_subagent': case 'invokesubagent': return 'Spawning subagent'
+    case 'manage_subagents': case 'managesubagents': return 'Managing subagents'
     case 'web_fetch': case 'webfetch': return 'Fetching'
     case 'skill': return 'Loading skill'
     case 'compact': return 'Compacting'

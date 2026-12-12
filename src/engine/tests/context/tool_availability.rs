@@ -206,3 +206,55 @@ fn historical_names_are_quoted_as_data() {
     };
     assert!(reminder_text(&reminder).contains("[\"old\\\"\\ntool\"]"));
 }
+
+#[test]
+fn superseded_legacy_background_tools_are_covered_by_manage_task_and_schedule() {
+    let history = vec![calls(&[
+        "task_output",
+        "task_list",
+        "task_stop",
+        "task_send_input",
+        "schedule_timer",
+    ])];
+    assert!(tool_availability_reminder(&history, &tools(&["manage_task", "schedule"])).is_none());
+    // Without manage_task/schedule (e.g. Readonly mode), they are still flagged.
+    assert!(tool_availability_reminder(&history, &tools(&["read"])).is_some());
+}
+
+#[test]
+fn runtime_availability_and_mcdi_notices_merge_into_preceding_tool_result() {
+    use evotengine::context::format_system_instruction_update;
+    use evotengine::context::merge_runtime_notices_into_preceding_tool_result;
+
+    let tr = Message::ToolResult {
+        tool_call_id: "c1".into(),
+        tool_name: "bash".into(),
+        content: vec![Content::Text {
+            text: "command output".into(),
+        }],
+        is_error: false,
+        timestamp: 1,
+        retention: Default::default(),
+    };
+    let Some(reminder) = tool_availability_reminder(&[calls(&["OldTool"])], &tools(&["bash"]))
+    else {
+        panic!("reminder expected for removed OldTool");
+    };
+    let update = format_system_instruction_update("directory_rules", "Use cargo nextest.");
+
+    let merged = merge_runtime_notices_into_preceding_tool_result(vec![tr, reminder, update]);
+    assert_eq!(merged.len(), 1);
+    let Message::ToolResult { content, .. } = &merged[0] else {
+        panic!("expected merged ToolResult");
+    };
+    let joined: String = content
+        .iter()
+        .filter_map(|b| match b {
+            Content::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(joined.contains("command output"));
+    assert!(joined.contains("OldTool"));
+    assert!(joined.contains("<system_instruction_update kind=\"directory_rules\">"));
+}

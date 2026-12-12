@@ -268,41 +268,9 @@ export interface StepTrayWindow {
 }
 
 /**
- * Exact agy `(*stepTray).windowRange`:
- * - <= 7 steps: display all `[0, len)`.
- * - > 7 steps (up to 12): center a ~6-row sliding window around the first
- *   `in_progress` step index `cur`:
- *     - `cur - 2 < 2`      -> `[0, 6)`
- *     - `cur + 3 > len - 2` -> `[len - 6, len)`
- *     - otherwise           -> `[cur - 2, cur + 3)`
+ * Display every step in the checklist without folding behind `⋮ N more` so the
+ * user always has full visibility into all tasks (capped at `MAX_STEPS = 12`).
  */
 export function stepTrayWindowRange(steps: readonly StepItem[]): StepTrayWindow {
-  const len = steps.length
-  if (len <= 7) {
-    return { start: 0, end: len, earlier: 0, more: 0 }
-  }
-  let cur = steps.findIndex(step => step.status === 'in_progress')
-  if (cur < 0) {
-    // No step currently in_progress: anchor on the first pending/failed step, else tail.
-    cur = steps.findIndex(step => step.status === 'pending' || step.status === 'failed')
-    if (cur < 0) cur = len - 1
-  }
-  let start: number
-  let end: number
-  if (cur - 2 < 2) {
-    start = 0
-    end = Math.min(6, len)
-  } else if (cur + 3 > len - 2) {
-    start = Math.max(0, len - 6)
-    end = len
-  } else {
-    start = cur - 2
-    end = Math.min(len, cur + 3)
-  }
-  return {
-    start,
-    end,
-    earlier: start,
-    more: Math.max(0, len - end),
-  }
+  return { start: 0, end: steps.length, earlier: 0, more: 0 }
 }

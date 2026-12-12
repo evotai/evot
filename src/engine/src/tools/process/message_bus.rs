@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use serde::Deserialize;
+use serde::Serialize;
 use tokio::sync::broadcast;
 use tokio::sync::Notify;
 
@@ -22,7 +24,8 @@ use super::types::TimerCondition;
 const SENDER_BROADCAST_CAPACITY: usize = 64;
 
 /// When a queued message may enter model context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum DeliveryPolicy {
     /// Eligible right before the next LLM call (including between tool batches).
     NextInvocation,
@@ -31,12 +34,37 @@ pub(super) enum DeliveryPolicy {
 }
 
 /// Relative ordering applied stably when draining a batch of messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum NotificationPriority {
     Failure = 0,
     Normal = 1,
     Advisory = 2,
 }
+
+/// Serializable snapshot of an undelivered bus message so queued async
+/// notifications survive process restarts without losing context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedMessage {
+    pub sender_id: String,
+    pub text: String,
+    pub wakes_agent: bool,
+    #[serde(default = "default_mid_turn")]
+    pub mid_turn_eligible: bool,
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default)]
+    pub marks_sender_claimed: bool,
+    #[serde(default)]
+    pub triggers_early_cancel: bool,
+}
+
+fn default_mid_turn() -> bool {
+    true
+}
+
+/// Callback invoked whenever the undelivered message queue changes.
+pub type MessagePersister = Arc<dyn Fn(Vec<PersistedMessage>) + Send + Sync>;
 
 pub(super) struct BusMessage {
     pub(super) seq: u64,
@@ -72,6 +100,7 @@ pub(super) struct SessionMessageBus {
     mid_turn_wake_seq: AtomicU64,
     wake_notify: Arc<Notify>,
     messages: Mutex<Vec<BusMessage>>,
+    persister: Mutex<Option<MessagePersister>>,
     sender_tx: broadcast::Sender<String>,
     closed: AtomicBool,
 }
@@ -84,9 +113,84 @@ impl SessionMessageBus {
             mid_turn_wake_seq: AtomicU64::new(0),
             wake_notify: Arc::new(Notify::new()),
             messages: Mutex::new(Vec::new()),
+            persister: Mutex::new(None),
             sender_tx,
             closed: AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn set_persister(&self, persister: MessagePersister) {
+        *self.persister.lock() = Some(persister);
+        self.sync_persisted();
+    }
+
+    pub(super) fn snapshot_persisted(&self) -> Vec<PersistedMessage> {
+        self.messages
+            .lock()
+            .iter()
+            .map(|msg| PersistedMessage {
+                sender_id: msg.sender_id.clone(),
+                text: msg.text.clone(),
+                wakes_agent: msg.wakes_agent,
+                mid_turn_eligible: msg.delivery == DeliveryPolicy::NextInvocation,
+                priority: msg.priority as u8,
+                marks_sender_claimed: msg.marks_sender_claimed,
+                triggers_early_cancel: msg.triggers_early_cancel,
+            })
+            .collect()
+    }
+
+    pub(super) fn restore(&self, items: Vec<PersistedMessage>) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let mut restored = 0usize;
+        let mut wake_mid_turn = false;
+        {
+            let mut guard = self.messages.lock();
+            for item in items {
+                if item.text.trim().is_empty() {
+                    continue;
+                }
+                let seq = self.next_seq.fetch_add(1, Ordering::AcqRel);
+                let delivery = if item.mid_turn_eligible {
+                    DeliveryPolicy::NextInvocation
+                } else {
+                    DeliveryPolicy::WhenIdle
+                };
+                let priority = match item.priority {
+                    0 => NotificationPriority::Failure,
+                    2 => NotificationPriority::Advisory,
+                    _ => NotificationPriority::Normal,
+                };
+                if item.wakes_agent && delivery == DeliveryPolicy::NextInvocation {
+                    wake_mid_turn = true;
+                }
+                guard.push(BusMessage {
+                    seq,
+                    sender_id: item.sender_id,
+                    text: item.text,
+                    wakes_agent: item.wakes_agent,
+                    delivery,
+                    priority,
+                    leased: false,
+                    marks_sender_claimed: item.marks_sender_claimed,
+                    triggers_early_cancel: item.triggers_early_cancel,
+                });
+                restored += 1;
+            }
+        }
+        if restored > 0 {
+            self.signal_wake(wake_mid_turn);
+        }
+        restored
+    }
+
+    fn sync_persisted(&self) {
+        let Some(persister) = self.persister.lock().clone() else {
+            return;
+        };
+        persister(self.snapshot_persisted());
     }
 
     pub(super) fn close(&self) {
@@ -133,6 +237,7 @@ impl SessionMessageBus {
         if let Some(sender_id) = cancel_sender {
             let _ = self.sender_tx.send(sender_id);
         }
+        self.sync_persisted();
         self.signal_wake(mid_turn);
         seq
     }
@@ -166,6 +271,7 @@ impl SessionMessageBus {
         if let Some(sender_id) = cancel_sender {
             let _ = self.sender_tx.send(sender_id);
         }
+        self.sync_persisted();
         self.signal_wake(mid_turn);
         true
     }
@@ -190,12 +296,14 @@ impl SessionMessageBus {
 
     pub(super) fn retain<F: FnMut(&BusMessage) -> bool>(&self, f: F) {
         self.messages.lock().retain(f);
+        self.sync_persisted();
     }
 
     pub(super) fn remove_sender(&self, sender_id: &str) {
         self.messages
             .lock()
             .retain(|msg| msg.sender_id != sender_id);
+        self.sync_persisted();
     }
 
     pub(super) fn has_other_mid_turn_wake(&self, excluded_sender_id: &str) -> bool {
@@ -343,6 +451,7 @@ impl NotificationLease {
             *guard = remaining;
             acked
         };
+        self.bus.sync_persisted();
         if !claimed.is_empty() {
             (self.on_claimed)(&claimed);
         }

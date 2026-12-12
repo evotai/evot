@@ -30,7 +30,12 @@ use super::cron::CronSchedule;
 use super::idle_nudger::default_idle_nudge_duration;
 use super::idle_nudger::spawn_idle_nudge;
 use super::idle_nudger::DEFAULT_INPUT_PROMPT_QUIET;
+use super::message_bus::DeliveryPolicy;
+use super::message_bus::MessagePersister;
 use super::message_bus::NotificationLease;
+use super::message_bus::NotificationPriority;
+use super::message_bus::PersistedMessage;
+use super::message_bus::PublishMessage;
 use super::message_bus::SessionMessageBus;
 use super::notifications::format_remaining_tasks_block;
 use super::notifications::notification_command;
@@ -93,6 +98,7 @@ pub(super) struct ProcessManagerInner {
     pub(super) bus: Arc<SessionMessageBus>,
     pub(super) tasks: RwLock<HashMap<String, Arc<ProcessTask>>>,
     pub(super) schedules: RwLock<HashMap<String, Arc<ScheduleTask>>>,
+    pub(super) external_senders: RwLock<HashMap<String, String>>,
     tombstones: Mutex<VecDeque<ProcessTombstone>>,
     schedule_persister: RwLock<Option<SchedulePersister>>,
     pub(super) idle_nudge_duration: Mutex<Option<Duration>>,
@@ -155,6 +161,7 @@ impl ProcessManager {
                 bus: SessionMessageBus::new(),
                 tasks: RwLock::new(HashMap::new()),
                 schedules: RwLock::new(HashMap::new()),
+                external_senders: RwLock::new(HashMap::new()),
                 tombstones: Mutex::new(VecDeque::new()),
                 schedule_persister: RwLock::new(None),
                 idle_nudge_duration: Mutex::new(default_idle_nudge_duration()),
@@ -168,6 +175,57 @@ impl ProcessManager {
 
     pub fn set_schedule_persister(&self, persister: SchedulePersister) {
         *self.inner.schedule_persister.write() = Some(persister);
+    }
+
+    pub fn set_message_persister(&self, persister: MessagePersister) {
+        self.inner.bus.set_persister(persister);
+    }
+
+    pub fn pending_persisted_messages(&self) -> Vec<PersistedMessage> {
+        self.inner.bus.snapshot_persisted()
+    }
+
+    pub fn restore_pending_messages(&self, items: Vec<PersistedMessage>) -> usize {
+        self.inner.bus.restore(items)
+    }
+
+    /// Register an external active async sender (e.g. a spawned subagent) so
+    /// `has_running_agent_tasks`, `schedule(cancel_on=...)`, and compaction
+    /// snapshots stay aware of it.
+    pub fn register_external_sender(
+        &self,
+        sender_id: impl Into<String>,
+        description: impl Into<String>,
+    ) {
+        self.inner
+            .external_senders
+            .write()
+            .insert(sender_id.into(), description.into());
+    }
+
+    pub fn unregister_external_sender(&self, sender_id: &str) {
+        self.inner.external_senders.write().remove(sender_id);
+    }
+
+    /// Publish an external async completion/report (e.g. from a spawned
+    /// subagent) onto the unified session message bus, waking the parent
+    /// session and triggering any matching `schedule(cancel_on=...)` timers.
+    pub fn publish_external_notification(
+        &self,
+        sender_id: impl Into<String>,
+        text: String,
+        wakes_agent: bool,
+        triggers_early_cancel: bool,
+    ) {
+        self.inner.bus.publish(PublishMessage {
+            sender_id: sender_id.into(),
+            text,
+            wakes_agent,
+            delivery: DeliveryPolicy::NextInvocation,
+            priority: NotificationPriority::Normal,
+            marks_sender_claimed: false,
+            triggers_early_cancel,
+        });
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -811,6 +869,9 @@ impl ProcessManager {
             TimerCondition::TaskId(raw_id) => {
                 let local = validate_session_scope(&raw_id, self.inner.session_id.as_deref())
                     .map_err(ToolError::Failed)?;
+                if self.inner.external_senders.read().contains_key(local) {
+                    return Ok(TimerCondition::TaskId(local.to_string()));
+                }
                 let tasks = self.inner.tasks.read();
                 let resolved_task = if let Some(exact) = tasks.get(local) {
                     Some(Arc::clone(exact))
@@ -981,6 +1042,7 @@ impl ProcessManager {
                 )
         });
         has_shell
+            || !self.inner.external_senders.read().is_empty()
             || self
                 .inner
                 .schedules
@@ -1445,75 +1507,154 @@ impl ProcessManager {
         running
     }
 
+    fn recent_terminal_agent_summaries(&self, limit: usize) -> Vec<ProcessSummary> {
+        let mut terminal: Vec<ProcessSummary> = self
+            .inner
+            .tasks
+            .read()
+            .values()
+            .filter_map(|task| {
+                let summary = task.summary();
+                (summary.origin == TaskOrigin::Agent && summary.status.is_terminal())
+                    .then_some(summary)
+            })
+            .collect();
+        terminal.extend(self.inner.schedules.read().values().filter_map(|schedule| {
+            let summary = schedule.summary();
+            summary.status.is_terminal().then_some(summary)
+        }));
+        terminal.sort_by(|a, b| {
+            b.started_at_ms
+                .cmp(&a.started_at_ms)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        terminal.truncate(limit);
+        terminal
+    }
+
     pub fn format_running_tasks_snapshot(&self) -> Option<String> {
+        const MAX_RECENT_TERMINAL_TASKS: usize = 5;
         let running = self.running_agent_summaries();
-        if running.is_empty() {
+        let recent_terminal = self.recent_terminal_agent_summaries(MAX_RECENT_TERMINAL_TASKS);
+        let active_subagents: Vec<(String, String)> = self
+            .inner
+            .external_senders
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if running.is_empty() && recent_terminal.is_empty() && active_subagents.is_empty() {
             return None;
         }
         let now = now_epoch_ms();
-        let mut out = String::from(
-            "# Running Background Tasks\n\n\
-             These background tasks and schedules are still running in this session. \
-             Do not treat them as finished until a completion `<task-notification>` \
-             arrives (or inspect them with `manage_task`).\n\n",
-        );
-        for summary in &running {
-            let entry = match summary.kind {
-                TaskKind::Timer => {
-                    let remaining_ms = summary
-                        .next_fire_at_ms
-                        .map(|at| at.saturating_sub(now))
-                        .unwrap_or_else(|| {
-                            summary
-                                .timer_duration
-                                .map(|d| d.saturating_sub(summary.elapsed).as_millis() as u64)
-                                .unwrap_or(0)
-                        });
-                    serde_json::json!({
+        let mut sections = Vec::new();
+        if !running.is_empty() {
+            let mut out = String::from(
+                "# Running Background Tasks\n\n\
+                 These background tasks and schedules are still running in this session. \
+                 Do not treat them as finished until a completion `<task-notification>` \
+                 arrives (or inspect them with `manage_task`).\n\n",
+            );
+            for summary in &running {
+                let entry = match summary.kind {
+                    TaskKind::Timer => {
+                        let remaining_ms = summary
+                            .next_fire_at_ms
+                            .map(|at| at.saturating_sub(now))
+                            .unwrap_or_else(|| {
+                                summary
+                                    .timer_duration
+                                    .map(|d| d.saturating_sub(summary.elapsed).as_millis() as u64)
+                                    .unwrap_or(0)
+                            });
+                        serde_json::json!({
+                            "task_id": summary.task_id,
+                            "kind": "timer",
+                            "status": summary.status.as_str(),
+                            "label": notification_command(&summary.command),
+                            "remaining_ms": remaining_ms,
+                            "cancel_on": summary.timer_condition.as_deref().unwrap_or("never"),
+                            "prompt": summary.timer_prompt.as_deref().map(notification_command).unwrap_or_default(),
+                        })
+                    }
+                    TaskKind::Cron => {
+                        let next_in_ms = summary
+                            .next_fire_at_ms
+                            .map(|at| at.saturating_sub(now))
+                            .unwrap_or(0);
+                        serde_json::json!({
+                            "task_id": summary.task_id,
+                            "kind": "cron",
+                            "status": summary.status.as_str(),
+                            "is_daemon": summary.is_daemon,
+                            "cron": summary.cron_expression.as_deref().unwrap_or(""),
+                            "next_in_ms": next_in_ms,
+                            "iterations": summary.cron_iterations.unwrap_or(0),
+                            "max_iterations": summary.cron_max_iterations,
+                            "prompt": summary.timer_prompt.as_deref().map(notification_command).unwrap_or_default(),
+                        })
+                    }
+                    TaskKind::Shell => serde_json::json!({
                         "task_id": summary.task_id,
-                        "kind": "timer",
-                        "status": summary.status.as_str(),
-                        "label": notification_command(&summary.command),
-                        "remaining_ms": remaining_ms,
-                        "cancel_on": summary.timer_condition.as_deref().unwrap_or("never"),
-                        "prompt": summary.timer_prompt.as_deref().map(notification_command).unwrap_or_default(),
-                    })
-                }
-                TaskKind::Cron => {
-                    let next_in_ms = summary
-                        .next_fire_at_ms
-                        .map(|at| at.saturating_sub(now))
-                        .unwrap_or(0);
-                    serde_json::json!({
-                        "task_id": summary.task_id,
-                        "kind": "cron",
+                        "kind": "shell",
                         "status": summary.status.as_str(),
                         "is_daemon": summary.is_daemon,
-                        "cron": summary.cron_expression.as_deref().unwrap_or(""),
-                        "next_in_ms": next_in_ms,
-                        "iterations": summary.cron_iterations.unwrap_or(0),
-                        "max_iterations": summary.cron_max_iterations,
-                        "prompt": summary.timer_prompt.as_deref().map(notification_command).unwrap_or_default(),
-                    })
-                }
-                TaskKind::Shell => serde_json::json!({
+                        "waiting_for_input": summary.waiting_for_input,
+                        "command": notification_command(&summary.command),
+                        "description": summary.description.as_deref().map(notification_text),
+                        "elapsed_ms": summary.elapsed.as_millis() as u64,
+                        "output_path": summary.output_path.display().to_string(),
+                    }),
+                };
+                out.push_str("- ");
+                out.push_str(&entry.to_string());
+                out.push('\n');
+            }
+            out.pop();
+            sections.push(out);
+        }
+        if !recent_terminal.is_empty() {
+            let mut out = String::from(
+                "# Recently Finished Background Tasks\n\n\
+                 Recent background tasks that already ended before compaction (inspect their output_path with `read` if needed):\n\n",
+            );
+            for summary in &recent_terminal {
+                let entry = serde_json::json!({
                     "task_id": summary.task_id,
-                    "kind": "shell",
+                    "kind": summary.kind.as_str(),
                     "status": summary.status.as_str(),
-                    "is_daemon": summary.is_daemon,
-                    "waiting_for_input": summary.waiting_for_input,
+                    "exit_code": summary.exit_code,
                     "command": notification_command(&summary.command),
                     "description": summary.description.as_deref().map(notification_text),
-                    "elapsed_ms": summary.elapsed.as_millis() as u64,
-                    "output_path": summary.output_path.display().to_string(),
-                }),
-            };
-            out.push_str("- ");
-            out.push_str(&entry.to_string());
-            out.push('\n');
+                    "output_path": (!summary.output_path.as_os_str().is_empty())
+                        .then(|| summary.output_path.display().to_string()),
+                });
+                out.push_str("- ");
+                out.push_str(&entry.to_string());
+                out.push('\n');
+            }
+            out.pop();
+            sections.push(out);
         }
-        out.pop();
-        Some(out)
+        if !active_subagents.is_empty() {
+            let mut out = String::from(
+                "# Running Subagents\n\n\
+                 These subagents are running asynchronously and will report back automatically via `<task-notification>`:\n\n",
+            );
+            for (id, desc) in &active_subagents {
+                let entry = serde_json::json!({
+                    "subagent_id": id,
+                    "status": "running",
+                    "description": notification_text(desc),
+                });
+                out.push_str("- ");
+                out.push_str(&entry.to_string());
+                out.push('\n');
+            }
+            out.pop();
+            sections.push(out);
+        }
+        Some(sections.join("\n\n"))
     }
 
     pub fn lease_notifications(&self) -> (Vec<String>, NotificationLease) {

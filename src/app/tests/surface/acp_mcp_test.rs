@@ -185,13 +185,8 @@ async fn injected_http_tools_use_session_headers_schema_permissions_and_raw_name
 #[tokio::test]
 async fn restricted_sessions_reject_injected_servers_before_connecting() -> TestResult {
     let tmp = TempDir::new()?;
-    for (mode, sandbox) in [
-        (ToolMode::Chat, false),
-        (ToolMode::Readonly, false),
-        (ToolMode::Interactive, true),
-    ] {
-        let mut cfg = config(&tmp);
-        cfg.sandbox.enabled = sandbox;
+    for mode in [ToolMode::Chat, ToolMode::Readonly] {
+        let cfg = config(&tmp);
         let (mut client, _) =
             Client::start_config(&tmp, cfg, mode, false, MockProvider::text("ok"))?;
         let (reply, _) = client.request("session/new",json!({"cwd":tmp.path(),"mcpServers":[{"name":"fixture","command":"nonexistent","args":[],"env":[]}]})).await?;

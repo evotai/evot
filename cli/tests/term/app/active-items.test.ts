@@ -93,7 +93,7 @@ describe('active items sorting and projection', () => {
     expect(items.map(item => item.id)).toEqual(['tmr', 'new', 'old'])
     expect(items[0]!.kind).toBe('timer')
     expect(items[0]!.label).toBe('10m timer')
-    expect(items[0]!.statusText).toBe('running')
+    expect(items[0]!.statusText).toBe('in 7m 42s')
   })
 
   test('exposes awaited waiting and quiet duration signals inline after running', () => {
@@ -197,12 +197,33 @@ describe('prompt + active items strip + timer detail rendering', () => {
       totalBackgroundTasks: 2,
     }))).map(stripAnsi)
     const clock = formatStartedClock(timerProc().started_at_ms!)
-    // Status "running" sits immediately after "10m timer" with one space (not pushed to far right).
-    expect(lines.some(line => line === `  ● ${clock} 10m timer running`)).toBe(true)
+    // Countdown status "in 7m 42s" sits immediately after "10m timer" with one space (not pushed to far right).
+    expect(lines.some(line => line === `  ● ${clock} 10m timer in 7m 42s`)).toBe(true)
     // Tray sits between composer bottom rule and its own closing full-width rule.
     const ruleRows = lines.filter(line => /^─{40,}$/.test(line))
     expect(ruleRows.length).toBeGreaterThanOrEqual(3)
     expect(lines.join('\n')).toContain('2 tasks · /tasks')
+  })
+
+  test('renders live countdown for recurring cron schedules (active and daemon)', () => {
+    const now = 1_700_000_000_000
+    const activeCron = proc({
+      task_id: 'cron-1',
+      kind: 'cron',
+      command: 'cron (every 5m)',
+      next_fire_at_ms: now + 125_000,
+    })
+    const daemonCron = proc({
+      task_id: 'cron-2',
+      kind: 'cron',
+      command: 'cron (daily at 09:00)',
+      is_daemon: true,
+      next_fire_at_ms: now + 3_900_000,
+    })
+    const items = buildActiveItems([activeCron, daemonCron], [], 0, now)
+    const byId = new Map(items.map(i => [i.id, i]))
+    expect(byId.get('cron-1')?.statusText).toBe('next in 2m 5s')
+    expect(byId.get('cron-2')?.statusText).toBe('daemon · next in 1h 5m')
   })
 
   test('long commands truncate with three ASCII dots immediately before inline running status', () => {

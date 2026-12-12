@@ -259,7 +259,6 @@ pub struct Config {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub channels: ChannelsConfig,
-    pub sandbox: SandboxConfig,
     pub skills_dirs: Vec<PathBuf>,
     /// Optional executable for the CLI's best-effort lifecycle event bridge.
     pub session_hook: Option<String>,
@@ -318,7 +317,6 @@ impl Config {
             server: ServerConfig::default(),
             storage: StorageConfig::fs(state_root),
             channels: ChannelsConfig::default(),
-            sandbox: SandboxConfig::default(),
             skills_dirs: Vec::new(),
             session_hook: None,
             env_file_path: PathBuf::new(),
@@ -787,10 +785,4 @@ pub fn default_config() -> Result<Config> {
 #[derive(Debug, Clone, Default)]
 pub struct ChannelsConfig {
     pub feishu: Option<FeishuChannelConfig>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SandboxConfig {
-    pub enabled: bool,
-    pub allowed_dirs: Vec<PathBuf>,
 }

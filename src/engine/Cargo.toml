@@ -55,8 +55,5 @@ proptest = "1"
 [lints.clippy]
 module_inception = "allow"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4"
-
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.185"

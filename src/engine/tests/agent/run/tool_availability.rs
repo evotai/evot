@@ -149,16 +149,19 @@ async fn continuing_after_a_tool_result_still_retires_withdrawn_tools() {
     let requests = captured.lock();
     assert_eq!(requests.len(), 1);
     let sent = &requests[0].messages;
-    assert_eq!(availability_messages(sent), 1);
-    // Order on the wire: ..., tool result, reminder. A provider that merges
-    // same-role messages then sees the tool_result block before the text.
-    assert!(
-        matches!(&sent[sent.len() - 2], Message::ToolResult { tool_name, .. }
-        if tool_name == "ScheduleWakeup")
-    );
-    assert!(matches!(sent.last(), Some(Message::User { content, .. })
-        if matches!(content.as_slice(), [Content::Text { text }]
-            if text.contains("ScheduleWakeup") && text.contains("not declared in this run"))));
+    // Reminder after a ToolResult is merged directly into that preceding
+    // ToolResult (matching agy's mergeSystemMessagesIntoPrecedingToolResult) so
+    // no spurious trailing `user` message breaks tool_result -> assistant order.
+    assert_eq!(availability_messages(sent), 0);
+    assert!(matches!(
+        sent.last(),
+        Some(Message::ToolResult { tool_name, content, .. })
+            if tool_name == "ScheduleWakeup"
+                && content.iter().any(|b| matches!(b, Content::Text { text }
+                    if text.contains("Wakeup scheduled")))
+                && content.iter().any(|b| matches!(b, Content::Text { text }
+                    if text.contains("ScheduleWakeup") && text.contains("not declared in this run")))
+    ));
     assert_eq!(requests[0].tools.len(), 1);
     assert!(!events
         .iter()
@@ -192,12 +195,12 @@ async fn custom_history_conversion_cannot_bypass_tool_availability_sync() {
     let events = collect_events(rx).await;
     let requests = captured.lock();
     assert_eq!(requests.len(), 1);
-    assert_eq!(availability_messages(&requests[0].messages), 1);
-    assert!(
-        matches!(requests[0].messages.last(), Some(Message::User { content, .. })
-        if matches!(content.as_slice(), [Content::Text { text }]
-            if text.contains("ScheduleWakeup") && text.contains("no longer active")))
-    );
+    assert!(matches!(
+        requests[0].messages.last(),
+        Some(Message::ToolResult { content, .. })
+            if content.iter().any(|b| matches!(b, Content::Text { text }
+                if text.contains("ScheduleWakeup") && text.contains("no longer active")))
+    ));
     assert!(!events
         .iter()
         .any(|event| matches!(event, AgentEvent::ToolExecutionStart { .. })));

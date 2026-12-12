@@ -230,7 +230,6 @@ fn canonicalize_or_ancestor(path: &Path) -> Result<PathBuf, ToolError> {
 
 fn denied_error(path: &str) -> ToolError {
     ToolError::Failed(format!(
-        "Access denied: {path} is outside allowed directories. \
-         Check EVOT_SANDBOX and EVOT_SANDBOX_ALLOWED_DIRS."
+        "Access denied: {path} is outside allowed directories."
     ))
 }

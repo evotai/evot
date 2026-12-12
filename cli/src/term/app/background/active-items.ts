@@ -43,11 +43,33 @@ export function activeItemsVisibleCount(rows: number): number {
 }
 
 /** Remaining milliseconds on a running timer, clamped to 0. */
-export function timerRemainingMs(process: BackgroundProcess, driftMs = 0): number {
+export function timerRemainingMs(process: BackgroundProcess, driftMs = 0, nowMs = Date.now()): number {
+  if (typeof process.next_fire_at_ms === 'number' && Number.isFinite(process.next_fire_at_ms) && process.next_fire_at_ms > 0) {
+    return Math.max(0, process.next_fire_at_ms - nowMs)
+  }
   const total = process.timer_duration_ms ?? 0
   if (total <= 0) return 0
   const elapsed = Math.max(0, process.elapsed_ms + Math.max(0, driftMs))
   return Math.max(0, total - elapsed)
+}
+
+/** Remaining milliseconds until a running cron's next fire, or null if unknown. */
+export function cronRemainingMs(process: BackgroundProcess, nowMs = Date.now()): number | null {
+  if (typeof process.next_fire_at_ms === 'number' && Number.isFinite(process.next_fire_at_ms) && process.next_fire_at_ms > 0) {
+    return Math.max(0, process.next_fire_at_ms - nowMs)
+  }
+  return null
+}
+
+/** Concise countdown formatting (e.g. `42s`, `7m 42s`, `1h 5m`). */
+export function formatCountdown(ms: number): string {
+  const totalSecs = Math.max(0, Math.ceil(ms / 1000))
+  if (totalSecs < 60) return `${totalSecs}s`
+  const hours = Math.floor(totalSecs / 3600)
+  const minutes = Math.floor((totalSecs % 3600) / 60)
+  const seconds = totalSecs % 60
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
 }
 
 /**
@@ -72,6 +94,7 @@ export function buildActiveItems(
   processes: readonly BackgroundProcess[],
   awaitedIds: readonly string[] = [],
   driftMs = 0,
+  nowMs = Date.now(),
 ): ActiveItem[] {
   const live = processes
     .filter(process => process.status === 'running')
@@ -93,15 +116,29 @@ export function buildActiveItems(
     const startedAtMs = process.started_at_ms ?? 0
 
     if (kind === 'timer') {
-      return { id: process.task_id, kind, startedAtMs, label, statusText: 'running', tone: 'active', process }
+      const hasDuration = (process.timer_duration_ms ?? 0) > 0 || (process.next_fire_at_ms ?? 0) > 0
+      const rem = timerRemainingMs(process, driftMs, nowMs)
+      const statusText = !hasDuration
+        ? 'running'
+        : rem > 0
+          ? `in ${formatCountdown(rem)}`
+          : 'firing…'
+      return { id: process.task_id, kind, startedAtMs, label, statusText, tone: 'active', process }
     }
     if (kind === 'cron') {
+      const nextMs = cronRemainingMs(process, nowMs)
+      const prefix = process.is_daemon ? 'daemon · ' : ''
+      const statusText = nextMs === null
+        ? (process.is_daemon ? 'daemon' : 'running')
+        : nextMs > 0
+          ? `${prefix}next in ${formatCountdown(nextMs)}`
+          : `${prefix}firing…`
       return {
         id: process.task_id,
         kind,
         startedAtMs,
         label,
-        statusText: process.is_daemon ? 'daemon' : 'running',
+        statusText,
         tone: 'active',
         process,
       }

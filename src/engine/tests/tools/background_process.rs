@@ -4020,7 +4020,17 @@ async fn notification_lists_remaining_agent_tasks_at_drain_time_and_formats_comp
     let _ = manager.stop(&t3).await;
     let _ = manager.stop(&user_task.task_id).await;
     let _ = manager.take_notifications();
-    assert!(manager.format_running_tasks_snapshot().is_none());
+    let after = manager
+        .format_running_tasks_snapshot()
+        .expect("recently finished tasks should still appear in compaction snapshot");
+    assert!(
+        !after.contains("# Running Background Tasks"),
+        "stopped tasks should not appear as running: {after}"
+    );
+    assert!(
+        after.contains("# Recently Finished Background Tasks") && after.contains(&t2),
+        "{after}"
+    );
     Ok(())
 }
 
@@ -4906,5 +4916,122 @@ async fn idle_nudger_defers_while_shell_actively_prints_and_defers_for_cron(
     );
 
     let _ = manager.stop(&shell_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_transcript_searches_jsonl_and_spilled_tool_results() -> Result<(), Box<dyn Error>> {
+    use evotengine::tools::SearchTranscriptTool;
+
+    let dir = tempfile::TempDir::new()?;
+    let transcript = dir.path().join("transcript.jsonl");
+    let line = serde_json::json!([
+        {"seq": 1, "turn": 1, "item": {"type": "user", "text": "Fix PR #21436 overflow bug"}},
+        {"seq": 2, "turn": 1, "item": {"type": "assistant", "text": "Checked statistics_receiver.rs:119"}}
+    ]);
+    std::fs::write(&transcript, format!("{line}\n"))?;
+    let spill_dir = dir.path().join("tool-results");
+    std::fs::create_dir_all(&spill_dir)?;
+    std::fs::write(
+        spill_dir.join("call-99.txt"),
+        "line 1\nRECLUSTER_RANGE_BUCKET_OVERFLOW occurred here\nline 3\n",
+    )?;
+
+    let tool = SearchTranscriptTool::new(dir.path().to_path_buf());
+    let res1 = tool
+        .execute(
+            serde_json::json!({"query": "statistics_receiver"}),
+            context("search_transcript", dir.path()),
+        )
+        .await?;
+    assert!(
+        text(&res1).contains("seq=2 turn=1 role=assistant"),
+        "{}",
+        text(&res1)
+    );
+
+    let res2 = tool
+        .execute(
+            serde_json::json!({"query": "RECLUSTER_RANGE_BUCKET_OVERFLOW"}),
+            context("search_transcript", dir.path()),
+        )
+        .await?;
+    assert!(
+        text(&res2).contains("tool-results/call-99.txt:2"),
+        "{}",
+        text(&res2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_messages_persist_and_restore_and_external_sender_cancels_timer(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let saved_msgs = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let saved_ref = saved_msgs.clone();
+
+    let manager = Arc::new(ProcessManager::for_session("sess-subagent"));
+    manager.set_message_persister(Arc::new(move |items| {
+        *saved_ref.lock() = items;
+    }));
+    let schedule = ScheduleTool::new(manager.clone());
+
+    // Register a running subagent sender and arm a conditional timer on it.
+    manager.register_external_sender("subagent-7", "Inspect compaction planner");
+    assert!(manager.has_running_agent_tasks());
+    let snap = manager
+        .format_running_tasks_snapshot()
+        .ok_or("missing subagent snapshot")?;
+    assert!(
+        snap.contains("# Running Subagents") && snap.contains("subagent-7"),
+        "{snap}"
+    );
+
+    let mut ctx_t = context("schedule", dir.path());
+    ctx_t.step_index = Some(8);
+    let timer = schedule
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 60,
+                "prompt": "Check subagent-7",
+                "cancel_on": "subagent-7"
+            }),
+            ctx_t,
+        )
+        .await?;
+    let timer_id = task_id(&timer)?.to_string();
+
+    // Subagent completes and publishes onto the bus -> timer cancels early silently.
+    manager.unregister_external_sender("subagent-7");
+    manager.publish_external_notification(
+        "subagent-7",
+        "<task-notification>\n<task-id>subagent-7</task-id>\n<status>completed</status>\n<summary>Subagent done</summary>\n</task-notification>".into(),
+        true,
+        true,
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while manager
+        .snapshot(&timer_id)
+        .is_some_and(|s| !s.status.is_terminal())
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let timer_snap = manager.snapshot(&timer_id).ok_or("missing timer")?;
+    assert!(
+        timer_snap.cancelled_early,
+        "timer should cancel early on subagent report"
+    );
+
+    // Undelivered notification was persisted and restores cleanly into a fresh ProcessManager.
+    let persisted = saved_msgs.lock().clone();
+    assert_eq!(persisted.len(), 1);
+    let restored = ProcessManager::for_session("sess-subagent");
+    assert_eq!(restored.restore_pending_messages(persisted), 1);
+    let drained = restored.take_notifications();
+    assert_eq!(drained.len(), 1);
+    assert!(drained[0].contains("<task-id>subagent-7</task-id>"));
     Ok(())
 }

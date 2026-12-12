@@ -414,11 +414,16 @@ impl Agent {
             return Ok(crate::session::compact::orchestrator::ManualCompactionOutcome::Cancelled);
         }
         let session_id = session.session_id().await;
-        let auxiliary_snapshot = self
+        let tasks_snapshot = self
             .assembler
             .processes
             .get(&session_id)
             .and_then(|manager| manager.format_running_tasks_snapshot());
+        let logs_snapshot = self.assembler.sessions_dir().map(|dir| {
+            evot_engine::tools::format_conversation_logs_snapshot(&dir.join(&session_id))
+        });
+        let auxiliary_snapshot =
+            evot_engine::context::combine_auxiliary_sections([tasks_snapshot, logs_snapshot]);
         let context_window = self.resolved_context_window() as usize;
         let request = crate::session::compact::orchestrator::ManualCompactRequest {
             reason: crate::types::CompactReason::Manual,

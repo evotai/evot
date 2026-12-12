@@ -20,7 +20,6 @@ pub(super) struct ConfigSource {
     server: ServerSource,
     storage: StorageSource,
     channel: ChannelSource,
-    sandbox: SandboxSource,
     session_hook: Option<String>,
 }
 
@@ -90,13 +89,6 @@ struct FsStorageSource {
     root_dir: Option<String>,
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
-struct SandboxSource {
-    enabled: Option<bool>,
-    allowed_dirs: Option<Vec<String>>,
-}
-
 impl ConfigSource {
     pub(super) fn apply(self, config: &mut Config) -> Result<()> {
         if let Some(provider) = self.llm.provider {
@@ -128,22 +120,6 @@ impl ConfigSource {
             config.channels = ChannelsConfig {
                 feishu: self.channel.feishu,
             };
-        }
-
-        if let Some(enabled) = self.sandbox.enabled {
-            config.sandbox.enabled = enabled;
-        }
-        if let Some(dirs) = self.sandbox.allowed_dirs {
-            let mut expanded = Vec::new();
-            for d in dirs {
-                let d = d.trim().to_string();
-                if !d.is_empty() {
-                    expanded.push(paths::expand_home_path(&d)?);
-                }
-            }
-            if !expanded.is_empty() {
-                config.sandbox.allowed_dirs = expanded;
-            }
         }
 
         Ok(())

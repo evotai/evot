@@ -2,8 +2,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use evot::agent::turn_assembler::TurnAssembler;
-use evot::agent::turn_assembler::TurnBuildRequest;
 use evot::agent::Agent;
 use evot::agent::QueryRequest;
 use evot::agent::SubmitOutcome;
@@ -357,57 +355,5 @@ async fn ordinary_runs_still_use_the_selected_project_without_task_scratch_instr
         .lock()
         .iter()
         .all(|prompt| !prompt.contains("Run scratch directory:")));
-    Ok(())
-}
-
-#[tokio::test]
-async fn scratch_is_allowed_by_the_file_sandbox_without_opening_the_startup_checkout() -> TestResult
-{
-    let root = tempfile::tempdir()?;
-    let outside = tempfile::tempdir()?;
-    let request = prepare_request(root.path(), &task("")?, "sandbox").await?;
-    let scratch = request.scratch_dir.clone().ok_or("missing scratch")?;
-    let session_id = request.session_id.as_ref().ok_or("missing session")?;
-    let mut config = config(root.path());
-    config.sandbox.enabled = true;
-    let llm = config.build_llm("test", None)?;
-    let session = Session::new_with_provider_source(
-        session_id.clone(),
-        request.cwd.clone().ok_or("missing cwd")?,
-        llm.provider.clone(),
-        llm.model.clone(),
-        "automation",
-        Arc::new(MemoryStorage::new()),
-    )
-    .await?;
-    let turn = TurnAssembler::new(&config)?
-        .build_turn(
-            &llm,
-            ToolMode::Readonly,
-            session,
-            session_id,
-            TurnBuildRequest {
-                input: request.input,
-                scratch_dir: request.scratch_dir,
-                host_tools: None,
-                extra_tools: Vec::new(),
-                approver: None,
-                previous_llm: None,
-            },
-        )
-        .await?;
-    let guard = turn.options.path_guard;
-    assert!(guard
-        .resolve_path(
-            &turn.options.cwd,
-            &scratch.join("data.json").to_string_lossy()
-        )
-        .is_ok());
-    assert!(guard
-        .resolve_path(
-            &turn.options.cwd,
-            &outside.path().join("unrelated.json").to_string_lossy()
-        )
-        .is_err());
     Ok(())
 }

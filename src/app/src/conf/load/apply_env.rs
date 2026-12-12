@@ -113,28 +113,6 @@ pub(super) fn apply_env(config: &mut Config, vars: &[(String, String)]) -> Resul
         }
     }
 
-    // Sandbox
-    for (key, value) in vars {
-        match key.as_str() {
-            "EVOT_SANDBOX" => {
-                config.sandbox.enabled = value == "true" || value == "1";
-            }
-            "EVOT_SANDBOX_ALLOWED_DIRS" => {
-                let mut dirs = Vec::new();
-                for d in value.split(':') {
-                    let d = d.trim();
-                    if !d.is_empty() {
-                        dirs.push(paths::expand_home_path(d)?);
-                    }
-                }
-                if !dirs.is_empty() {
-                    config.sandbox.allowed_dirs = dirs;
-                }
-            }
-            _ => {}
-        }
-    }
-
     // Skills
     for (key, value) in vars {
         if key == "EVOT_SKILLS_DIRS" {

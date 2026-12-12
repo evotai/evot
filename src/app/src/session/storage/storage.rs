@@ -118,4 +118,21 @@ pub trait Storage: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+
+    /// Load persisted undelivered bus messages for `session_id`.
+    async fn load_pending_messages(
+        &self,
+        _session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::PersistedMessage>> {
+        Ok(Vec::new())
+    }
+
+    /// Persist undelivered bus messages for `session_id` (empty removes the file).
+    async fn save_pending_messages(
+        &self,
+        _session_id: &str,
+        _messages: Vec<evot_engine::tools::PersistedMessage>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }

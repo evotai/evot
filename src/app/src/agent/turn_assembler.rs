@@ -23,7 +23,10 @@ use super::run::engine::EngineOptions;
 use super::run::policy::ExecutionBudget;
 use super::run::policy::ToolAccess;
 use super::run::runtime::TurnInput;
-use super::sandbox::SandboxPolicy;
+use super::subagents::InvokeSubagentTool;
+use super::subagents::ManageSubagentsTool;
+use super::subagents::SubagentRegistry;
+use super::subagents::SubagentSpawnContext;
 use super::tools::build_tools;
 use super::tools::HostTools;
 use super::tools::ToolMode;
@@ -58,9 +61,9 @@ pub struct TurnAssembler {
     pub(super) memory_dir: PathBuf,
     pub(super) spill_root: Option<PathBuf>,
     pub(super) variables: RwLock<Option<Arc<Variables>>>,
-    pub(super) sandbox: SandboxPolicy,
     pub(super) provider_override: RwLock<Option<Arc<dyn evot_engine::provider::StreamProvider>>>,
     pub(super) processes: ProcessRegistry,
+    pub(super) subagents: SubagentRegistry,
 }
 
 impl TurnAssembler {
@@ -80,9 +83,9 @@ impl TurnAssembler {
             memory_dir: config.storage.fs.root_dir.join("memory"),
             spill_root: Some(config.storage.fs.root_dir.clone()),
             variables: RwLock::new(None),
-            sandbox: SandboxPolicy::from_config(&config.sandbox),
             provider_override: RwLock::new(None),
             processes: ProcessRegistry::new(),
+            subagents: SubagentRegistry::new(),
         })
     }
 
@@ -91,9 +94,9 @@ impl TurnAssembler {
         self.spill_root.as_ref().map(|root| root.join("sessions"))
     }
 
-    /// Forks inherit limits and sandbox policy, but not skills, variables,
-    /// provider overrides, spill storage, or session process managers. Their
-    /// system prompt is the given `sections`, not the parent's.
+    /// Forks inherit limits, but not skills, variables, provider overrides,
+    /// spill storage, or session process managers. Their system prompt is the
+    /// given `sections`, not the parent's.
     pub(super) fn fork(&self, sections: Vec<Section>) -> Self {
         Self {
             system_prompt_sections: RwLock::new(sections),
@@ -103,12 +106,9 @@ impl TurnAssembler {
             memory_dir: self.memory_dir.clone(),
             spill_root: None,
             variables: RwLock::new(None),
-            sandbox: SandboxPolicy {
-                enabled: self.sandbox.enabled,
-                extra_dirs: self.sandbox.extra_dirs.clone(),
-            },
             provider_override: RwLock::new(None),
             processes: ProcessRegistry::new(),
+            subagents: SubagentRegistry::new(),
         }
     }
 
@@ -124,7 +124,6 @@ impl TurnAssembler {
         };
         let ctx = DynamicContext {
             mode: prompt_mode(mode),
-            sandbox: self.sandbox.enabled,
             variables: self
                 .variables
                 .read()
@@ -209,16 +208,11 @@ impl TurnAssembler {
         {
             skills.retain(|skill| skill.name != "model-handoff");
         }
-        let mut system_dirs = skill_dirs.clone();
         if let Err(e) = std::fs::create_dir_all(&self.memory_dir) {
             tracing::warn!(
                 "cannot create memory dir {}: {e}",
                 self.memory_dir.display()
             );
-        }
-        system_dirs.push(self.memory_dir.clone());
-        for skill in &skills {
-            system_dirs.push(skill.base_dir.clone());
         }
         let session_dir = self
             .sessions_dir()
@@ -226,10 +220,8 @@ impl TurnAssembler {
         let spill_dir = session_dir.as_ref().map(|dir| dir.join("tool-results"));
         if let Some(spill_dir) = &spill_dir {
             std::fs::create_dir_all(spill_dir)?;
-            system_dirs.push(spill_dir.clone());
         }
         if let Some(scratch) = &scratch_dir {
-            system_dirs.push(scratch.clone());
             // Apply after remembering secrets: a managed directory is not a
             // credential. Run-local temp settings override inherited variables.
             const SCRATCH_ENVS: [&str; 4] = ["EVOT_SCRATCH_DIR", "TMPDIR", "TMP", "TEMP"];
@@ -238,7 +230,6 @@ impl TurnAssembler {
                 envs.push((key.into(), scratch.to_string_lossy().into_owned()));
             }
         }
-        let sandbox_rt = self.sandbox.build_runtime(cwd_path, &system_dirs)?;
         let process_manager = if policy.background_processes {
             let manager = self.processes.acquire(session_id)?;
             if self.processes.mark_schedules_restored(session_id) {
@@ -251,6 +242,15 @@ impl TurnAssembler {
                         tracing::warn!(session_id = %session_id, %error, "failed to load persisted session schedules");
                     }
                 }
+                match session.load_pending_messages().await {
+                    Ok(saved) if !saved.is_empty() => {
+                        manager.restore_pending_messages(saved);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(session_id = %session_id, %error, "failed to load persisted pending messages");
+                    }
+                }
             }
             Some(manager)
         } else {
@@ -258,12 +258,35 @@ impl TurnAssembler {
         };
         let mut tools = build_tools(
             policy,
-            envs,
-            sandbox_rt.allow_bash,
-            sandbox_rt.bash_sandbox_dirs,
+            envs.clone(),
             process_manager.clone(),
+            session_dir.as_deref(),
             host_tools,
         );
+        let (prior_messages, compaction_state, transcript_seq) = session.context_snapshot().await;
+        if let Some(manager) = process_manager
+            .as_ref()
+            .filter(|_| !tool_free && policy.tools == ToolAccess::Full)
+        {
+            let subagent_registry = self.subagents.for_session(session_id);
+            let spawn_ctx = SubagentSpawnContext {
+                llm: llm.clone(),
+                provider_override: self.provider_override.read().clone(),
+                cwd: cwd_path.to_path_buf(),
+                session_dir: session_dir.clone(),
+                parent_history: Arc::new(prior_messages.clone()),
+                process_manager: Arc::clone(manager),
+                envs,
+            };
+            tools.push(Box::new(InvokeSubagentTool::new(
+                Arc::clone(&subagent_registry),
+                spawn_ctx,
+            )));
+            tools.push(Box::new(ManageSubagentsTool::new(
+                subagent_registry,
+                Arc::clone(manager),
+            )));
+        }
         if !tool_free {
             tools.extend(extra_tools.into_iter().map(super::tools::shared_tool));
         }
@@ -289,7 +312,6 @@ impl TurnAssembler {
             let base_sections = self.system_prompt_sections.read().clone();
             let ctx = DynamicContext {
                 mode: prompt_mode(mode),
-                sandbox: self.sandbox.enabled,
                 variables: self
                     .variables
                     .read()
@@ -329,7 +351,6 @@ impl TurnAssembler {
             .map(|section| section.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let (prior_messages, compaction_state, transcript_seq) = session.context_snapshot().await;
         if let Some(process_manager) = process_manager.as_ref() {
             process_manager.sync_step_floor(transcript_seq);
         }
@@ -381,7 +402,7 @@ impl TurnAssembler {
                 tools,
                 thinking_level: llm.thinking_level,
                 cwd: cwd_path.to_path_buf(),
-                path_guard: sandbox_rt.path_guard,
+                path_guard: Arc::new(evot_engine::PathGuard::open()),
                 spill_dir,
                 process_manager,
                 initial_step_seq: transcript_seq,

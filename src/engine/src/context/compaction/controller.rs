@@ -509,6 +509,28 @@ impl CompactionController {
         }
 
         let request_overhead_tokens = contexts.request_overhead_tokens();
+        let retained_tail = self.config.retained_tail_budget(request_overhead_tokens);
+        let micro = super::transforms::reclaim::micro_reclaim_old_tool_results(
+            messages,
+            retained_tail,
+            super::transforms::reclaim::DEFAULT_MICRO_RECLAIM_MIN_BYTES,
+        );
+        if micro.saved_tokens > 0 {
+            let reduced = context_tokens.saturating_sub(micro.saved_tokens);
+            tracing::info!(
+                cleared_results = micro.cleared_results,
+                cleared_images = micro.cleared_images,
+                saved_tokens = micro.saved_tokens,
+                before_tokens = context_tokens,
+                after_tokens = reduced,
+                threshold = key.threshold,
+                "mechanical micro-reclaim trimmed stale tool results before full compaction"
+            );
+            if reduced < key.threshold {
+                return CompactionResponse::skip();
+            }
+        }
+
         let stats = self
             .summarize_compaction(
                 messages,

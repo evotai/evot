@@ -203,6 +203,11 @@ impl Session {
         self.storage.load_schedules(&session_id).await
     }
 
+    pub async fn load_pending_messages(&self) -> Result<Vec<evot_engine::tools::PersistedMessage>> {
+        let session_id = self.session_id().await;
+        self.storage.load_pending_messages(&session_id).await
+    }
+
     pub async fn set_model(&self, model: String) {
         self.meta.write().await.model = model;
     }

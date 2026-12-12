@@ -11,32 +11,35 @@ Distinguish user requests from automated <task-notification> events, even when \
 both use the user role. Preserve background-task IDs, descriptions, status, and \
 output locations alongside pending work. Preserve the user's language preferences.";
 
-/// Shared output format. Deliberately short: summary generation is the slow
-/// phase of compaction and output length is the dominant cost, so the prompt
-/// asks for a handoff, not a transcript.
+/// Shared output format aligned with agy's 7-section high-fidelity handoff.
+/// Preserves multi-track objectives, exhaustive errors/fixes, pending user
+/// handoffs, and standing constraints across repeated compactions.
 const FORMAT: &str = "\
-Wrap your final summary in <summary> tags. Use this EXACT format:\n\n\
+Wrap your final summary in <summary></summary> tags. Use this EXACT 7-section structure:\n\n\
 <summary>\n\
-## Goal\n\
-[What the user is trying to accomplish; one line per distinct task]\n\n\
-## Constraints & Preferences\n\
-- [User-stated constraints, preferences, language; or \"(none)\"]\n\n\
-## Progress\n\
-- [Completed work and key decisions with brief rationale; one line each]\n\n\
-## Files and Code Sections\n\
-- [Full path: what changed or why it matters; or \"(none)\"]\n\n\
-## Open Issues\n\
-- [Unresolved errors, blockers, pending background tasks with IDs; or \"(none)\"]\n\n\
-## Current Work\n\
-[The latest user request and the state needed to continue it]\n\n\
-## Next Steps\n\
-1. [Ordered, concrete]\n\
+## 1. Task Overview\n\
+- User's core request(s), success criteria, and requested deliverables (track parallel tracks explicitly if multiple objectives are active). Record exact target IDs, PR/issue URLs, or recipients.\n\
+- Scope boundaries and any resolved ambiguities.\n\n\
+## 2. Progress\n\
+- Completed work with concrete references (full file paths, verification commands run and their outcomes, commit hashes, URLs).\n\
+- Distinguish completed edits from files that were only read/inspected, and never mark unverified test commands as passed.\n\
+- Explicitly flag any just-completed tool result or background event that has NOT yet been reported to the user.\n\n\
+## 3. Key Findings\n\
+- Technical constraints, requirements, root causes, and key decisions with rationale.\n\n\
+## 4. Errors & Fixes\n\
+- Exhaustive list of errors, failed commands, or test/build failures encountered (both resolved and unresolved), their fixes/workarounds, and abandoned approaches so they are never repeated.\n\n\
+## 5. Active Context\n\
+- Running or recently finished background tasks/timers/crons (with task IDs and output paths), live branches/environments, caches, and working assumptions.\n\n\
+## 6. Next Steps\n\
+- Priority-ordered, concrete remaining work (files to modify, verification commands, deliverables, cleanup, open blockers). Preserve specific checklist items instead of collapsing them.\n\n\
+## 7. Commitments & Constraints\n\
+- Standing rules, user language preference, formatting requirements, promises made to the user, and boundaries on tools/approach/scope.\n\
 </summary>\n\n\
 Guidelines:\n\
-- Be concise: target under 600 words. Never narrate turn by turn.\n\
-- Keep exact file paths, identifiers, commands, and error messages; drop tool output otherwise.\n\
-- Omit anything that no longer affects the remaining work.\n\
-- The summary must stand alone for an LLM resuming the task.";
+- Be concise but complete — err on the side of including concrete details needed to prevent duplicate work, omitted plan steps, repeated mistakes, or broken promises.\n\
+- Keep exact file paths, identifiers, commands, task IDs, and error messages; drop raw tool output otherwise.\n\
+- Omit truly obsolete detail that cannot affect remaining work.\n\
+- The summary must stand alone for an LLM resuming immediately with zero redundant work.";
 
 /// Initial summarization prompt (no previous summary).
 pub const INITIAL_PROMPT: &str = "\

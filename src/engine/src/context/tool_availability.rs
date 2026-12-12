@@ -30,7 +30,10 @@ pub fn tool_availability_reminder(
         })
         .collect();
     // Match each distinct name once, not every call in a long-lived session.
-    unavailable.retain(|name| !tools.iter().any(|tool| tool.matches_call_name(name)));
+    unavailable.retain(|name| {
+        !tools.iter().any(|tool| tool.matches_call_name(name))
+            && !is_superseded_by_active_tool(name, tools)
+    });
     if unavailable.is_empty() {
         return None;
     }
@@ -53,4 +56,31 @@ pub fn tool_availability_reminder(
         "tool_availability",
         None,
     ))
+}
+
+/// Build an inline mid-conversation dynamic instruction update (MCDI-style)
+/// that appends dynamic guidance without mutating the cached top-level system
+/// prompt. Merged into the preceding `ToolResult` when following tool output.
+pub fn format_system_instruction_update(kind: &str, body: &str) -> Message {
+    Message::runtime_user(
+        format!(
+            "<system_instruction_update kind=\"{kind}\">\n{body}\n</system_instruction_update>"
+        ),
+        "system_instruction_update",
+        None,
+    )
+}
+
+/// Legacy background tool names consolidated into unified engine tools.
+/// When the replacement tool is active in this run, historical calls from an
+/// older binary should not trigger a revoked-workflow reminder every turn.
+fn is_superseded_by_active_tool(historical_name: &str, tools: &[Box<dyn AgentTool>]) -> bool {
+    let normalized = historical_name.to_ascii_lowercase().replace('-', "_");
+    let replacement = match normalized.as_str() {
+        "task_list" | "tasklist" | "task_output" | "taskoutput" | "task_send_input"
+        | "tasksendinput" | "task_stop" | "taskstop" => "manage_task",
+        "schedule_timer" | "scheduletimer" => "schedule",
+        _ => return false,
+    };
+    tools.iter().any(|tool| tool.matches_call_name(replacement))
 }

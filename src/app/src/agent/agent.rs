@@ -87,6 +87,17 @@ impl Agent {
                     });
                 }
             }));
+            let msg_store = storage.clone();
+            assembler.processes.set_message_saver(Arc::new(move |sid, messages| {
+                let store = Arc::clone(&msg_store);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if let Err(error) = store.save_pending_messages(&sid, messages).await {
+                            tracing::warn!(session_id = %sid, %error, "failed to persist pending messages");
+                        }
+                    });
+                }
+            }));
         }
         Ok(Self {
             selection: Arc::new(ModelSelection::new(

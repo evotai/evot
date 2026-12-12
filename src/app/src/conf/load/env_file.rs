@@ -87,7 +87,6 @@ const OTHER_RELEVANT_PREFIXES: &[&str] = &[
     "EVOT_SERVER_",
     "EVOT_STORAGE_",
     "EVOT_CHANNEL_",
-    "EVOT_SANDBOX",
     "EVOT_SKILLS_DIRS",
     "EVOT_SESSION_HOOK",
     "EVOT_ID",

@@ -100,6 +100,8 @@ pub(super) async fn stream_assistant_response(
     {
         llm_messages.push(reminder);
     }
+    let llm_messages =
+        crate::context::merge_runtime_notices_into_preceding_tool_result(llm_messages);
 
     // Retry loop for transient provider errors
     let retry = &config.retry_policy;

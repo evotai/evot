@@ -32,7 +32,6 @@ pub async fn start(conf: Config) -> Result<()> {
         model = %llm.as_ref().map(|l| l.model.as_str()).unwrap_or("unconfigured"),
         storage_root = %conf.storage.fs.root_dir.display(),
         skills_dirs = ?conf.skills_dirs,
-        sandbox = conf.sandbox.enabled,
         "server starting"
     );
 

@@ -10,25 +10,19 @@ use super::ctx;
 use super::ctx_with_cancel;
 
 #[tokio::test]
-async fn sandboxed_bash_preserves_workspace_and_scratch_environment(
-) -> Result<(), Box<dyn std::error::Error>> {
-    if let evotengine::SandboxSupport::Unavailable(reason) = evotengine::check_sandbox_available() {
-        eprintln!("sandbox unavailable: {reason}");
-        return Ok(());
-    }
+async fn bash_preserves_workspace_and_scratch_environment() -> Result<(), Box<dyn std::error::Error>>
+{
     let workspace = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
     let cwd = workspace.path().canonicalize()?;
     let scratch = scratch.path().canonicalize()?;
-    let tool = BashTool::new()
-        .with_envs([
-            (
-                "EVOT_SCRATCH_DIR".into(),
-                scratch.to_string_lossy().into_owned(),
-            ),
-            ("TMPDIR".into(), scratch.to_string_lossy().into_owned()),
-        ])
-        .with_sandbox_dirs(vec![cwd.clone(), scratch.clone()]);
+    let tool = BashTool::new().with_envs([
+        (
+            "EVOT_SCRATCH_DIR".into(),
+            scratch.to_string_lossy().into_owned(),
+        ),
+        ("TMPDIR".into(), scratch.to_string_lossy().into_owned()),
+    ]);
     let mut context = ctx("bash");
     context.cwd = cwd.clone();
     let result = tool.execute(serde_json::json!({

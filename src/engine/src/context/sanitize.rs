@@ -98,3 +98,59 @@ fn complete_exchange(
     }
     unanswered.clear();
 }
+
+/// Runtime notice kinds that should ride inside an immediately preceding
+/// `ToolResult` instead of creating a synthetic `user` turn right after tool
+/// output (aligned with agy's `mergeSystemMessagesIntoPrecedingToolResult`).
+fn is_mergeable_runtime_notice(message: &Message) -> bool {
+    let Message::User {
+        provenance: Some(provenance),
+        content,
+        ..
+    } = message
+    else {
+        return false;
+    };
+    if content.is_empty()
+        || !content
+            .iter()
+            .all(|block| matches!(block, Content::Text { .. }))
+    {
+        return false;
+    }
+    provenance.sources.iter().any(|source| {
+        matches!(
+            source,
+            InputSource::Runtime { kind, .. }
+                if matches!(kind.as_str(), "tool_availability" | "system_instruction_update")
+        )
+    })
+}
+
+/// Merge inline runtime system notices (`tool_availability`,
+/// `system_instruction_update`) into an immediately preceding `ToolResult`
+/// message so non-Anthropic providers never receive a spurious trailing `user`
+/// turn between `tool_result` and the next `assistant` response.
+pub fn merge_runtime_notices_into_preceding_tool_result(messages: Vec<Message>) -> Vec<Message> {
+    let mut merged: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        if is_mergeable_runtime_notice(&message) {
+            if let Some(Message::ToolResult { content: prev, .. }) = merged.last_mut() {
+                if let Message::User { content, .. } = message {
+                    for block in content {
+                        if let Content::Text { text } = block {
+                            if !text.trim().is_empty() {
+                                prev.push(Content::Text {
+                                    text: format!("\n\n{text}"),
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        merged.push(message);
+    }
+    merged
+}

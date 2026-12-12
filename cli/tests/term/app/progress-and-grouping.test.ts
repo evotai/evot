@@ -66,13 +66,15 @@ describe('stepTray (`update_steps`)', () => {
       title: `Step ${i + 1}`,
       status: i === 5 ? 'in_progress' : i < 5 ? 'done' : 'pending',
     }))
-    expect(stepTrayWindowRange(ten)).toEqual({ start: 3, end: 8, earlier: 3, more: 2 })
+    expect(stepTrayWindowRange(ten)).toEqual({ start: 0, end: 10, earlier: 0, more: 0 })
 
     const rendered = blocksToLines(buildStepTrayBlocks(ten, true, 80)).map(stripAnsi).join('\n')
     expect(rendered).toContain('5/10 steps')
-    expect(rendered).toContain('⋮ 3 earlier')
+    expect(rendered).toContain('✓ Step 1')
     expect(rendered).toContain('● Step 6')
-    expect(rendered).toContain('⋮ 2 more')
+    expect(rendered).toContain('○ Step 10')
+    expect(rendered).not.toContain('more')
+    expect(rendered).not.toContain('earlier')
   })
 
   test('renders agy step glyphs (✓ ● ○ – ✗) and skipped/failed counts', () => {
@@ -121,10 +123,11 @@ describe('stepTray (`update_steps`)', () => {
       title: `Step ${i + 1}`,
       status: i === 5 ? 'in_progress' : i < 5 ? 'done' : 'pending',
     }))
-    const windowedRows = blocksToLines(buildStepTrayBlocks(ten, true, 80, { attachToSpinner: true })).map(stripAnsi)
-    expect(windowedRows[0]).toBe('  ⎿  ⋮ 3 earlier')
-    expect(windowedRows[1]).toBe('     ✓ Step 4')
-    expect(windowedRows[windowedRows.length - 1]).toBe('     ⋮ 2 more')
+    const fullRows = blocksToLines(buildStepTrayBlocks(ten, true, 80, { attachToSpinner: true })).map(stripAnsi)
+    expect(fullRows).toHaveLength(10)
+    expect(fullRows[0]).toBe('  ⎿  ✓ Step 1')
+    expect(fullRows[5]).toBe('     ● Step 6')
+    expect(fullRows[9]).toBe('     ○ Step 10')
     const small = (maxRows: number) => blocksToLines(buildStepTrayBlocks(ten, true, 40, { attachToSpinner: true, maxRows })).map(stripAnsi)
     expect(small(1)).toEqual(['  ⎿  ● Step 6'])
     expect(small(0)).toEqual([])
