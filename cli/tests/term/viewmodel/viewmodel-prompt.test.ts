@@ -552,13 +552,13 @@ describe('prompt frame', () => {
     // While a turn runs, typing steers it: say so, whatever mode the next turn starts in.
     expect(hint({ busy: true })).toBe('❭ Guide the agent while it works')
     expect(hint({ busy: true, logMode: true })).toBe('❭ Guide the agent while it works')
-    expect(hint({ busy: true, queuedCount: 1 })).toBe('❭ 1 message queued · Ctrl+G to manage')
-    expect(hint({ busy: true, queuedCount: 2 })).toBe('❭ 2 messages queued · Ctrl+G to manage')
+    expect(hint({ busy: true, queuedCount: 1 })).toBe('❭ Guide the agent while it works')
+    expect(hint({ busy: true, queuedCount: 2 })).toBe('❭ Guide the agent while it works')
     // A queue with nothing running is stale state, not a prompt to manage it.
     expect(hint({ busy: false, queuedCount: 2 })).toBe('❭ Enter a coding task or / for commands')
     // Narrow terminals get the short forms.
     expect(hint({ columns: 40, busy: true })).toBe('❭ Guide while it works')
-    expect(hint({ columns: 40, busy: true, queuedCount: 1 })).toBe('❭ 1 queued · Ctrl+G')
+    expect(hint({ columns: 40, busy: true, queuedCount: 1 })).toBe('❭ Guide while it works')
   })
 })
 

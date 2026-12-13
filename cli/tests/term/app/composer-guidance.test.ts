@@ -37,7 +37,8 @@ test('waiting, compaction, retries and local operations describe actual input be
   expect(rendered('retrying')).toContain('input queues for recovery')
   expect(rendered('local-operation')).toContain('Local operation in progress')
   expect(policy('compacting', 'normal', 2).placeholder).not.toContain('Ctrl+G')
-  expect(policy('active', 'normal', 2).placeholder).toContain('Ctrl+G')
+  expect(policy('active', 'normal', 2).placeholder).toBe('Guide the agent while it works')
+  expect(policy('active', 'normal', 2).allowSuggestion).toBe(false)
 })
 
 test('ghost text stays gated to eligible states', () => {

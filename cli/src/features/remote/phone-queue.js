@@ -19,6 +19,12 @@ export function queueRows(s, outbox) {
   return rows;
 }
 
+export function queueStateLabel(state) {
+  if (state === 'after') return 'Queued for next turn';
+  if (state === 'paused') return 'Paused';
+  return 'Sending to agent...';
+}
+
 export function queueStrip(root, thumbnail) {
   let painted = '';
   return function render(s, outbox) {
@@ -26,11 +32,33 @@ export function queueStrip(root, thumbnail) {
     const key = JSON.stringify([rows.length,visible.map(({state,item}) => [state,item?.draftId,item?.text,item?.previews.map(p => p.url)])]);
     if (key === painted) return rows.length;
     painted = key; root.hidden = !rows.length;
-    root.replaceChildren(...visible.map(({state,item},i) => {
-      const row = document.createElement('div'), label = document.createElement('span');
-      label.textContent = `#${i+1} [${state}] ${(item?.text || 'Pending message').replace(/\s+/g,' ').trim()}`;
-      row.append(label); if (item?.previews.length) row.append(...item.previews.map(thumbnail));
-      return row;
+    root.replaceChildren(...visible.map(({state,item}) => {
+      const entry = document.createElement('div');
+      entry.className = 'queue-entry';
+      entry.dataset.state = state;
+      const main = document.createElement('div');
+      main.className = 'queue-main';
+      const caret = document.createElement('span');
+      caret.className = 'queue-caret';
+      caret.setAttribute('aria-hidden', 'true');
+      caret.textContent = '▸';
+      const text = document.createElement('span');
+      text.className = 'queue-text';
+      text.textContent = (item?.text || 'Pending message').replace(/\s+/g,' ').trim();
+      main.append(caret, text);
+      if (item?.previews.length) main.append(...item.previews.map(thumbnail));
+      const status = document.createElement('div');
+      status.className = 'queue-status';
+      const branch = document.createElement('span');
+      branch.className = 'queue-branch';
+      branch.setAttribute('aria-hidden', 'true');
+      branch.textContent = '└';
+      const stateText = document.createElement('span');
+      stateText.className = 'queue-state';
+      stateText.textContent = queueStateLabel(state);
+      status.append(branch, stateText);
+      entry.append(main, status);
+      return entry;
     }));
     if (rows.length > visible.length) {
       const more = document.createElement('small'); more.textContent = `↓ ${rows.length-visible.length} more queued`; root.append(more);

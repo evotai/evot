@@ -50,7 +50,7 @@ export interface PromptVMInput extends PromptFooterVM {
   exitHint: boolean
   /** A turn is running. The placeholder then says what typing does now: steer it. */
   busy?: boolean
-  /** Prompts waiting to reach the running turn. The placeholder points at their management shortcut. */
+  /** Prompts waiting to reach the running turn. Suppresses automatic ghost suggestions while pending. */
   queuedCount?: number
 }
 

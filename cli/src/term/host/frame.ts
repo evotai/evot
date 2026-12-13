@@ -1,6 +1,6 @@
 import { tabAction, tabActionHint } from '../app/composer/input-action.js'
 import { pendingQueueHint } from '../app/queue/queue-manage.js'
-import { currentQueueTarget, pendingEntryLabel, visiblePendingEntries } from '../app/queue/pending-queue.js'
+import { currentQueueTarget, pendingEntryState, visiblePendingEntries } from '../app/queue/pending-queue.js'
 import type { SuggestController } from './suggest.js'
 import type { ActivityController } from './activity.js'
 import type { Agent } from '../../native/index.js'
@@ -23,7 +23,7 @@ import type { RenderWakeup } from '../screen/render-wakeup.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import { buildAdSlotBlocks, nextAdSlotRenderDelay, tickAdSlot } from '../viewmodel/ad-slot.js'
 import type { HistoryRenderCache } from '../viewmodel/history-cache.js'
-import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, formatQueuedMessageLines, updateLiveHeight } from '../viewmodel/index.js'
+import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, buildQueuedMessageBlocks, parseQueuedMessageLabel, updateLiveHeight } from '../viewmodel/index.js'
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
 import { activeItemsRowCount } from '../viewmodel/active-items.js'
@@ -301,32 +301,30 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
         }), cols)
       : null
 
-    // Match pi's sibling order before editorContainer: pending messages, then
-    // status. The queue manager suppresses the duplicate pending-message copy
-    // because the selector itself is displaying those same entries.
     // One lifecycle tick and one optional wakeup per frame. Static text sleeps
     // until its rotation deadline instead of repainting at animation cadence.
     const adSlotNow = Date.now()
     const adSlotTick = tickAdSlot(st.adSlot, adSlotNow)
-    deps.adSlotWakeup.replace(nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
-      slots.card === 'idle' && deps.renderer.termCols >= 30))
     const preEditorBlocks: ViewBlock[] = []
+    // Build pending messages upfront so the height budget accounts for them,
+    // then mount them last in `preEditorBlocks` (right above the composer's top
+    // rule, beneath the spinner and step tray). The queue manager suppresses
+    // the duplicate copy while its selector is open.
     const queueManagerOpen = st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.queue
     const pendingNow = visiblePendingEntries(st.pendingQueue, currentQueueTarget(st))
-    const queueLabels = pendingNow.length > 0
-      ? pendingNow.map(pendingEntryLabel)
-      : (!st.isLoading && st.peerLive?.queuedLabels?.length ? st.peerLive.queuedLabels : [])
-    const queueLines = queueManagerOpen
+    const queuedItems = queueManagerOpen
       ? []
-      : formatQueuedMessageLines(queueLabels, { paused: pendingNow.filter(entry => entry.paused).length })
-    if (queueLines.length > 0) {
-      preEditorBlocks.push({
-        lines: queueLines.map(text => ({ spans: [{ text, dim: true }] })),
-        marginTop: 1,
-      })
-      // Queue already owns the blank line above the input unit.
-      if (spinnerBlock) spinnerBlock = { ...spinnerBlock, marginTop: 0 }
-    }
+      : pendingNow.length > 0
+        ? pendingNow.map(entry => ({ text: entry.text, state: pendingEntryState(entry) }))
+        : (!st.isLoading && st.peerLive?.queuedLabels?.length
+            ? st.peerLive.queuedLabels.map(parseQueuedMessageLabel)
+            : [])
+    const queuedBlocks = buildQueuedMessageBlocks(queuedItems, cols, {
+      compacting: Boolean(deps.runInteractionInput().compacting),
+    })
+    const queuedRows = queuedBlocks.reduce((total, b) => total + b.lines.length, 0)
+    deps.adSlotWakeup.replace(nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
+      slots.card === 'idle' && queuedRows === 0 && deps.renderer.termCols >= 30))
     // Update notice: sits on the same row as the spinner so a long wait
     // never grows an extra blank line above the composer. Staged is green
     // because it wants to be seen: "restart when convenient". Downloading
@@ -348,7 +346,9 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const stripRows = activeItemsRowCount(activeItemsNow, st.activeItemsNav, prompt.rows, {
       stopHint: prompt.backgroundStopHint, stopPending: prompt.backgroundStopPending,
     })
-    const reserved = 8 + stripRows + (queueLines.length ? queueLines.length + 1 : 0)
+    const hasPreQueueBlock = Boolean(spinnerBlock || slots.steps || (btwState && slots.card === 'btw') || updateNotice)
+    const queuedHeight = queuedRows > 0 ? queuedRows + (hasPreQueueBlock ? 0 : 1) : 0
+    const reserved = 8 + stripRows + queuedHeight
       + (spinnerBlock ? 1 + (spinnerBlock.marginTop ?? 0) : 0)
     const room = Math.max(0, prompt.rows - reserved)
     const sideCard = btwState && slots.card === 'btw'
@@ -361,12 +361,16 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
         attachToSpinner: attachStepTrayToSpinner, maxRows: Math.max(0, room - sideRows),
       }))
     }
-    // The ad slot is an idle-time surface: hidden while a task or `/btw` card is visible.
-    if (adSlotTick.content && slots.card === 'idle' && !updateNotice) {
+    // The ad slot is an idle-time surface: hidden while a task, `/btw` card, or queued prompt is visible.
+    if (adSlotTick.content && slots.card === 'idle' && !updateNotice && queuedRows === 0) {
       preEditorBlocks.push(...buildAdSlotBlocks(st.adSlot, adSlotTick, deps.renderer.termCols, adSlotNow))
     }
     if (updateNotice) {
       preEditorBlocks.push(standaloneUpdateNotice(updateNotice, deps.renderer.termCols, preEditorBlocks.length > 0))
+    }
+    if (queuedBlocks.length > 0) {
+      const marginTop = preEditorBlocks.length > 0 ? 0 : 1
+      preEditorBlocks.push(...queuedBlocks.map((b, i) => i === 0 ? { ...b, marginTop } : b))
     }
 
     if (st.overlay.kind === 'transcript-scroll') {

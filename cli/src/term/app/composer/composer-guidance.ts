@@ -49,16 +49,11 @@ export function resolveComposerGuidance(input: {
     guidance.placeholder = 'Guide the agent while it works'
     guidance.shortPlaceholder = 'Guide while it works'
   }
-  const queued = input.queuedCount ?? 0
-  if (queued > 0) {
+  // Queued messages are displayed directly above the composer and their
+  // management shortcuts sit on the hint line below it, so keep the input
+  // placeholder focused on what typing will do while suppressing suggestions.
+  if ((input.queuedCount ?? 0) > 0) {
     guidance.allowSuggestion = false
-    if (state === 'compacting') {
-      guidance.placeholder = `${queued} queued · will run after compaction`
-      guidance.shortPlaceholder = `${queued} queued · after compaction`
-    } else if (state === 'active' || state === 'waiting-task' || state === 'retrying') {
-      guidance.placeholder = `${queued} ${queued === 1 ? 'message' : 'messages'} queued · Ctrl+G to manage`
-      guidance.shortPlaceholder = `${queued} queued · Ctrl+G`
-    }
   }
   return guidance
 }

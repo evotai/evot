@@ -47,7 +47,9 @@ export function visiblePendingEntries(state: PendingQueueState, target: QueueTar
 }
 /** `[now]` joins the running turn, `[after]` waits for it to end, `[paused]`
  * waits for an explicit resume. */
-export function pendingEntryState(entry: PendingEntry) {
+export type PendingEntryState = 'now' | 'after' | 'paused'
+
+export function pendingEntryState(entry: PendingEntry): PendingEntryState {
   return entry.paused ? 'paused' : entry.queue === 'follow_up' ? 'after' : 'now'
 }
 export function pendingEntryLabel(entry: PendingEntry): string {

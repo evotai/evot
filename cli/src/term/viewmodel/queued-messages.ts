@@ -1,37 +1,109 @@
-import { pendingQueueHint } from '../app/queue/queue-manage.js'
-
 /**
- * Visible copy for mid-stream queued user messages.
+ * Pure viewmodel for mid-stream queued user messages rendered immediately above
+ * the composer's top border (agy-style pending prompt strip):
  *
- * Placed above the spinner/prompt (pi-style) so a message that vanished from
- * the input box still has a clear home, plus the one-line hint for getting it
- * back (Esc) or, when the backlog is paused, continuing it.
+ *   ▸ 这台机器上还有其他的在占cpu，你要注意
+ *     └ Sending to agent...
+ *
+ * Each entry's status reflects its actual queue state rather than hardcoding
+ * one label:
+ *   - `now` (steering):       `Sending to agent...` in `theme.accentHex`
+ *   - `after` (follow_up):    `Queued for next turn` (or `Queued after compaction`) in `theme.mutedHex`
+ *   - `paused`:               `Paused · ctrl+g to resume` in `theme.accentHex`
+ *
+ * Shortcut hints (`esc pull back · ctrl+g manage`) live once on the composer's
+ * bottom hint row instead of repeating here.
  */
-export function formatQueuedMessageLines(
-  messages: string[],
-  options: { maxChars?: number; maxVisible?: number; paused?: number } = {},
-): string[] {
-  const maxChars = Number.isFinite(options.maxChars)
-    ? Math.max(16, Math.floor(options.maxChars!))
-    : 120
+
+import { getTheme } from '../../ui/theme/index.js'
+import { block, dim, line, type StyledLine, type ViewBlock } from './types.js'
+import { finiteSize, truncateToWidth } from './width.js'
+
+export type QueuedMessageState = 'now' | 'after' | 'paused'
+
+export interface QueuedMessageItem {
+  readonly text: string
+  readonly state: QueuedMessageState
+}
+
+export interface QueuedMessagesOptions {
+  readonly maxVisible?: number
+  readonly compacting?: boolean
+  /** True when another live block sits directly above, avoiding an extra blank row. */
+  readonly attachedAbove?: boolean
+}
+
+const LEAD_PREFIX = '▸ '
+const LEAD_WIDTH = 2
+const STATUS_PREFIX = '  └ '
+const STATUS_PREFIX_WIDTH = 4
+const LABEL_STATE_RE = /^\[(now|after|paused)\]\s*(.*)$/s
+
+/** Parse a wire/peer label like `"[now] text"` into a structured queued item. */
+export function parseQueuedMessageLabel(raw: string): QueuedMessageItem {
+  const match = LABEL_STATE_RE.exec(raw)
+  if (!match) return { state: 'now', text: raw }
+  return { state: match[1] as QueuedMessageState, text: match[2]! }
+}
+
+/** Human-readable delivery status shown on the subordinate `└` row. */
+export function queuedStatusLabel(
+  state: QueuedMessageState,
+  options: { compacting?: boolean } = {},
+): string {
+  switch (state) {
+    case 'now':
+      return 'Sending to agent...'
+    case 'after':
+      return options.compacting ? 'Queued after compaction' : 'Queued for next turn'
+    case 'paused':
+      return 'Paused · ctrl+g to resume'
+  }
+}
+
+export function buildQueuedMessageBlocks(
+  items: readonly QueuedMessageItem[],
+  columns: number,
+  options: QueuedMessagesOptions = {},
+): ViewBlock[] {
   const maxVisible = Number.isFinite(options.maxVisible)
     ? Math.max(1, Math.floor(options.maxVisible!))
     : 3
 
-  const previews = messages
-    .map(raw => raw.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-  if (previews.length === 0) return []
+  const normalized: QueuedMessageItem[] = []
+  for (const item of items) {
+    const text = item.text.replace(/\s+/g, ' ').trim()
+    if (text) normalized.push({ text, state: item.state })
+  }
+  if (normalized.length === 0) return []
 
-  const shown = previews.slice(0, maxVisible)
-  const lines = shown.map((one, index) => {
-    const prefix = `#${index + 1} `
-    const available = Math.max(1, maxChars - prefix.length)
-    const text = one.length > available ? `${one.slice(0, Math.max(1, available - 1))}…` : one
-    return `${prefix}${text}`
-  })
-  const hidden = previews.length - shown.length
-  if (hidden > 0) lines.push(`↓ ${hidden} more queued`)
-  lines.push(`↳ ${pendingQueueHint(options.paused ?? 0)}`)
-  return lines
+  const width = finiteSize(columns, 80)
+  const theme = getTheme()
+  const textBudget = Math.max(1, width - LEAD_WIDTH)
+  const statusBudget = Math.max(1, width - STATUS_PREFIX_WIDTH)
+  const shown = normalized.slice(0, maxVisible)
+  const lines: StyledLine[] = []
+
+  for (const entry of shown) {
+    lines.push(line(
+      { text: LEAD_PREFIX, hex: theme.mutedHex },
+      { text: truncateToWidth(entry.text, textBudget), hex: theme.panelMutedFg },
+    ))
+    const statusText = truncateToWidth(
+      queuedStatusLabel(entry.state, { compacting: options.compacting }),
+      statusBudget,
+    )
+    const statusHex = entry.state === 'after' ? theme.mutedHex : theme.accentHex
+    lines.push(line(
+      { text: STATUS_PREFIX, hex: theme.mutedHex },
+      { text: statusText, hex: statusHex },
+    ))
+  }
+
+  const hidden = normalized.length - shown.length
+  if (hidden > 0) {
+    lines.push(line(dim(truncateToWidth(`  ↓ ${hidden} more queued`, width))))
+  }
+
+  return [block(lines, options.attachedAbove ? 0 : 1)]
 }

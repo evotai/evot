@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { lastDraft, queueRows } from '../../../src/features/remote/phone-queue.js'
+import { lastDraft, queueRows, queueStateLabel } from '../../../src/features/remote/phone-queue.js'
 import legacy from '../../fixtures/contracts/remote-composer-legacy.json'
 
 const steer = {kind:'steer',draftId:'a',text:'same'}, later = {kind:'queue',draftId:'b',text:'same'}
@@ -20,4 +20,11 @@ test('in-flight queue requests appear once before the snapshot, older hosts need
   expect(queueRows({promptQueue:[],pendingDrafts:[]},[steer])).toEqual([]) // removed on computer; no phantom steer
   expect(lastDraft({promptQueue:[{draftId:'a'},{}],pendingDrafts:['a']})).toBeUndefined()
   expect(lastDraft({pendingSteers:['a']})).toBe('a')
+})
+
+test('queueStateLabel maps queue states to human-readable status labels', () => {
+  expect(queueStateLabel('now')).toBe('Sending to agent...')
+  expect(queueStateLabel('sending')).toBe('Sending to agent...')
+  expect(queueStateLabel('after')).toBe('Queued for next turn')
+  expect(queueStateLabel('paused')).toBe('Paused')
 })
