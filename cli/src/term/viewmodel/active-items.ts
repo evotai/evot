@@ -66,7 +66,28 @@ function truncateWithDots(text: string, maxWidth: number): string {
   return `${out}...`
 }
 
+function breathes(item: ActiveItem): boolean {
+  return item.kind === 'shell' && item.tone !== 'muted' && !item.process.waiting_for_input && !item.process.is_daemon
+}
+
+/** Off-screen commands must not keep the idle terminal animating. */
+export function hasBreathingDot(items: readonly ActiveItem[], nav: ActiveItemsNavState, rows: number): boolean {
+  const { start, end } = activeItemsWindow(items, nav, rows)
+  return items.slice(start, end).some(breathes)
+}
+
+/** Smoothly fade toward the themed background without ever losing the dot. */
+function breathingAccent(nowMs: number, accent: string, background: string): string {
+  const fade = 0.3 * (1 - Math.cos(2 * Math.PI * (nowMs % 2400) / 2400))
+  return '#' + [1, 3, 5].map(offset => {
+    const from = parseInt(accent.slice(offset, offset + 2), 16)
+    const to = parseInt(background.slice(offset, offset + 2), 16)
+    return Math.round(from + (to - from) * fade).toString(16).padStart(2, '0')
+  }).join('')
+}
+
 export interface ActiveItemsViewOptions {
+  readonly nowMs?: number
   readonly stopHint?: string
   readonly stopPending?: boolean
   /** Emit a closing full-width horizontal rule beneath the tray (agy layout). */
@@ -105,6 +126,7 @@ export function buildActiveItemsBlocks(
   const frame = createFrame(width, { rows: safeRows })
   const win = activeItemsWindow(items, nav, safeRows)
   const lines: StyledLine[] = []
+  const nowMs = options.nowMs ?? Date.now()
 
   if (win.aboveCount > 0) {
     lines.push(line(dim(`  ↑ ${win.aboveCount} more`)))
@@ -113,7 +135,7 @@ export function buildActiveItemsBlocks(
   for (let i = win.start; i < win.end; i++) {
     const item = items[i]!
     const highlighted = nav.focused && i === win.selectedIndex
-    lines.push(renderActiveItemRow(item, highlighted, width))
+    lines.push(renderActiveItemRow(item, highlighted, width, nowMs))
   }
 
   if (win.belowCount > 0) {
@@ -142,7 +164,7 @@ export function buildActiveItemsBlocks(
   return [block(lines)]
 }
 
-function renderActiveItemRow(item: ActiveItem, highlighted: boolean, columns: number): StyledLine {
+function renderActiveItemRow(item: ActiveItem, highlighted: boolean, columns: number, nowMs: number): StyledLine {
   const theme = getTheme()
   const bg = highlighted ? theme.selectionBgHex : undefined
   const withBg = (span: StyledSpan): StyledSpan => (bg ? { ...span, bg } : span)
@@ -157,7 +179,8 @@ function renderActiveItemRow(item: ActiveItem, highlighted: boolean, columns: nu
     : item.tone === 'muted'
       ? theme.mutedHex
       : theme.accentHex
-  const dot: StyledSpan = withBg({ text: '● ', hex: statusHex })
+  const dotHex = breathes(item) ? breathingAccent(nowMs, statusHex, bg ?? theme.panelBg) : statusHex
+  const dot: StyledSpan = withBg({ text: '● ', hex: dotHex })
   const clock = formatStartedClock(item.startedAtMs)
   const clockSpans: StyledSpan[] = clock
     ? [withBg(highlighted ? { text: `${clock} `, hex: theme.panelFg } : plain(`${clock} `))]

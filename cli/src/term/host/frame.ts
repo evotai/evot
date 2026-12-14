@@ -1,3 +1,4 @@
+import chalk from 'chalk'
 import { tabAction, tabActionHint } from '../app/composer/input-action.js'
 import { pendingQueueHint } from '../app/queue/queue-manage.js'
 import { currentQueueTarget, pendingEntryState, visiblePendingEntries } from '../app/queue/pending-queue.js'
@@ -26,7 +27,8 @@ import type { HistoryRenderCache } from '../viewmodel/history-cache.js'
 import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, buildQueuedMessageBlocks, parseQueuedMessageLabel, updateLiveHeight } from '../viewmodel/index.js'
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
-import { activeItemsRowCount } from '../viewmodel/active-items.js'
+import { activeItemsRowCount, hasBreathingDot } from '../viewmodel/active-items.js'
+import { SPINNER_INTERVAL_MS } from '../../ui/activity-frames.js'
 import { buildStepTrayBlocks } from '../viewmodel/step-tray.js'
 import { buildBtwCardBlocks } from '../viewmodel/btw-card.js'
 import type { BtwController } from '../app/btw/session.js'
@@ -39,7 +41,7 @@ import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface FrameDeps {
-  readonly adSlotWakeup: RenderWakeup
+  readonly frameWakeup: RenderWakeup
   readonly agent: Agent
   readonly taskIdentity: { readonly signedIn: boolean }
   readonly appVersion: string
@@ -323,8 +325,13 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       compacting: Boolean(deps.runInteractionInput().compacting),
     })
     const queuedRows = queuedBlocks.reduce((total, b) => total + b.lines.length, 0)
-    deps.adSlotWakeup.replace(nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
-      slots.card === 'idle' && queuedRows === 0 && deps.renderer.termCols >= 30))
+    const adDelay = nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
+      slots.card === 'idle' && queuedRows === 0 && deps.renderer.termCols >= 30)
+    // During a turn the spinner already repaints the strip. While idle, share
+    // one wakeup with the ad slot and let static or hidden tasks sleep.
+    const animate = !st.isLoading && st.overlay.kind === 'none' && chalk.level >= 2
+      && hasBreathingDot(activeItemsNow, st.activeItemsNav, prompt.rows)
+    deps.frameWakeup.replace(animate ? Math.min(adDelay ?? Infinity, SPINNER_INTERVAL_MS) : adDelay)
     // Update notice: sits on the same row as the spinner so a long wait
     // never grows an extra blank line above the composer. Staged is green
     // because it wants to be seen: "restart when convenient". Downloading

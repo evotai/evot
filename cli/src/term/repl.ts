@@ -207,7 +207,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get peerSync() { return peerSync },
     get syncCloudNow() { return cloudCtl.syncCloudNow },
     get unfreezeTerminalTitle() { return idle.unfreezeTerminalTitle },
-      get adSlotWakeup() { return adSlotWakeup },
+    get frameWakeup() { return frameWakeup },
     get appVersion() { return appVersion },
     get awaitedTaskSummary() { return idle.awaitedTaskSummary },
     get backgroundTerminals() { return backgroundTerminals },
@@ -319,8 +319,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   const backgroundJobs = new BackgroundScheduler()
   resources.add(() => backgroundJobs.dispose())
   const backgroundCleanup = new ResourceScope()
-  // Armed by buildFrame only while visible text or its lifecycle needs a wakeup.
-  const adSlotWakeup = new RenderWakeup(() => renderer.requestRender())
+  // One wakeup for visible frame animations outside the run spinner.
+  const frameWakeup = new RenderWakeup(() => renderer.requestRender())
 
   // Undo stack lives outside EditorState so snapshots stay plain data. Cleared
   // on submit/clear so a previous prompt cannot be restored into a new one.
@@ -1002,7 +1002,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     manualCompaction.abort()
     st.streamRef?.abort()
     runCtl.stopSpinner()
-    adSlotWakeup.dispose()
+    frameWakeup.dispose()
     resources.dispose()
     st.authWatcher?.dispose()
     st.authWatcher = null

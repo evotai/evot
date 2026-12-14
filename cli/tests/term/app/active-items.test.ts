@@ -14,6 +14,7 @@ import {
   activeItemsRowCount,
   buildActiveItemsBlocks,
   formatStartedClock,
+  hasBreathingDot,
 } from '../../../src/term/viewmodel/active-items.js'
 import { buildPromptBlocks, type PromptVMInput } from '../../../src/term/viewmodel/prompt.js'
 import { buildBackgroundOutputRegionLines } from '../../../src/term/viewmodel/selector.js'
@@ -211,6 +212,34 @@ describe('prompt + active items strip + timer detail rendering', () => {
     const ruleRows = lines.filter(line => /^─{40,}$/.test(line))
     expect(ruleRows.length).toBeGreaterThanOrEqual(3)
     expect(lines.join('\n')).toContain('2 tasks · /tasks')
+  })
+
+  test('running commands breathe smoothly without changing the label, status or layout', () => {
+    const items = buildActiveItems([proc()])
+    for (const nav of [createActiveItemsNavState(), focusActiveItems(items, 30)]) {
+      const row = (nowMs: number) => buildActiveItemsBlocks(items, nav, 96, 30, { nowMs })[0]!.lines[0]!.spans
+      const bright = row(0)
+      const dim = row(1200)
+      expect(bright[1]!.text).toBe('● ')
+      expect(new Set([bright[1]!.hex, row(600)[1]!.hex, dim[1]!.hex]).size).toBe(3)
+      expect(row(1800)).toEqual(row(600))
+      expect(row(2400)).toEqual(bright)
+      expect(dim.map((span, i) => i === 1 ? { ...span, hex: bright[1]!.hex } : span)).toEqual(bright)
+    }
+  })
+
+  test('only visible running commands request animation; prompts and schedules stay steady', () => {
+    const nav = createActiveItemsNavState()
+    const fixed = [timerProc(), proc({ task_id: 'input', waiting_for_input: 'name?' }),
+      proc({ task_id: 'daemon', is_daemon: true }), proc({ task_id: 'cron', kind: 'cron' })]
+    const items = buildActiveItems(fixed)
+    expect(hasBreathingDot(items, nav, 50)).toBe(false)
+    expect(buildActiveItemsBlocks(items, nav, 96, 50, { nowMs: 0 }))
+      .toEqual(buildActiveItemsBlocks(items, nav, 96, 50, { nowMs: 1200 }))
+    const more = buildActiveItems([...fixed, proc({ started_at_ms: 1 })])
+    expect(hasBreathingDot(more, nav, 40)).toBe(false)
+    expect(hasBreathingDot(more, nav, 50)).toBe(true)
+    expect(hasBreathingDot(buildActiveItems([proc({ status: 'completed' })]), nav, 50)).toBe(false)
   })
 
   test('renders live countdown for recurring cron schedules (active and daemon)', () => {
