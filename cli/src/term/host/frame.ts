@@ -281,15 +281,19 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const activity = deps.activity.current()
     const prompt = getPromptVM()
     const activeItemsNow = prompt.activeItems ?? []
+    const compacting = Boolean(deps.runInteractionInput().compacting)
+    const peerMirroring = !st.isLoading && Boolean(st.peerLive?.busy)
+    const effectiveSteps = peerMirroring ? (st.peerLive?.steps ?? []) : st.liveSteps
+    const stepsActive = !compacting && (st.isLoading || st.backgroundWaitSince !== null || peerMirroring)
     deps.progressBar?.update({
-      active: st.isLoading,
-      steps: st.liveSteps,
+      active: stepsActive,
+      steps: effectiveSteps,
       waitingForUser: st.overlay.kind === 'ask-user',
       hasWaitingInputTask: activeItemsNow.some(item => Boolean(item.process.waiting_for_input)),
     })
     const btwState = deps.btw?.snapshot()
     const slots = liveSlots({
-      active: st.isLoading, steps: st.liveSteps, covered: st.overlay.kind !== 'none' || commandWindowIsMounted,
+      active: stepsActive, steps: effectiveSteps, covered: st.overlay.kind !== 'none' || commandWindowIsMounted,
       typingCommand: Boolean(st.editor.completion), hasBtw: !!btwState, hasActivity: !!activity,
       backgroundOnly: activity?.kind === 'spinner' && activity.state.phase === 'awaiting_background',
       hasActiveItems: activeItemsNow.length > 0,
@@ -299,7 +303,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       ? buildRunStatusBlock(formatSpinnerLine(activity.state, Date.now(), activity.stats, {
           ...activity.options,
           columns: cols,
-          ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(st.liveSteps) } : {}),
+          ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(effectiveSteps) } : {}),
         }), cols)
       : null
 
@@ -364,7 +368,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     if (spinnerBlock) preEditorBlocks.push(spinnerBlock)
     if (slots.steps) {
       const sideRows = sideCard.reduce((total, b) => total + b.lines.length + (b.marginTop ?? 0), 0)
-      preEditorBlocks.push(...buildStepTrayBlocks(st.liveSteps, st.isLoading, cols, {
+      preEditorBlocks.push(...buildStepTrayBlocks(effectiveSteps, stepsActive, cols, {
         attachToSpinner: attachStepTrayToSpinner, maxRows: Math.max(0, room - sideRows),
       }))
     }

@@ -223,3 +223,107 @@ test('a preamble before the answer is kept as context and the answer names the e
   source.user('x'.repeat(20_000)); source.observe(answer('y'.repeat(20_000)))
   expect(source.snapshot().workflow.thread?.[0]?.assistant).toBe('Fixed the off-by-one.')
 })
+
+test('update_steps populates structured tasks, mid-run steers preserve them, and steering skips do not fail the turn', () => {
+  const source = new SuggestionContext()
+  source.user('Ship multi-step feature')
+  source.observe({
+    kind: 'assistant_completed',
+    payload: {
+      stop_reason: 'toolUse',
+      content: [
+        {
+          type: 'tool_call',
+          id: 's1',
+          name: 'update_steps',
+          input: {
+            steps: [
+              { title: '1. Audit engine', status: 'done' },
+              { title: 'Step 2: Patch runner', status: 'in_progress' },
+              { title: '3. Verify tests', status: 'pending' },
+            ],
+          },
+        },
+        { type: 'tool_call', id: 'b1', name: 'bash', input: { description: 'Run checks' } },
+      ],
+    },
+  })
+  source.observe({
+    kind: 'tool_finished',
+    payload: {
+      tool_call_id: 's1',
+      tool_name: 'update_steps',
+      is_error: false,
+      details: {
+        steps: [
+          { title: 'Audit engine', status: 'done' },
+          { title: 'Patch runner', status: 'in_progress' },
+          { title: 'Verify tests', status: 'pending' },
+        ],
+      },
+    },
+  })
+  source.observe({
+    kind: 'tool_finished',
+    payload: {
+      tool_call_id: 'b1',
+      tool_name: 'bash',
+      is_error: true,
+      content: 'Not run: the user sent a new message before this call started. Re-issue it after reading that message if it is still needed.',
+    },
+  })
+
+  // Steering-skipped tool must clear pending_tools without marking the turn failed.
+  const afterSkip = source.snapshot({ execution: 'running', mode: 'normal', queued: 0, background: 0 })
+  expect(afterSkip.workflow.pending_tools).toBe(0)
+  expect(afterSkip.workflow.last_turn).toBe('unfinished')
+  expect(afterSkip.workflow.tasks).toEqual({
+    source: 'checklist',
+    completed: 1,
+    in_progress: 1,
+    pending: 1,
+    next: [
+      { text: 'Patch runner', status: 'in_progress' },
+      { text: 'Verify tests', status: 'pending' },
+    ],
+  })
+
+  // Mid-run user steer appends text without wiping tasks or execution progress.
+  source.user('also check logs', { execution: 'running', mode: 'normal', queued: 0, background: 0 })
+  const afterSteer = source.snapshot({ execution: 'running', mode: 'normal', queued: 0, background: 0 })
+  expect(afterSteer.messages.map(m => m.text)).toEqual(['Ship multi-step feature', 'also check logs'])
+  expect(afterSteer.workflow.tasks).toEqual(afterSkip.workflow.tasks)
+  expect(afterSteer.workflow.progress?.calls).toBe(2)
+
+  // Replaying persisted mid_run user input preserves structured update_steps tasks as well.
+  const replayed = new SuggestionContext()
+  replayed.restore([
+    { type: 'user', text: 'Ship multi-step feature' },
+    {
+      type: 'assistant',
+      stop_reason: 'toolUse',
+      content: [
+        {
+          type: 'tool_call',
+          id: 's1',
+          name: 'update_steps',
+          input: {
+            steps: [
+              { title: 'Audit engine', status: 'done' },
+              { title: 'Patch runner', status: 'in_progress' },
+            ],
+          },
+        },
+      ],
+    },
+    { type: 'tool_result', tool_call_id: 's1', tool_name: 'update_steps', is_error: false },
+    { type: 'user', text: 'also check logs', provenance: { mid_run: true } },
+  ])
+  expect(replayed.snapshot().workflow.tasks).toEqual({
+    source: 'checklist',
+    completed: 1,
+    in_progress: 1,
+    pending: 0,
+    next: [{ text: 'Patch runner', status: 'in_progress' }],
+  })
+})

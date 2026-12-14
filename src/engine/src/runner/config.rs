@@ -15,6 +15,9 @@ pub type ConvertToLlmFn = Box<dyn Fn(&[AgentMessage]) -> Vec<Message> + Send + S
 pub type TransformContextFn = Box<dyn Fn(Vec<AgentMessage>) -> Vec<AgentMessage> + Send + Sync>;
 /// Type alias for steering/follow-up message callbacks.
 pub type GetMessagesFn = Box<dyn Fn() -> Vec<AgentMessage> + Send + Sync>;
+/// Requeues drained prompt messages back onto their source queues if a run
+/// exits before admitting them into conversation history.
+pub type RequeueMessagesFn = Box<dyn Fn(Vec<AgentMessage>) + Send + Sync>;
 /// Returns whether agent-tracked background tasks or timers are still running.
 pub type HasRunningTasksFn = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Supplies the effort to snapshot for each new provider request.
@@ -49,6 +52,10 @@ pub struct AgentLoopConfig {
 
     /// Get follow-up messages (queued work after agent finishes).
     pub get_follow_up_messages: Option<GetMessagesFn>,
+
+    /// Return drained-but-unadmitted queued user prompts back to their source
+    /// queues when the loop exits early (e.g. cancellation or segment yield).
+    pub requeue_unadmitted: Option<RequeueMessagesFn>,
 
     /// Drain asynchronous background task / timer notifications at turn
     /// boundaries before the next LLM request, without cancelling unfinished

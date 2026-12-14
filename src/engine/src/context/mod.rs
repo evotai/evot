@@ -54,6 +54,7 @@ pub use limits::ExecutionTracker;
 pub use limits::IdleClock;
 pub use limits::IdlePause;
 pub use limits::SharedExecutionTracker;
+pub use sanitize::merge_ephemeral_guards_into_preceding_user;
 pub use sanitize::merge_runtime_notices_into_preceding_tool_result;
 pub use sanitize::sanitize_tool_pairs;
 pub use tokens::compute_call_stats;

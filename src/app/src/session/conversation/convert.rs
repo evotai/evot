@@ -46,7 +46,7 @@ pub fn transcript_from_agent_message(message: &evot_engine::AgentMessage) -> Tra
                 provenance: saved, ..
             } = &mut item
             {
-                *saved = provenance.clone();
+                *saved = provenance.as_ref().map(|p| p.clone().without_transient());
             }
             item
         }

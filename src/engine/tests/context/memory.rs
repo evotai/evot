@@ -124,6 +124,7 @@ fn memory_accumulates_state_from_prev() {
         file_ops: prev_file_ops,
         env_discoveries: vec!["rust 1.75".to_string()],
         completed_requests: vec!["old request".to_string()],
+        primary_requests: vec!["old request".to_string()],
         timestamp: 1000,
         generation: 1,
         last_summary: None,
@@ -144,4 +145,37 @@ fn memory_accumulates_state_from_prev() {
     assert!(state
         .completed_requests
         .contains(&"old request".to_string()));
+}
+
+#[test]
+fn user_objectives_snapshot_preserves_latest_primary_objective_despite_many_mid_run_steers() {
+    let steer = |text: &str| {
+        let mut prov = InputProvenance::new(vec![InputSource::User]);
+        prov.apply_delivery(InputDelivery::Steer);
+        AgentMessage::Llm(Message::User {
+            provenance: Some(prov),
+            content: vec![Content::Text { text: text.into() }],
+            timestamp: 0,
+        })
+    };
+    let evicted = vec![
+        user_msg("Initial repo exploration"),
+        assistant_msg("Explored"),
+        user_msg("Refactor the checkout pipeline end-to-end"),
+        steer("check logs"),
+        steer("also verify metrics"),
+        steer("ignore test_old"),
+        steer("use json"),
+        steer("keep error messages short"),
+        steer("run clippy too"),
+        steer("double check timeout"),
+    ];
+    let state = memory::build_state(&evicted, None, None);
+    let snapshot = match memory::format_user_objectives_snapshot(&state) {
+        Some(text) => text,
+        None => panic!("expected verbatim objectives snapshot"),
+    };
+    assert!(snapshot.contains("Initial repo exploration"));
+    assert!(snapshot.contains("Refactor the checkout pipeline end-to-end"));
+    assert!(snapshot.contains("double check timeout"));
 }

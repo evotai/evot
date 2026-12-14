@@ -140,6 +140,16 @@ export class PendingQueue {
     }
   }
 
+  /** Consume one prompt directly when the engine emits `queued_prompt_admitted`.
+   * Idempotent: returns `[]` if an earlier reconcile already retired it. */
+  consumeAdmitted(stream: QueryStream, nativeId: string): PendingEntry[] {
+    const entry = this.state.entries.find(candidate => candidate.native?.stream === stream && candidate.native.id === nativeId)
+    if (!entry) return []
+    this.state.entries = this.state.entries.filter(candidate => candidate !== entry)
+    if (this.state.blocked) this.state.blocked = this.state.entries.some(candidate => candidate.native !== undefined)
+    return [entry]
+  }
+
   /** A failed read is never evidence of consumption. Read both queues before
    * mutating anything, even if only one currently has visible entries. */
   reconcile(stream: QueryStream): PendingEntry[] {
@@ -156,6 +166,59 @@ export class PendingQueue {
     const removed = new Set(consumed.map(entry => entry.id))
     this.state.entries = this.state.entries.filter(entry => !removed.has(entry.id))
     return consumed
+  }
+
+  /** Promote a queued `[after]` (`follow_up`) entry into `[now]` (`steering`). */
+  promoteToSteer(entry: PendingEntry, version: number): void {
+    if (!this.state.entries.includes(entry) || entry.version !== version) throw new Error('Queued prompt changed or was already consumed.')
+    if (entry.queue !== 'follow_up') throw new Error('Prompt is already set to send immediately.')
+    if (entry.native) {
+      const sent = entry.native.stream.sendQueuedPromptNow(entry.native.id, entry.native.version)
+      entry.native = { stream: entry.native.stream, id: sent.id, version: sent.version }
+    }
+    entry.queue = 'steering'
+    entry.version++
+  }
+
+  /** Reorder an entry one slot up or down within its queue group. */
+  move(entry: PendingEntry, version: number, direction: 'up' | 'down'): boolean {
+    if (!this.state.entries.includes(entry) || entry.version !== version) throw new Error('Queued prompt changed or was already consumed.')
+    const group = this.state.entries.filter(candidate =>
+      candidate.target === entry.target && candidate.queue === entry.queue && candidate.paused === entry.paused)
+    const index = group.indexOf(entry)
+    if (index < 0) return false
+    const targetIndex = direction === 'up' ? index - 1 : index + 1
+    if (targetIndex < 0 || targetIndex >= group.length) return false
+    const neighbor = group[targetIndex]!
+    if (entry.native && neighbor.native && entry.native.stream === neighbor.native.stream) {
+      const moved = entry.native.stream.moveQueuedPrompt(entry.queue, entry.native.id, entry.native.version, direction)
+      entry.native.version = moved.version
+      neighbor.native.version++
+    }
+    const prevSeq = entry.sequence
+    entry.sequence = neighbor.sequence
+    neighbor.sequence = prevSeq
+    entry.version++
+    neighbor.version++
+    this.state.entries.sort((a, b) => a.sequence - b.sequence)
+    return true
+  }
+
+  /** Drop entries already captured into an immediate `/restart now` checkpoint
+   * so process teardown does not report them as discarded. */
+  discardForImmediateRestart(target: QueueTarget): void {
+    const remaining: PendingEntry[] = []
+    for (const entry of this.state.entries) {
+      if (entry.target !== target) {
+        remaining.push(entry)
+        continue
+      }
+      if (entry.native) {
+        try { entry.native.stream.removeQueuedPrompt(entry.queue, entry.native.id, entry.native.version) } catch { /* stream is exiting */ }
+      }
+    }
+    this.state.entries = remaining
+    this.state.blocked = remaining.some(candidate => candidate.native !== undefined)
   }
 
   remove(entry: PendingEntry, version: number): void {

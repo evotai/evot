@@ -218,6 +218,12 @@ export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDe
       case 'queue-remove':
         deps.queueEdit.removeQueuedPrompt(action.entry)
         return
+      case 'queue-promote':
+        deps.queueEdit.promoteQueuedPrompt(action.entry)
+        return
+      case 'queue-move':
+        deps.queueEdit.moveQueuedPrompt(action.entry, action.direction)
+        return
       case 'none':
         return
     }

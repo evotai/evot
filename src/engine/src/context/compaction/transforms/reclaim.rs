@@ -36,7 +36,9 @@ pub fn micro_reclaim_old_tool_results(
     }
 
     // Walk backwards to protect the recent tail budget AND at least the latest
-    // non-runtime user turn.
+    // request-opening user turn (falling back to latest non-runtime user turn).
+    // A brief mid-run steer must not shrink the protected tool-result tail of
+    // the active request.
     let mut kept_tokens = 0usize;
     let mut protect_from = messages.len();
     for i in (0..messages.len()).rev() {
@@ -46,17 +48,25 @@ pub fn micro_reclaim_old_tool_results(
             break;
         }
     }
-    if let Some(last_user) = messages.iter().rposition(|m| {
-        matches!(
-            m,
-            AgentMessage::Llm(Message::User { provenance, .. })
-                if !provenance.as_ref().is_some_and(|p| {
-                    p.sources
-                        .iter()
-                        .all(|s| matches!(s, InputSource::Runtime { .. }))
-                })
-        )
-    }) {
+    let last_request_user = messages
+        .iter()
+        .rposition(|m| {
+            matches!(
+                m,
+                AgentMessage::Llm(Message::User { provenance, .. })
+                    if provenance.as_ref().is_none_or(|p| p.opens_user_request())
+            )
+        })
+        .or_else(|| {
+            messages.iter().rposition(|m| {
+                matches!(
+                    m,
+                    AgentMessage::Llm(Message::User { provenance, .. })
+                        if provenance.as_ref().is_none_or(|p| p.has_authored_user_input())
+                )
+            })
+        });
+    if let Some(last_user) = last_request_user {
         protect_from = protect_from.min(last_user);
     }
 
@@ -166,12 +176,18 @@ pub fn run(messages: Vec<AgentMessage>) -> (Vec<AgentMessage>, usize) {
 }
 
 fn clear_current_run(messages: Vec<AgentMessage>) -> (Vec<AgentMessage>, usize) {
-    // Mark which messages have a user message after them.
+    // Mark which messages have a subsequent request-opening user message
+    // (`Prompt` or post-settlement `FollowUp`). Mid-run `Steer` and runtime
+    // notices remain part of the current run and must not clear its results.
     let mut has_user_after = vec![false; messages.len()];
     let mut seen_user = false;
     for i in (0..messages.len()).rev() {
         has_user_after[i] = seen_user;
-        if matches!(&messages[i], AgentMessage::Llm(Message::User { .. })) {
+        if matches!(
+            &messages[i],
+            AgentMessage::Llm(Message::User { provenance, .. })
+                if provenance.as_ref().is_none_or(|p| p.opens_user_request())
+        ) {
             seen_user = true;
         }
     }

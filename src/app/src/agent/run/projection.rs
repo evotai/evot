@@ -224,15 +224,26 @@ pub fn map_agent_event(event: &evot_engine::AgentEvent) -> Vec<RuntimeEvent> {
                         error_message: error_message.clone(),
                     }),
                 ]
-            } else if matches!(
-                message,
-                evot_engine::AgentMessage::Llm(evot_engine::Message::User { .. })
-            ) {
+            } else if let evot_engine::AgentMessage::Llm(evot_engine::Message::User {
+                provenance,
+                ..
+            }) = message
+            {
                 // Initial prompts and admitted steering/follow-up messages share
-                // this boundary. Persist all of them in engine order, once.
-                vec![RuntimeEvent::Transcript(transcript_from_agent_message(
+                // this boundary. Persist all of them in engine order, once, then
+                // publish the admission signal for queued entries.
+                let mut events = vec![RuntimeEvent::Transcript(transcript_from_agent_message(
                     message,
-                ))]
+                ))];
+                if let Some(origin) = provenance.as_ref().and_then(|p| p.queue_origin.as_ref()) {
+                    events.push(RuntimeEvent::Public(
+                        RunEventPayload::QueuedPromptAdmitted {
+                            queue_id: origin.id.clone(),
+                            delivery: origin.delivery.as_str().to_string(),
+                        },
+                    ));
+                }
+                events
             } else {
                 vec![]
             }
@@ -324,6 +335,7 @@ pub fn map_agent_event(event: &evot_engine::AgentEvent) -> Vec<RuntimeEvent> {
             turn,
             attempt,
             injected_count,
+            user_injected_count,
             request,
             stats,
             budget,
@@ -366,6 +378,7 @@ pub fn map_agent_event(event: &evot_engine::AgentEvent) -> Vec<RuntimeEvent> {
                     turn: *turn,
                     attempt: *attempt,
                     injected_count: *injected_count,
+                    user_injected_count: Some(*user_injected_count),
                     model: request.model.clone(),
                     provider: request.provider.clone(),
                     thinking_level: Some(request.thinking_level.as_str().into()),

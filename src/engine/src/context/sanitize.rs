@@ -154,3 +154,47 @@ pub fn merge_runtime_notices_into_preceding_tool_result(messages: Vec<Message>) 
     }
     merged
 }
+
+fn is_mergeable_ephemeral_guard(message: &Message) -> bool {
+    let Message::User {
+        provenance: Some(provenance),
+        content,
+        ..
+    } = message
+    else {
+        return false;
+    };
+    !content.is_empty()
+        && content
+            .iter()
+            .all(|block| matches!(block, Content::Text { .. }))
+        && provenance.is_ephemeral_guard()
+}
+
+/// Coalesce text-only ephemeral runtime guard notices (`steer_notice`,
+/// `incomplete_steps_guard`, `thinking_only_guard`, etc.) into an immediately
+/// preceding `Message::User` turn so non-Anthropic providers see one coherent
+/// user message instead of consecutive fragmented `"role": "user"` turns.
+pub fn merge_ephemeral_guards_into_preceding_user(messages: Vec<Message>) -> Vec<Message> {
+    let mut merged: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        if is_mergeable_ephemeral_guard(&message) {
+            if let Some(Message::User { content: prev, .. }) = merged.last_mut() {
+                if let Message::User { content, .. } = message {
+                    for block in content {
+                        if let Content::Text { text } = block {
+                            if !text.trim().is_empty() {
+                                prev.push(Content::Text {
+                                    text: format!("\n\n{text}"),
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        merged.push(message);
+    }
+    merged
+}

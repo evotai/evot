@@ -10,7 +10,7 @@
  * the active run instead of starting a colliding second run.
  */
 
-import type { UIAssistantBlock } from '../../render/message-types.js'
+import type { StepItem, UIAssistantBlock } from '../../render/message-types.js'
 import type { RemoteImage } from './protocol.js'
 
 export interface PeerPrompt {
@@ -70,6 +70,8 @@ export interface PeerSessionSnapshot {
   spinner: PeerSpinnerSnapshot | null
   spinnerStats?: PeerSpinnerStats
   queuedLabels?: string[]
+  /** Active step checklist mirrored while the peer window is running. */
+  steps?: StepItem[]
   /** Empty-composer placeholder suggestion so sibling windows stay aligned. */
   suggestion?: PeerSuggestionSnapshot
 }

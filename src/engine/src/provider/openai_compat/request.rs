@@ -43,7 +43,51 @@ pub fn build_request_body(config: &StreamConfig, compat: &OpenAiCompat) -> serde
 
     for msg in &config.messages {
         match msg {
-            Message::User { content, .. } => {
+            Message::User {
+                content,
+                provenance,
+                ..
+            } => {
+                let is_ephemeral = provenance.as_ref().is_some_and(|p| p.is_ephemeral_guard());
+                if is_ephemeral
+                    && messages
+                        .last()
+                        .and_then(|m| m.get("role"))
+                        .and_then(|r| r.as_str())
+                        == Some("user")
+                {
+                    let extra = content
+                        .iter()
+                        .filter_map(|c| match c {
+                            Content::Text { text } if !text.trim().is_empty() => {
+                                Some(text.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if !extra.is_empty() {
+                        if let Some(prev) = messages.last_mut() {
+                            match prev.get_mut("content") {
+                                Some(serde_json::Value::String(s)) => {
+                                    if !s.is_empty() {
+                                        s.push_str("\n\n");
+                                    }
+                                    s.push_str(&extra);
+                                    continue;
+                                }
+                                Some(serde_json::Value::Array(arr)) => {
+                                    arr.push(serde_json::json!({
+                                        "type": "text",
+                                        "text": format!("\n\n{extra}"),
+                                    }));
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
                 messages.push(serde_json::json!({
                     "role": "user",
                     "content": content_to_openai(content, supports_image),

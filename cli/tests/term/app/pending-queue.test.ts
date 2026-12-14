@@ -229,3 +229,39 @@ test('bounded seeded actions conserve every accepted entry and never consume an 
     }
   }
 })
+
+test('consumeAdmitted retires exact native entry idempotently without polling', () => {
+  const h = harness(), b = h.accept('B'), c = h.accept('C')
+  h.queue.attach(h.native.stream)
+  const admitted = h.native.consume()
+  if (!admitted) throw new Error('expected native entry')
+  expect(h.queue.consumeAdmitted(h.native.stream, admitted.id)).toEqual([b])
+  expect(h.queue.consumeAdmitted(h.native.stream, admitted.id)).toEqual([])
+  expect(h.queue.reconcile(h.native.stream)).toEqual([])
+  expect(h.queue.visible('session-a')).toEqual([c])
+})
+
+test('promoteToSteer and move update local and native queues while preserving phoneDraftId', () => {
+  const h = harness()
+  const a = h.queue.accept({ target: 'session-a', queue: 'follow_up', phoneDraftId: 'phone-1', text: 'A', expandedText: 'A', snapshot: draft('A') })
+  const b = h.queue.accept({ target: 'session-a', queue: 'follow_up', text: 'B', expandedText: 'B', snapshot: draft('B') })
+  h.queue.attach(h.native.stream)
+  expect(h.queue.move(b, b.version, 'up')).toBe(true)
+  expect(h.queue.visible('session-a').map(entry => entry.text)).toEqual(['B', 'A'])
+  expect(h.native.queues.follow_up.map(entry => entry.id)).toEqual([b.native?.id, a.native?.id])
+  h.queue.promoteToSteer(a, a.version)
+  expect(a.queue).toBe('steering')
+  expect(a.phoneDraftId).toBe('phone-1')
+  expect(h.native.queues.steering).toHaveLength(1)
+  expect(h.native.queues.follow_up).toHaveLength(1)
+})
+
+test('discardForImmediateRestart clears both local and native-attached entries for the target', () => {
+  const h = harness()
+  h.accept('A')
+  h.queue.attach(h.native.stream)
+  h.accept('B')
+  h.queue.discardForImmediateRestart('session-a')
+  expect(h.queue.visible('session-a')).toEqual([])
+  expect(h.native.queues.follow_up).toEqual([])
+})

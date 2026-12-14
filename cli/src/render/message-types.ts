@@ -10,6 +10,13 @@ import type { SavedPrivacyCard } from '../native/contracts/privacy.js'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+export type StepStatus = 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed'
+
+export interface StepItem {
+  readonly title: string
+  readonly status: StepStatus
+}
+
 export interface UIMessage {
   id: string
   role: MessageRole

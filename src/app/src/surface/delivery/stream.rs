@@ -164,17 +164,27 @@ async fn deliver_progressive(
     max_edits: usize,
 ) -> Result<String> {
     let mut state = ProgressiveState::new(sink, chat_id, max_len, max_edits);
+    let mut pending_user_steer = false;
 
     while let Some(event) = run.next().await {
         match &event.payload {
+            RunEventPayload::QueuedPromptAdmitted { .. } => {
+                pending_user_steer = true;
+            }
+
             RunEventPayload::LlmCallStarted {
                 turn,
                 attempt: 0,
                 injected_count,
+                user_injected_count,
                 ..
-            } if *turn > 1 && *injected_count > 0 => {
-                state.seal_current_message().await;
-                state.in_steered_reply = true;
+            } if *turn > 1 => {
+                let authored_steer = std::mem::take(&mut pending_user_steer)
+                    || user_injected_count.unwrap_or(*injected_count) > 0;
+                if authored_steer {
+                    state.seal_current_message().await;
+                    state.in_steered_reply = true;
+                }
             }
 
             RunEventPayload::AssistantCompleted { content, .. } => {
@@ -228,7 +238,9 @@ async fn deliver_progressive(
                 }
             }
 
-            RunEventPayload::ToolStarted { tool_name, .. } if config.show_tool_progress => {
+            RunEventPayload::ToolStarted { tool_name, .. }
+                if config.show_tool_progress && !is_progress_meta_tool(tool_name) =>
+            {
                 state.tool_status = format!("\u{1f527} {tool_name}...");
                 state.flush_or_rollover().await;
             }
@@ -237,7 +249,7 @@ async fn deliver_progressive(
                 tool_name,
                 is_error,
                 ..
-            } if config.show_tool_progress => {
+            } if config.show_tool_progress && !is_progress_meta_tool(tool_name) => {
                 let icon = if *is_error { "\u{274c}" } else { "\u{2705}" };
                 state.tool_status = format!("{icon} {tool_name}");
                 state.flush_or_rollover().await;
@@ -286,22 +298,31 @@ async fn deliver_final(
     let mut text_buf = String::new();
     let mut text_offset = 0;
     let mut in_steered_reply = false;
+    let mut pending_user_steer = false;
     while let Some(event) = run.next().await {
         match &event.payload {
+            RunEventPayload::QueuedPromptAdmitted { .. } => {
+                pending_user_steer = true;
+            }
             RunEventPayload::LlmCallStarted {
                 turn,
                 attempt: 0,
                 injected_count,
+                user_injected_count,
                 ..
-            } if *turn > 1 && *injected_count > 0 => {
-                let prior = &text_buf[text_offset..];
-                if !prior.trim().is_empty() {
-                    let _ = sink
-                        .send_text(chat_id, &truncate_safe(prior, max_len))
-                        .await;
+            } if *turn > 1 => {
+                let authored_steer = std::mem::take(&mut pending_user_steer)
+                    || user_injected_count.unwrap_or(*injected_count) > 0;
+                if authored_steer {
+                    let prior = &text_buf[text_offset..];
+                    if !prior.trim().is_empty() {
+                        let _ = sink
+                            .send_text(chat_id, &truncate_safe(prior, max_len))
+                            .await;
+                    }
+                    text_offset = text_buf.len();
+                    in_steered_reply = true;
                 }
-                text_offset = text_buf.len();
-                in_steered_reply = true;
             }
             RunEventPayload::AssistantCompleted { content, .. } if in_steered_reply => {
                 let has_text = content.iter().any(|block| {
@@ -346,6 +367,12 @@ async fn deliver_final(
 }
 
 // ── Helpers ──
+
+fn is_progress_meta_tool(name: &str) -> bool {
+    evot_engine::tools::is_update_steps_name(name)
+        || name.eq_ignore_ascii_case("update_focus")
+        || name.eq_ignore_ascii_case("updatefocus")
+}
 
 fn compose_display(text: &str, tool_status: &str, max_len: usize) -> String {
     let reserve = 80;

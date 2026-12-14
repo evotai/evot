@@ -38,7 +38,7 @@ export interface ScrollbackController {
   commitSystem(id: string, text: string, kind?: "user" | "assistant" | "thinking" | "tool" | "tool_result" | "verbose" | "error" | "system" | "cancelled", mirror?: boolean): void
   commitLocalNotice(id: string, text: string): void
   commitSystemLines(outputLines: OutputLine[]): void
-  commitUserMessage(text: string, photoId?: string): void
+  commitUserMessage(text: string, photoId?: string, options?: { midRun?: boolean }): void
   memoryLine(): string
   restoreLines(outputLines: OutputLine[], expandedOutputLines?: OutputLine[]): void
 }
@@ -54,9 +54,9 @@ export function createScrollbackController(st: ReplState, deps: ScrollbackDeps):
     deps.committer.restore(outputLines, expandedOutputLines)
   }
 
-  function commitUserMessage(text: string, photoId?: string): void {
+  function commitUserMessage(text: string, photoId?: string, options?: { midRun?: boolean }): void {
     st.conversationTail.append('user', text, photoId)
-    deps.suggestionContext.user(text, deps.liveWorkflowRuntime())
+    deps.suggestionContext.user(text, deps.liveWorkflowRuntime(), options)
     commitLines(buildUserMessage(text))
   }
 

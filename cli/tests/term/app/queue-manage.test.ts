@@ -29,13 +29,17 @@ describe('queue manager', () => {
   test('builds the grok-style queue selector', () => {
     const state = createQueueSelectorState(entries)
     expect(state.title).toBe(QUEUE_SELECTOR_TITLE)
-    expect(state.subtitle).toBe('2 queued')
+    expect(state.subtitle).toContain('2 queued')
+    expect(state.subtitle).toContain('s send now')
   })
 
-  test('maps enter and delete actions', () => {
+  test('maps enter, delete, promote, and move actions', () => {
     const items = formatQueueSelectorItems(entries)
     expect(decideQueueSelectorAction(items[0]!, 'enter')).toEqual({ kind: 'edit', entry: entries[0] })
     expect(decideQueueSelectorAction(items[1]!, 'delete')).toEqual({ kind: 'remove', entry: entries[1] })
+    expect(decideQueueSelectorAction(items[0]!, 'promote')).toEqual({ kind: 'promote', entry: entries[0] })
+    expect(decideQueueSelectorAction(items[1]!, 'move-up')).toEqual({ kind: 'move', entry: entries[1], direction: 'up' })
+    expect(decideQueueSelectorAction(items[0]!, 'move-down')).toEqual({ kind: 'move', entry: entries[0], direction: 'down' })
   })
 
   test('explicit Resume row is actionable only through Enter, never entry Edit/Remove', () => {

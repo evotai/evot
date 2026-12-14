@@ -33,6 +33,12 @@ pub enum AssistantContentType {
 pub enum RunEventPayload {
     RunStarted {},
     TurnStarted {},
+    /// Emitted when a queued prompt (`steer` or `follow_up`) is durably
+    /// admitted into the active run's history, carrying its native queue id.
+    QueuedPromptAdmitted {
+        queue_id: String,
+        delivery: String,
+    },
     PrivacyCard {
         card: serde_json::Value,
     },
@@ -91,6 +97,8 @@ pub enum RunEventPayload {
         turn: usize,
         attempt: usize,
         injected_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_injected_count: Option<usize>,
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
@@ -266,6 +274,7 @@ impl RunEventPayload {
         match self {
             Self::RunStarted { .. } => "run_started",
             Self::TurnStarted { .. } => "turn_started",
+            Self::QueuedPromptAdmitted { .. } => "queued_prompt_admitted",
             Self::PrivacyCard { .. } => "privacy_card",
             Self::AssistantDelta { .. } => "assistant_delta",
             Self::AssistantToolCall { .. } => "assistant_tool_call",

@@ -265,12 +265,19 @@ async fn run_loop(args: ExecuteRunArgs, tx: EventSender, control: RunControl) {
             (None, None) => {
                 // Close admission before the final queue check so a concurrent
                 // `try_steer` cannot report success after the run stops
-                // reading its steering queue.
+                // reading its queues. Drain steering first, then follow-up,
+                // preserving delivery provenance and queue_origin tags.
                 control.close_steering_admission();
-                let late = control
-                    .queues()
-                    .steering()
-                    .drain_messages(evot_engine::agent::QueueMode::All);
+                let mut late = control.queues().steering().drain_messages_tagged(
+                    evot_engine::agent::QueueMode::All,
+                    evot_engine::InputDelivery::Steer,
+                );
+                if late.is_empty() {
+                    late = control.queues().follow_up().drain_messages_tagged(
+                        evot_engine::agent::QueueMode::OneAtATime,
+                        evot_engine::InputDelivery::FollowUp,
+                    );
+                }
                 if !late.is_empty() && !control.is_cancelled() {
                     control.reopen_steering_admission();
                     start = SegmentStart::Drained {

@@ -22,6 +22,7 @@ import { RendererTrace } from './diagnostics/renderer-trace.js'
 import { BannerCache } from './widgets/banner-cache.js'
 import { TerminalProgressBar } from './widgets/progress-bar.js'
 import { BtwController } from './app/btw/session.js'
+import { foldMessagesIntoChecklist, isStepTrayOpen, liveProgressFrom } from './app/progress/step-tray.js'
 import { createAdSlotState, triggerAdSlot } from './viewmodel/ad-slot.js'
 import { HistoryRenderCache } from './viewmodel/history-cache.js'
 import { Committer } from './screen/committer.js'
@@ -342,7 +343,13 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     getDispatch: () => st.queueDispatchId,
     setDispatch: id => { st.queueDispatchId = id },
     consumed: entries => {
-      for (const entry of entries) scrollback.commitUserMessage(entry.text, entry.contentJson ? entry.phoneDraftId : undefined)
+      for (const entry of entries) {
+        scrollback.commitUserMessage(
+          entry.text,
+          entry.contentJson ? entry.phoneDraftId : undefined,
+          { midRun: entry.queue === 'steering' },
+        )
+      }
       const edit = st.queueEditState
       if (edit && entries.some(entry => entry.id === edit.entry.id)) edit.consumed = true
       renderer.requestRender()
@@ -362,6 +369,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     snapshot: composer.snapshot,
     restore: composer.restore,
     preparing: () => st.pendingEnqueue !== null || pendingImages.awaiting,
+    onPromotedToSteer: () => { if (st.streamRef) backgroundTerminals.reclaimTurnForMessage() },
     getEditor: () => st.editor,
     expand: text => promptInput(text, st.skillEntries),
     setOverlay: next => { st.overlay = next },
@@ -383,7 +391,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       if (st.activePrompt?.text) {
         parts.push(`[active user request]\n${st.activePrompt.text}`)
       }
-      if (st.liveSteps.length > 0) {
+      if (isStepTrayOpen(st.liveSteps, st.isLoading || st.backgroundWaitSince !== null)) {
         parts.push(`[active steps]\n${st.liveSteps.map(s => `- [${s.status}] ${s.title}`).join('\n')}`)
       }
       return parts.join('\n\n')
@@ -605,6 +613,10 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     if (projected.items.some(item => item.type !== 'stats')) {
       suggestionContext.appendTranscript(projected.items)
       suggestions.cancelAutomatic()
+    }
+    if (projected.messages.length > 0) {
+      st.liveSteps = foldMessagesIntoChecklist(st.liveSteps, projected.messages)
+      st.progressTracker = liveProgressFrom(st.liveSteps)
     }
     for (const msg of projected.messages) {
       if (msg.role === 'user') st.conversationTail.append('user', msg.text)

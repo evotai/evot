@@ -372,3 +372,30 @@ fn tool_result(text: &str) -> AgentMessage {
         retention: Retention::default(),
     })
 }
+
+#[test]
+fn messages_plan_never_cuts_directly_on_ephemeral_steer_notice() {
+    let steer_notice = AgentMessage::Llm(Message::runtime_user(
+        "The user sent this message while you were working.",
+        "steer_notice",
+        None,
+    ));
+    let messages = vec![
+        user(&big(1200)),
+        assistant(&big(1200)),
+        user(&big(1200)),
+        steer_notice,
+        assistant(&big(400)),
+    ];
+    let plan = match evotengine::context::plan_messages(&messages, 120) {
+        Some(plan) => plan,
+        None => panic!("expected compaction plan"),
+    };
+    assert!(
+        !matches!(
+            &messages[plan.first_kept],
+            AgentMessage::Llm(Message::User { provenance: Some(p), .. }) if p.is_ephemeral_guard()
+        ),
+        "compaction cut must never leave an ephemeral guard notice as the first kept message"
+    );
+}

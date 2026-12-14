@@ -1,4 +1,5 @@
 import type { SuggestionTasks } from '../../../native/contracts/suggestion.js'
+import { parseStepsArray } from '../progress/types.js'
 
 /** Explicit task-list syntax only. Numbered prose, quoted examples and code
  * fences are not declarations of unfinished work. No task-completion NLP. */
@@ -23,6 +24,28 @@ export function checklistTasks(text: string): SuggestionTasks | undefined {
     }
   }
   return tasks.pending + tasks.in_progress + tasks.completed ? tasks : undefined
+}
+
+/** Extract structured task progress directly from `update_steps` tool calls or results. */
+export function stepsToolTasks(raw: unknown): SuggestionTasks | undefined {
+  const candidate = Array.isArray(raw)
+    ? raw
+    : (raw && typeof raw === 'object' ? (raw as Record<string, unknown>).steps : undefined)
+  const steps = parseStepsArray(candidate)
+  if (!steps) return undefined
+  const tasks: SuggestionTasks = { source: 'checklist', pending: 0, in_progress: 0, completed: 0, next: [] }
+  for (const step of steps) {
+    if (step.status === 'done' || step.status === 'skipped') {
+      tasks.completed++
+    } else if (step.status === 'in_progress') {
+      tasks.in_progress++
+      if (tasks.next.length < 6) tasks.next.push({ text: taskLabel(step.title), status: 'in_progress' })
+    } else {
+      tasks.pending++
+      if (tasks.next.length < 6) tasks.next.push({ text: taskLabel(step.title), status: 'pending' })
+    }
+  }
+  return tasks
 }
 
 export function taskLabel(text: string): string {

@@ -530,6 +530,7 @@ fn llm_call_started(turn: usize, injected_count: usize) -> RunEvent {
         turn,
         attempt: 0,
         injected_count,
+        user_injected_count: None,
         model: "fixture".into(),
         provider: None,
         thinking_level: None,
@@ -666,4 +667,47 @@ async fn non_editable_sink_separates_steered_reply_from_original_task_final_answ
         "Port is 8080, continuing the build.",
         "Original build succeeded.",
     ]);
+}
+
+#[tokio::test]
+async fn runtime_only_injections_do_not_split_bubbles_and_update_steps_hides_tool_status() {
+    let sink = MockSink::editable();
+    let runtime_nudge_call = event(RunEventPayload::LlmCallStarted {
+        turn: 2,
+        attempt: 0,
+        injected_count: 1,
+        user_injected_count: Some(0),
+        model: "fixture".into(),
+        provider: None,
+        thinking_level: None,
+        message_count: 2,
+        message_bytes: 32,
+        estimated_context_tokens: 10,
+        system_prompt_tokens: 10,
+        tool_definition_tokens: 0,
+        tool_count: 1,
+        message_stats: None,
+        budget_tokens: 1000,
+        context_window: 1000,
+    });
+    DeliveryHarness::new()
+        .min_initial_chars(1)
+        .events(vec![
+            llm_call_started(1, 0),
+            tool_started("update_steps"),
+            tool_finished("update_steps", true),
+            delta("First part. "),
+            assistant_completed("First part. ", false),
+            runtime_nudge_call,
+            delta("Continued part."),
+            assistant_completed("Continued part.", false),
+        ])
+        .deliver(&sink)
+        .await;
+
+    assert_eq!(sink.send_count().await, 1);
+    let calls = sink.calls().await;
+    assert!(!calls.iter().any(|c| match c {
+        SinkCall::Send { text, .. } | SinkCall::Edit { text, .. } => text.contains("update_steps"),
+    }));
 }

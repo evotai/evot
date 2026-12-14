@@ -11,7 +11,7 @@ import { createSpinnerState, setSpinnerPhase } from '../widgets/spinner.js'
 import { createEditorState, createHistoryState } from '../input/editor.js'
 import { createAdSlotState } from '../viewmodel/ad-slot.js'
 import { createActiveItemsNavState, type ActiveItemsNavState } from '../app/background/active-items.js'
-import type { StepItem } from '../app/progress/step-tray.js'
+import { liveProgressFrom, type LiveProgressTracker, type StepItem } from '../app/progress/step-tray.js'
 import type { AskUserAnswer } from '../../features/host-tools.js'
 import type { TaskModelSelection } from '../../features/task/model-picker.js'
 import type { ServiceHost } from '../../features/remote/service-host.js'
@@ -111,6 +111,8 @@ export interface ReplState {
   activeItemsNav: ActiveItemsNavState
   /** Live multi-step checklist from `update_steps` for the current turn. */
   liveSteps: StepItem[]
+  /** Committed vs. preview progress tracker so interrupts roll back cleanly. */
+  progressTracker: LiveProgressTracker
   overlay: OverlayState
   commandWindowPreview: CommandWindowPreview | null
   commandWindowPreviewGeneration: number
@@ -269,6 +271,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     exitHintTimer: null,
     activeItemsNav: createActiveItemsNavState(),
     liveSteps: [],
+    progressTracker: liveProgressFrom([]),
     overlay: { kind: 'none' },
     commandWindowPreview: null,
     commandWindowPreviewGeneration: 0,

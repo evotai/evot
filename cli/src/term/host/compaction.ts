@@ -4,6 +4,7 @@ import type { OutputLine } from '../../render/output.js'
 import { resumeElidedLine, selectResumeMessages } from '../../session/session-view.js'
 import { transcriptToMessages } from '../../session/transcript.js'
 import { isLegacyContextSummary } from '../../session/user-input.js'
+import { latestChecklistFromMessages, liveProgressFrom } from '../app/progress/step-tray.js'
 import type { QueueLifecycle } from '../app/queue/queue-lifecycle.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
@@ -49,6 +50,8 @@ export function createCompactionController(st: ReplState, deps: CompactionDeps):
     const transcript = await deps.agent.loadContextTranscript(sessionId)
     if (!current()) return
     const messages = transcriptToMessages(transcript.filter(item => !isLegacyContextSummary(item)))
+    st.liveSteps = latestChecklistFromMessages(messages)
+    st.progressTracker = liveProgressFrom(st.liveSteps)
     const { shown, hidden } = selectResumeMessages(messages)
     deps.suggestionContext.replaceHistory(transcript)
     st.conversationTail.replace(messages, st.conversationTail.updatedAt)

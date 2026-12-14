@@ -77,9 +77,10 @@ export class SuggestionContext {
 
   get hasAnswer(): boolean { return this.replyAvailable && this.turn === 'answered' }
 
-  user(text: string, runtime: WorkflowRuntime = IDLE_WORKFLOW): void {
+  user(text: string, runtime: WorkflowRuntime = IDLE_WORKFLOW, options?: { midRun?: boolean }): void {
     this.leaving = this.stageNow(runtime)
-    this.apply({ kind: 'user', text })
+    const midRun = options?.midRun ?? (runtime.execution === 'running' || runtime.execution === 'retrying')
+    this.apply({ kind: 'user', text, ...(midRun ? { midRun: true } : {}) })
     this.leaving = undefined
   }
   begin(): void { this.apply({ kind: 'begin' }) }
@@ -123,10 +124,12 @@ export class SuggestionContext {
     switch (event.kind) {
       case 'clear': this.clear(); break
       case 'user':
-        this.tasks = undefined
-        this.progress.clear()
+        if (!event.midRun) {
+          this.tasks = undefined
+          this.progress.clear()
+        }
         this.push('user', event.text)
-        this.open(event.text)
+        if (!event.midRun || !this.current) this.open(event.text)
         // A new goal and a new run both begin an unfinished exchange.
       case 'begin':
         this.session = 'active'; this.turn = 'unfinished'; this.replyAvailable = false
@@ -139,7 +142,6 @@ export class SuggestionContext {
         if (event.text.trim()) {
           this.progress.reply()
           this.push('assistant', event.text)
-          this.tasks = checklistTasks(event.text) ?? this.tasks
           // A completed answer names the exchange; a tool preamble (before or
           // after it, e.g. following an injected task notification) only
           // stands in until one exists.
@@ -148,16 +150,26 @@ export class SuggestionContext {
             this.labelAnswered = event.turn === 'answered'
           }
         }
+        if (event.tasks) this.tasks = event.tasks
+        else if (event.text.trim()) this.tasks = checklistTasks(event.text) ?? this.tasks
         for (const tool of event.tools) this.progress.call(tool)
         if (this.current) this.current.tools += event.tools.length
         this.turn = event.turn
         this.replyAvailable = Boolean(event.text.trim())
         break
-      case 'tool_started': this.progress.started(event.tool); break
+      case 'tool_started':
+        this.progress.started(event.tool)
+        if (event.tasks) this.tasks = event.tasks
+        break
       case 'tool_finished':
+        if (event.skippedBySteering) {
+          this.progress.finished(event.id, event.name, false)
+          break
+        }
         this.progress.finished(event.id, event.name, event.failed)
         if (event.failed) { this.turn = 'failed'; this.replyAvailable = false }
         if (this.current && event.failed) this.current.failed++
+        if (!event.failed && event.tasks) this.tasks = event.tasks
         break
     }
     if (this.current) this.current.outcome = this.turn

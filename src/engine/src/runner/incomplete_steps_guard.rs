@@ -3,7 +3,7 @@
 //! inject a single runtime reminder so it either completes the remaining work
 //! or marks finished/skipped/failed items cleanly before handing control back.
 
-use crate::tools::latest_active_steps;
+use crate::tools::latest_unfinished_steps;
 use crate::tools::StepItem;
 use crate::types::AgentMessage;
 use crate::types::AgentTool;
@@ -53,7 +53,7 @@ impl IncompleteStepsGuard {
         if !has_update_steps_tool(tools) {
             return None;
         }
-        let steps = latest_active_steps(messages)?;
+        let steps = latest_unfinished_steps(messages)?;
         self.nudges += 1;
         Some(build_nudge(&steps))
     }

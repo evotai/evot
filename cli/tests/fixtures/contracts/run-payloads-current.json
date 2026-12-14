@@ -8,6 +8,13 @@
     "payload": {}
   },
   {
+    "kind": "queued_prompt_admitted",
+    "payload": {
+      "queue_id": "queue-1",
+      "delivery": "steer"
+    }
+  },
+  {
     "kind": "privacy_card",
     "payload": {
       "card": {

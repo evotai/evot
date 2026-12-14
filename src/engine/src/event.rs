@@ -116,6 +116,9 @@ pub enum AgentEvent {
         turn: usize,
         attempt: usize,
         injected_count: usize,
+        /// Count of authored user messages admitted since the previous turn
+        /// (excludes runtime-only notices such as guards or task notifications).
+        user_injected_count: usize,
         request: LlmCallRequest,
         /// Pre-computed message stats from structured Content types.
         stats: LlmCallStats,

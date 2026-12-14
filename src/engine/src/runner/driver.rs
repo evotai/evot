@@ -309,12 +309,19 @@ async fn run_loop(
         }
     }
 
-    for prompt in initial_prompts {
+    let original_initial_len = initial_prompts.len();
+    let initial_prompts = if has_steered_user_message(&initial_prompts) {
+        hooks.frame_steering(initial_prompts, false, false, &context.messages, config)
+    } else {
+        initial_prompts
+    };
+    for (idx, prompt) in initial_prompts.into_iter().enumerate() {
         if matches!(prompt, AgentMessage::Llm(Message::User { .. })) {
             if let Some(controller) = compaction_controller.as_mut() {
                 controller.on_user_message();
             }
         }
+        hooks.on_message(&prompt);
         tx.send(AgentEvent::MessageStart {
             message: prompt.clone(),
         })
@@ -325,7 +332,10 @@ async fn run_loop(
         })
         .await
         .ok();
-        context.messages.push(prompt);
+        context.messages.push(prompt.clone());
+        if idx >= original_initial_len {
+            new_messages.push(prompt);
+        }
         step_seq = step_seq.saturating_add(1);
     }
 
@@ -342,6 +352,7 @@ async fn run_loop(
     // Process provider turns until tools, steering, and follow-ups are drained.
     loop {
         if cancel.is_cancelled() {
+            requeue_if_any(config, &mut pending);
             break;
         }
 
@@ -361,8 +372,10 @@ async fn run_loop(
         }
 
         // Initial prompts were committed above. Preserve the distinction between
-        // queued user input and a fresh prompt through compaction and replay.
+        // mid-run steering (`mid_run: true`) and post-settlement follow-ups
+        // (`delivery: FollowUp`, `mid_run: false`) through compaction and replay.
         let injected_count = pending.len();
+        let mut user_injected_count = 0usize;
         if !pending.is_empty() {
             for mut msg in pending.drain(..) {
                 if let AgentMessage::Llm(Message::User {
@@ -374,7 +387,15 @@ async fn run_loop(
                     let input = provenance.get_or_insert_with(|| {
                         InputProvenance::new(vec![InputSource::User; content.len()])
                     });
-                    input.mid_run = !input.is_runtime_only();
+                    if input.has_authored_user_input() {
+                        user_injected_count += 1;
+                        let delivery = if input.delivery == InputDelivery::FollowUp {
+                            InputDelivery::FollowUp
+                        } else {
+                            InputDelivery::Steer
+                        };
+                        input.apply_delivery(delivery);
+                    }
                     if let Some(controller) = compaction_controller.as_mut() {
                         controller.on_user_message();
                     }
@@ -449,6 +470,7 @@ async fn run_loop(
             stream_assistant_response(context, config, tx, cancel, AssistantStreamInput {
                 turn: turn_number,
                 injected_count,
+                user_injected_count,
                 budget: budget_snapshot,
                 idle_clock: idle_clock.clone(),
                 thinking_level: &thinking_level,
@@ -668,14 +690,16 @@ async fn run_loop(
                     steering_after_tools = Some(steering);
                 }
             }
-            // PreInvocation steer framing: only frame steering that interrupted
-            // unfinished foreground tool work with a genuine user message.
+            // PreInvocation steer framing: frame mid-run user steering when it
+            // interrupted an unfinished foreground tool batch or arrived while
+            // an active step checklist is open.
             steering_after_tools = steering_after_tools.map(|steering| {
                 hooks.frame_steering(
                     steering,
                     !turn_settled,
                     skipped_tool_calls,
                     &context.messages,
+                    config,
                 )
             });
         }
@@ -700,6 +724,10 @@ async fn run_loop(
         .ok();
 
         if segment_ended {
+            requeue_if_any(config, &mut pending);
+            if let Some(mut steering) = steering_after_tools.take() {
+                requeue_if_any(config, &mut steering);
+            }
             break;
         }
 
@@ -765,10 +793,10 @@ async fn run_loop(
             }
             continue;
         }
-        // Steering that arrived after a foreground tool batch (including during
-        // tool-turn compaction) joins framed; steering after a text-only or
-        // settled response joins unframed because no foreground tool batch was
-        // interrupted.
+        // Steering that arrived after a foreground tool batch, during
+        // tool-turn compaction, or while a step checklist is active joins
+        // framed; steering after an idle text-only response without active
+        // steps joins unframed.
         let steering = config
             .get_steering_messages
             .as_ref()
@@ -779,6 +807,7 @@ async fn run_loop(
             has_tool_calls && !turn_settled,
             false,
             &context.messages,
+            config,
         );
         if !pending.is_empty() || (has_tool_calls && !turn_settled) {
             if can_drain_bg {
@@ -787,7 +816,7 @@ async fn run_loop(
             continue;
         }
 
-        // PostInvocation hooks (ThinkingOnlyGuard + MessageContinueCheck).
+        // PostInvocation hooks (ThinkingOnlyGuard + background notifications).
         match hooks.post_invocation_check(&message, config, can_drain_bg) {
             HookDecision::Pass => {}
             HookDecision::Inject(injected) => {
@@ -800,7 +829,9 @@ async fn run_loop(
             }
         }
 
-        // Stop hooks (IncompleteStepsGuard + custom stop hooks).
+        // Stop hooks (IncompleteStepsGuard + custom stop hooks) run BEFORE
+        // queued follow-ups so the current request finishes and closes its
+        // checklist cleanly before the next queued request begins.
         match hooks.stop_check(
             &message,
             &context.messages,
@@ -817,6 +848,20 @@ async fn run_loop(
             HookDecision::Fail(error) => {
                 tx.send(AgentEvent::Error { error }).await.ok();
                 break;
+            }
+        }
+
+        if !cancel.is_cancelled() && !yield_before_request.is_cancelled() {
+            match hooks.follow_up_check(config) {
+                HookDecision::Pass => {}
+                HookDecision::Inject(injected) => {
+                    pending = injected;
+                    continue;
+                }
+                HookDecision::Fail(error) => {
+                    tx.send(AgentEvent::Error { error }).await.ok();
+                    break;
+                }
             }
         }
 
@@ -859,16 +904,16 @@ async fn run_loop(
                 .map(|f| f())
                 .unwrap_or_default();
             if !late_steering.is_empty() {
-                pending = late_steering;
+                pending =
+                    hooks.frame_steering(late_steering, false, false, &context.messages, config);
                 continue;
             }
-            let mut late_follow_ups = config
-                .get_follow_up_messages
-                .as_ref()
-                .map(|f| f())
-                .unwrap_or_default();
-            late_follow_ups.extend(drain_background_notifications(config));
-            if !late_follow_ups.is_empty() {
+            let late_bg = drain_background_notifications(config);
+            if !late_bg.is_empty() {
+                pending = late_bg;
+                continue;
+            }
+            if let HookDecision::Inject(late_follow_ups) = hooks.follow_up_check(config) {
                 pending = late_follow_ups;
                 continue;
             }
@@ -876,9 +921,33 @@ async fn run_loop(
         break;
     }
 
+    requeue_if_any(config, &mut pending);
+
     compaction_controller
         .map(|controller| controller.state().clone())
         .or_else(|| config.initial_compaction_state.clone())
+}
+
+fn has_steered_user_message(messages: &[AgentMessage]) -> bool {
+    messages.iter().any(|msg| {
+        matches!(
+            msg,
+            AgentMessage::Llm(Message::User {
+                provenance: Some(provenance),
+                ..
+            }) if provenance.is_mid_run_steer()
+        )
+    })
+}
+
+fn requeue_if_any(config: &AgentLoopConfig, messages: &mut Vec<AgentMessage>) {
+    if messages.is_empty() {
+        return;
+    }
+    let drained = std::mem::take(messages);
+    if let Some(ref requeue) = config.requeue_unadmitted {
+        requeue(drained);
+    }
 }
 
 fn record_execution_turn(

@@ -155,6 +155,10 @@ pub struct CompactionState {
     pub env_discoveries: Vec<String>,
     /// Completed user requests (short summaries).
     pub completed_requests: Vec<String>,
+    /// Request-opening user objectives (`Prompt` / `FollowUp`), kept separate
+    /// from mid-run steers so rapid steering cannot evict the active goal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_requests: Vec<String>,
     /// Timestamp of this compaction.
     pub timestamp: u64,
     /// How many compactions have occurred in this session.

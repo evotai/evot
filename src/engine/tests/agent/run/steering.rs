@@ -698,9 +698,29 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
     let notices = steer_notices(&active);
     assert_eq!(notices.len(), 1);
     assert!(notices[0].contains("update_steps"));
-    // Neither steering nor the following queued question closes the plan.
-    let snapshot = evotengine::tools::format_active_steps_snapshot(&active);
+    // Steering keeps the plan alive while `IncompleteStepsGuard` settles the
+    // request BEFORE the queued `follow_up` drains and starts a clean scope.
+    let guard_pos = active
+        .iter()
+        .position(|m| runtime_kind(m) == Some("incomplete_steps_guard"));
+    let follow_up_pos = active.iter().position(|m| {
+        matches!(
+            m,
+            AgentMessage::Llm(Message::User { content, .. })
+                if matches!(content.first(), Some(Content::Text { text }) if text == "Any news?")
+        )
+    });
+    assert!(guard_pos.is_some());
+    assert!(follow_up_pos.is_some());
+    assert!(
+        guard_pos < follow_up_pos,
+        "incomplete_steps_guard must settle the active request before follow_up drains"
+    );
+    let before_follow_up = &active[..follow_up_pos.unwrap_or(active.len())];
+    let snapshot = evotengine::tools::format_active_steps_snapshot(before_follow_up);
     assert!(snapshot.is_some_and(|text| text.contains("[in_progress] Patch engine")));
+    // Once the queued follow_up opens a new request, old steps do not leak.
+    assert!(!evotengine::tools::has_active_steps(&active));
     assert_eq!(
         active
             .iter()
@@ -771,6 +791,126 @@ async fn incomplete_steps_guard_nudges_once_when_idle_and_skips_when_background_
         { "title": "Skip optional step", "status": "skipped" },
     ]);
     assert_eq!(run_case(closed, false).await, 0);
+
+    // An honestly reported `failed` terminal step keeps the tray open while
+    // running, but must NOT trigger an end-of-turn incomplete-steps nudge loop.
+    let terminal_failed = serde_json::json!([
+        { "title": "Inspect code", "status": "done" },
+        { "title": "Deploy prod", "status": "failed" },
+    ]);
+    assert_eq!(run_case(terminal_failed, false).await, 0);
+}
+
+#[tokio::test]
+async fn unadmitted_queued_prompts_are_requeued_on_early_cancellation() {
+    use evotengine::agent::PromptQueue;
+    use evotengine::agent::QueueMode;
+
+    let steering_queue = PromptQueue::new();
+    let enqueued = steering_queue.enqueue(AgentMessage::Llm(Message::user("keep me on cancel")));
+    let drain_q = steering_queue.clone();
+    let requeue_q = steering_queue.clone();
+
+    let mut config = make_config(MockProvider::new(vec![MockResponse::Text("unused".into())]));
+    config.get_steering_messages = Some(Box::new(move || {
+        drain_q.drain_messages_tagged(QueueMode::All, evotengine::InputDelivery::Steer)
+    }));
+    config.requeue_unadmitted = Some(Box::new(move |messages| {
+        let mut entries = Vec::new();
+        for msg in messages {
+            if let Some((_, entry)) = evotengine::agent::extract_unadmitted_entry(msg) {
+                entries.push(entry);
+            }
+        }
+        requeue_q.requeue_front(entries);
+    }));
+
+    let mut context = AgentContext {
+        system_prompt: "fixture".into(),
+        messages: Vec::new(),
+        tools: Vec::new(),
+        cwd: std::path::PathBuf::new(),
+        path_guard: std::sync::Arc::new(PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let (tx, _rx) = event_channel();
+    agent_loop(
+        vec![AgentMessage::Llm(Message::user("start"))],
+        &mut context,
+        &config,
+        tx,
+        cancel,
+    )
+    .await;
+
+    let remaining = steering_queue.list();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, enqueued.id);
+    assert_eq!(remaining[0].version, enqueued.version);
+}
+
+#[tokio::test]
+async fn steer_framing_activates_on_active_steps_and_adapts_to_background_tasks() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let mut config = make_config(MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![MockToolCall {
+            name: "update_steps".into(),
+            arguments: serde_json::json!({
+                "steps": [
+                    { "title": "Build project", "status": "in_progress" },
+                    { "title": "Run tests", "status": "pending" }
+                ]
+            }),
+        }]),
+        MockResponse::Text("Working on build.".into()),
+        MockResponse::Text("Got it, waiting on background task.".into()),
+    ]));
+    config.has_running_background_tasks = Some(Arc::new(|| true));
+    let delivered = Arc::new(AtomicBool::new(false));
+    let steer_flag = delivered.clone();
+    let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let turns_ref = turns.clone();
+    config.before_turn = Some(Arc::new(move |_, _| {
+        turns_ref.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    config.get_steering_messages = Some(Box::new(move || {
+        // Arrive after the text-only Turn 2 (no foreground tool batch in flight),
+        // while steps are active and a background task is running.
+        if turns.load(Ordering::SeqCst) >= 2 && !steer_flag.swap(true, Ordering::SeqCst) {
+            vec![AgentMessage::Llm(Message::user("also check warnings"))]
+        } else {
+            Vec::new()
+        }
+    }));
+
+    let mut context = AgentContext {
+        system_prompt: "fixture".into(),
+        messages: Vec::new(),
+        tools: vec![Box::new(evotengine::tools::UpdateStepsTool::new())],
+        cwd: std::path::PathBuf::new(),
+        path_guard: Arc::new(PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, _rx) = event_channel();
+    agent_loop(
+        vec![AgentMessage::Llm(Message::user("Ship release"))],
+        &mut context,
+        &config,
+        tx,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+
+    let notices = steer_notices(&context.messages);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("background tasks are running"));
+    assert!(notices[0].contains("mark superseded steps skipped"));
 }
 
 #[test]

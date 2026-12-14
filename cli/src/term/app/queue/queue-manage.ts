@@ -40,6 +40,8 @@ export type QueueManageAction =
   | { kind: 'resume' }
   | { kind: 'edit'; entry: ManagedQueuedPrompt }
   | { kind: 'remove'; entry: ManagedQueuedPrompt }
+  | { kind: 'promote'; entry: ManagedQueuedPrompt }
+  | { kind: 'move'; entry: ManagedQueuedPrompt; direction: 'up' | 'down' }
   | { kind: 'none' }
 
 /** Collapse whitespace and truncate for selector labels. */
@@ -91,19 +93,23 @@ export function createQueueSelectorState(entries: ManagedQueuedPrompt[], paused 
   if (paused) items.unshift({ id: RESUME_QUEUE_ID, label: 'Resume paused queue' })
   return {
     ...createAppSelectorState('queue', QUEUE_SELECTOR_TITLE, items),
-    subtitle: entries.length === 0 ? 'No queued prompts' : `${entries.length} queued`,
+    subtitle: entries.length === 0
+      ? 'No queued prompts'
+      : `${entries.length} queued · enter edit · s send now · j/k move · del remove`,
   }
 }
 
-/** Decide the management action for enter/delete on the focused item. */
+/** Decide the management action for keys on the focused queue item. */
 export function decideQueueSelectorAction(
   item: SelectorItem | null,
-  event: 'enter' | 'delete',
+  event: 'enter' | 'delete' | 'promote' | 'move-up' | 'move-down',
 ): QueueManageAction {
   if (!item) return { kind: 'none' }
   if (item.id === RESUME_QUEUE_ID) return event === 'enter' ? { kind: 'resume' } : { kind: 'none' }
   const entry = parseQueueSelectorItem(item)
   if (!entry) return { kind: 'none' }
   if (event === 'enter') return { kind: 'edit', entry }
-  return { kind: 'remove', entry }
+  if (event === 'delete') return { kind: 'remove', entry }
+  if (event === 'promote') return { kind: 'promote', entry }
+  return { kind: 'move', entry, direction: event === 'move-up' ? 'up' : 'down' }
 }

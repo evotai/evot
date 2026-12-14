@@ -272,6 +272,7 @@ async fn test_agent_loop_spill_integration() {
         transform_context: None,
         get_steering_messages: None,
         get_follow_up_messages: None,
+        requeue_unadmitted: None,
         get_background_notifications: None,
         has_running_background_tasks: None,
         compaction_auxiliary_snapshot: None,

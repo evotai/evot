@@ -29,6 +29,7 @@ const compactionResult = tagged('type', {
 export const runPayloadSchemas = {
   run_started: object({}),
   turn_started: object({}),
+  queued_prompt_admitted: object({ queue_id: text, delivery: oneOf('steer', 'follow_up') }),
   privacy_card: object({ card: json }),
   assistant_delta: object({ content_index: uint, content_type: oneOf('text', 'thinking'), delta: text }),
   assistant_tool_call: object({
@@ -46,7 +47,7 @@ export const runPayloadSchemas = {
     result_tokens: optional(uint), duration_ms: optional(uint),
   }),
   llm_call_started: object({
-    turn: uint, attempt: uint, injected_count: uint, model: text, message_count: uint, message_bytes: uint,
+    turn: uint, attempt: uint, injected_count: uint, user_injected_count: optional(uint), model: text, message_count: uint, message_bytes: uint,
     provider: optional(text), thinking_level: optional(text),
     estimated_context_tokens: optional(uint), system_prompt_tokens: uint, tool_definition_tokens: optional(uint),
     tool_count: uint, message_stats: optional(nullable(messageStats)), budget_tokens: optional(uint), context_window: optional(uint),

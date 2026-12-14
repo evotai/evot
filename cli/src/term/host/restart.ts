@@ -96,7 +96,10 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
   }
 
   function capture(mode: 'safe' | 'now'): { checkpoint: RestartCheckpoint; carried: ReturnType<PendingQueue['visible']> } {
-    const carried = deps.pendingQueue.visible(currentQueueTarget(st)).filter(entry => !entry.native)
+    const visible = deps.pendingQueue.visible(currentQueueTarget(st))
+    // Safe restarts wait until idle (no native entries); `/restart now`
+    // interrupts an active run and preserves all unconsumed pending entries.
+    const carried = mode === 'now' ? visible : visible.filter(entry => !entry.native)
     const composer = deps.composer.snapshot()
     return {
       carried,
@@ -131,7 +134,8 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
         const { checkpoint, carried } = capture(mode)
         handoff[RESTART_CHECKPOINT_ENV] = writeRestartCheckpoint(stateDir(), checkpoint)
         // Saved for the next image; this one must not report them as discarded.
-        for (const entry of carried) deps.pendingQueue.remove(entry, entry.version)
+        if (mode === 'now') deps.pendingQueue.discardForImmediateRestart(currentQueueTarget(st))
+        else for (const entry of carried) deps.pendingQueue.remove(entry, entry.version)
       } catch (error) {
         if (mode === 'safe') {
           st.restarting = st.restartPending = false

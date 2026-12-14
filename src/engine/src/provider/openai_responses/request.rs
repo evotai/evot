@@ -36,11 +36,29 @@ pub fn build_request_body(config: &StreamConfig) -> serde_json::Value {
 
     for (message_index, message) in config.messages.iter().enumerate() {
         match message {
-            Message::User { content, .. } => {
-                let content = input_content(content, supports_image);
-                if !content.is_empty() {
-                    input.push(serde_json::json!({"role": "user", "content": content}));
+            Message::User {
+                content,
+                provenance,
+                ..
+            } => {
+                let mut parts = input_content(content, supports_image);
+                if parts.is_empty() {
+                    continue;
                 }
+                let is_ephemeral = provenance.as_ref().is_some_and(|p| p.is_ephemeral_guard());
+                if is_ephemeral {
+                    if let Some(prev) = input.last_mut() {
+                        if prev.get("role").and_then(|r| r.as_str()) == Some("user") {
+                            if let Some(arr) =
+                                prev.get_mut("content").and_then(|c| c.as_array_mut())
+                            {
+                                arr.append(&mut parts);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                input.push(serde_json::json!({"role": "user", "content": parts}));
             }
             Message::Assistant { content, .. } => {
                 for (block_index, block) in content.iter().enumerate() {

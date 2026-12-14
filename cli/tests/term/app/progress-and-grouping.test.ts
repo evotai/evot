@@ -8,10 +8,12 @@ import {
   countSteps,
   deriveLiveSteps,
   extractStepsFromToolCall,
+  foldMessagesIntoChecklist,
   formatStepProgressLabel,
   isStepTrayOpen,
   latestChecklistFromMessages,
   normalizeStepTitle,
+  parseActiveStepsFromSummary,
   stepTrayWindowRange,
   liveProgressFrom,
   type StepItem,
@@ -313,6 +315,32 @@ describe('stepTray (`update_steps`)', () => {
     expect(preview.baseSteps).toBe(baseline.steps)
     expect(advanceLiveProgress(preview, [], []).steps).toBe(baseline.steps)
     expect(advanceLiveProgress(preview, [[decoded]], []).steps).toBe(baseline.steps)
+    // Interrupting while a preview is shown must roll back to baseSteps when flushed.
+    const interrupted = toolBlock(0, { ...call, argsComplete: true, status: 'error', result: 'Interrupted' })
+    expect(advanceLiveProgress(preview, [[interrupted]], []).steps).toBe(baseline.steps)
+  })
+
+  test('parseActiveStepsFromSummary normalizes step labels and foldMessagesIntoChecklist tracks external batches', () => {
+    expect(parseActiveStepsFromSummary('# Active Steps\n\n- [done] 1. Inspect code\n- [in_progress] Step 2: Patch bug')).toEqual([
+      { title: 'Inspect code', status: 'done' },
+      { title: 'Patch bug', status: 'in_progress' },
+    ])
+
+    const initial: StepItem[] = [{ title: 'Inspect code', status: 'in_progress' }]
+    const revised: StepItem[] = [
+      { title: 'Inspect code', status: 'done' },
+      { title: 'Patch bug', status: 'in_progress' },
+    ]
+    const midRunBatch: UIMessage[] = [
+      { id: 'u1', role: 'user', midRun: true, text: 'also check tests', timestamp: 1 },
+      { id: 'a1', role: 'assistant', text: '', timestamp: 2, content: [toolBlock(0, { id: 'c2', name: 'update_steps', details: { steps: revised } })] },
+    ]
+    expect(foldMessagesIntoChecklist(initial, midRunBatch)).toEqual(revised)
+
+    const freshBatch: UIMessage[] = [
+      { id: 'u2', role: 'user', text: 'start a completely new task', timestamp: 3 },
+    ]
+    expect(foldMessagesIntoChecklist(revised, freshBatch)).toEqual([])
   })
 
   test('progress meta-tool start does not clobber sibling tool label on the spinner', () => {

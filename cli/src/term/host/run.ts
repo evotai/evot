@@ -12,7 +12,7 @@ import type { PeerSessionSync } from '../app/session/peer-sync.js'
 import type { ShareNotices } from '../../session/share-notices.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { BtwController } from '../app/btw/session.js'
-import { advanceLiveProgress, liveProgressFrom, type LiveProgressTracker } from '../app/progress/step-tray.js'
+import { advanceLiveProgress, liveProgressFrom } from '../app/progress/step-tray.js'
 import { assistantToolCalls } from '../app/run/assistant-content.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import type { ManualCompaction } from '../app/run/manual-compaction.js'
@@ -228,10 +228,12 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       // Only a new request resets the checklist. Messages consumed by the
       // current stream keep its progress until the model revises it.
       st.liveSteps = []
+      st.progressTracker = liveProgressFrom([])
       deps.btw?.dismissIfSettled()
       deps.backgroundTerminals.beginRun()
+    } else {
+      st.progressTracker = liveProgressFrom(st.liveSteps)
     }
-    let progressTracker: LiveProgressTracker = liveProgressFrom(st.liveSteps)
     st.composerRevision++
     const generation = beginRun(newPrompt)
     // Ordinary interactive turns can create a sandbox; an interrupted turn
@@ -361,6 +363,13 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (event.kind === 'run_started') {
           deps.sessionHook.startSession(event.session_id, deps.agent.cwd)
           deps.sessionHook.runStarted(event.run_id)
+        } else if (isKnownRunEvent(event) && event.kind === 'queued_prompt_admitted') {
+          deps.queueLifecycle.admit(event.payload.queue_id)
+          if (event.payload.delivery === 'follow_up') {
+            st.liveSteps = []
+            st.progressTracker = liveProgressFrom([])
+            deps.renderer.requestRender()
+          }
         } else if (event.kind === 'run_finished') {
           finished = true
           deps.sessionHook.runFinished(event.run_id)
@@ -419,12 +428,12 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // streaming. Preview it now, then reconcile replacements and retries.
         const liveContent = update.state.appState.currentAssistantContent
         const decodedCall = event.kind === 'assistant_tool_call' && event.payload.phase === 'end'
-        const discardedPreview = !liveContent.length && progressTracker.steps !== progressTracker.baseSteps
+        const discardedPreview = !liveContent.length && st.progressTracker.steps !== st.progressTracker.baseSteps
         if (decodedCall || discardedPreview || event.kind === 'assistant_completed' || update.committedContent.length > 0
             || event.kind === 'tool_started' || event.kind === 'tool_finished') {
-          const next = advanceLiveProgress(progressTracker, update.committedContent, liveContent)
-          if (next !== progressTracker) {
-            progressTracker = next
+          const next = advanceLiveProgress(st.progressTracker, update.committedContent, liveContent)
+          if (next !== st.progressTracker) {
+            st.progressTracker = next
             if (next.steps !== st.liveSteps) {
               st.liveSteps = next.steps
               deps.renderer.requestRender()
@@ -587,8 +596,9 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     st.streamMachine = flushed.state
     st.appState = flushed.state.appState
     for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
-    if (flushed.committedContent.length > 0) {
-      st.liveSteps = advanceLiveProgress(liveProgressFrom(st.liveSteps), flushed.committedContent, []).steps
+    if (flushed.committedContent.length > 0 || st.progressTracker.steps !== st.progressTracker.baseSteps) {
+      st.progressTracker = advanceLiveProgress(st.progressTracker, flushed.committedContent, [])
+      st.liveSteps = st.progressTracker.steps
     }
     deps.scrollback.commitFlushResult(flushed)
   }

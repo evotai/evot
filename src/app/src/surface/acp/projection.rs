@@ -1,5 +1,7 @@
 //! evot run events → ACP `session/update` payloads and the turn's stop reason.
 
+use std::collections::HashMap;
+
 use agent_client_protocol_schema::v1 as acp;
 
 use crate::session::conversation::AssistantContentType;
@@ -17,6 +19,9 @@ pub(super) struct TurnProjection {
     approval: bool,
     stop_reason: Option<String>,
     error: Option<String>,
+    /// Arguments captured on `update_steps` start as a fallback if tool result
+    /// details are absent.
+    steps_args: HashMap<String, serde_json::Value>,
 }
 
 impl TurnProjection {
@@ -52,6 +57,10 @@ impl TurnProjection {
                 args,
                 preview_command,
             } => {
+                if evot_engine::tools::is_update_steps_name(tool_name) {
+                    self.steps_args.insert(tool_call_id.clone(), args.clone());
+                    return None;
+                }
                 let title = preview_command.clone().unwrap_or_else(|| tool_name.clone());
                 let status = if self.approval {
                     acp::ToolCallStatus::Pending
@@ -67,10 +76,24 @@ impl TurnProjection {
             }
             RunEventPayload::ToolFinished {
                 tool_call_id,
+                tool_name,
                 content,
                 is_error,
+                details,
                 ..
             } => {
+                if evot_engine::tools::is_update_steps_name(tool_name) {
+                    let saved_args = self.steps_args.remove(tool_call_id);
+                    if *is_error {
+                        return None;
+                    }
+                    let raw_steps = details
+                        .get("steps")
+                        .or_else(|| saved_args.as_ref().and_then(|args| args.get("steps")));
+                    return raw_steps
+                        .and_then(plan_entries_from_steps)
+                        .map(|entries| acp::SessionUpdate::Plan(acp::Plan::new(entries)));
+                }
                 let status = if *is_error {
                     acp::ToolCallStatus::Failed
                 } else {
@@ -125,6 +148,30 @@ impl TurnProjection {
             _ => acp::StopReason::EndTurn,
         })
     }
+}
+
+fn plan_entries_from_steps(raw: &serde_json::Value) -> Option<Vec<acp::PlanEntry>> {
+    let items = raw.as_array()?;
+    let mut entries = Vec::with_capacity(items.len());
+    for item in items {
+        let title = item.get("title").and_then(|v| v.as_str())?;
+        let normalized = evot_engine::tools::normalize_step_title(title);
+        if normalized.is_empty() {
+            continue;
+        }
+        let status = match item.get("status").and_then(|v| v.as_str()) {
+            Some("in_progress") => acp::PlanEntryStatus::InProgress,
+            Some("done" | "skipped") => acp::PlanEntryStatus::Completed,
+            Some("pending" | "failed") => acp::PlanEntryStatus::Pending,
+            _ => continue,
+        };
+        entries.push(acp::PlanEntry::new(
+            normalized,
+            acp::PlanEntryPriority::Medium,
+            status,
+        ));
+    }
+    (!entries.is_empty()).then_some(entries)
 }
 
 pub(super) fn tool_kind(name: &str) -> acp::ToolKind {

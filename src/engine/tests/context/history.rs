@@ -1,8 +1,13 @@
 use evotengine::context::transform_messages_for_model;
 use evotengine::provider::ApiProtocol;
 use evotengine::types::ReasoningField;
+use evotengine::AgentMessage;
 use evotengine::Content;
+use evotengine::InputDelivery;
+use evotengine::InputProvenance;
+use evotengine::InputSource;
 use evotengine::Message;
+use evotengine::Retention;
 use evotengine::StopReason;
 use evotengine::ThinkingMetadata;
 use evotengine::ToolCallMetadata;
@@ -458,5 +463,69 @@ fn served_alias_does_not_downgrade_same_requested_model_thinking() {
                     details: None,
                 }),
             }] if thinking == "plan")
+    ));
+}
+
+#[test]
+fn reclaim_preserves_current_run_results_across_mid_run_steer_and_runtime_notices() {
+    let mut steer_prov = InputProvenance::new(vec![InputSource::User]);
+    steer_prov.apply_delivery(InputDelivery::Steer);
+    let current_run_result = AgentMessage::Llm(Message::ToolResult {
+        tool_call_id: "tc-1".into(),
+        tool_name: "read".into(),
+        content: vec![Content::Text {
+            text: "important file contents for the active request".repeat(10),
+        }],
+        is_error: false,
+        timestamp: 0,
+        retention: Retention::CurrentRun,
+    });
+    let with_steer = vec![
+        AgentMessage::Llm(Message::user("primary task")),
+        current_run_result.clone(),
+        AgentMessage::Llm(Message::User {
+            provenance: Some(steer_prov),
+            content: vec![Content::Text {
+                text: "also check foo".into(),
+            }],
+            timestamp: 0,
+        }),
+        AgentMessage::Llm(Message::runtime_user("steer framing", "steer_notice", None)),
+    ];
+    let (_, reclaimed) = evotengine::context::compaction::transforms::reclaim::run(with_steer);
+    assert_eq!(reclaimed, 0);
+
+    let mut follow_up_prov = InputProvenance::new(vec![InputSource::User]);
+    follow_up_prov.apply_delivery(InputDelivery::FollowUp);
+    let with_follow_up = vec![
+        AgentMessage::Llm(Message::user("primary task")),
+        current_run_result,
+        AgentMessage::Llm(Message::User {
+            provenance: Some(follow_up_prov),
+            content: vec![Content::Text {
+                text: "next request".into(),
+            }],
+            timestamp: 0,
+        }),
+    ];
+    let (_, reclaimed_after_follow_up) =
+        evotengine::context::compaction::transforms::reclaim::run(with_follow_up);
+    assert_eq!(reclaimed_after_follow_up, 1);
+}
+
+#[test]
+fn merge_ephemeral_guards_coalesces_steer_notice_into_preceding_user_message() {
+    let messages = vec![
+        Message::user("also check docs"),
+        Message::runtime_user("SYSTEM STEER NOTICE", "steer_notice", None),
+    ];
+    let merged = evotengine::context::merge_ephemeral_guards_into_preceding_user(messages);
+    assert_eq!(merged.len(), 1);
+    assert!(matches!(
+        &merged[0],
+        Message::User { content, .. }
+            if content.len() == 2
+                && matches!(&content[0], Content::Text { text } if text == "also check docs")
+                && matches!(&content[1], Content::Text { text } if text.contains("SYSTEM STEER NOTICE"))
     ));
 }

@@ -8,6 +8,11 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::types::AgentMessage;
+use crate::types::InputDelivery;
+use crate::types::InputProvenance;
+use crate::types::InputSource;
+use crate::types::Message;
+use crate::types::QueuedPromptOrigin;
 
 /// Queue delivery mode for steering and follow-up messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,4 +174,76 @@ impl PromptQueue {
             QueueMode::All => entries.drain(..).map(|entry| entry.message).collect(),
         }
     }
+
+    /// Drain entries according to `mode`, stamping `InputProvenance` with
+    /// `delivery` and transient [`QueuedPromptOrigin`] metadata so downstream
+    /// events and early-cancellation requeuing know each prompt's exact identity.
+    pub fn drain_messages_tagged(
+        &self,
+        mode: QueueMode,
+        delivery: InputDelivery,
+    ) -> Vec<AgentMessage> {
+        let popped: Vec<PromptQueueEntry> = {
+            let mut entries = self.entries.lock();
+            match mode {
+                QueueMode::OneAtATime => entries.pop_front().into_iter().collect(),
+                QueueMode::All => entries.drain(..).collect(),
+            }
+        };
+        popped
+            .into_iter()
+            .map(|entry| tag_drained_entry(entry, delivery))
+            .collect()
+    }
+
+    /// Push unadmitted entries back to the front of the queue in FIFO order,
+    /// preserving their exact `id` and `version` so callers holding optimistic
+    /// version snapshots can still reconcile or remove them cleanly.
+    pub fn requeue_front(&self, entries: Vec<PromptQueueEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut guard = self.entries.lock();
+        for entry in entries.into_iter().rev() {
+            guard.push_front(entry);
+        }
+    }
+}
+
+fn tag_drained_entry(mut entry: PromptQueueEntry, delivery: InputDelivery) -> AgentMessage {
+    if let AgentMessage::Llm(Message::User {
+        content,
+        provenance,
+        ..
+    }) = &mut entry.message
+    {
+        let input = provenance
+            .get_or_insert_with(|| InputProvenance::new(vec![InputSource::User; content.len()]));
+        input.apply_delivery(delivery);
+        input.queue_origin = Some(QueuedPromptOrigin {
+            id: entry.id,
+            version: entry.version,
+            delivery,
+        });
+    }
+    entry.message
+}
+
+/// Extract an unadmitted queued prompt entry back out of a tagged message so
+/// it can be returned to the front of its source queue on early cancellation.
+pub fn extract_unadmitted_entry(
+    mut msg: AgentMessage,
+) -> Option<(InputDelivery, PromptQueueEntry)> {
+    let AgentMessage::Llm(Message::User { provenance, .. }) = &mut msg else {
+        return None;
+    };
+    let origin = provenance.as_mut()?.queue_origin.take()?;
+    if let Some(input) = provenance.as_mut() {
+        input.apply_delivery(InputDelivery::Prompt);
+    }
+    Some((origin.delivery, PromptQueueEntry {
+        id: origin.id,
+        version: origin.version,
+        message: msg,
+    }))
 }

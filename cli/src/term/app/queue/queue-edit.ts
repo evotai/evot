@@ -23,6 +23,7 @@ export interface QueueEditDeps {
   snapshot(): ComposerSnapshot
   restore(snapshot: ComposerSnapshot, recovery?: boolean): void
   preparing(): boolean
+  onPromotedToSteer?: () => void
   commitSystem(id: string, text: string, kind?: 'error'): void
   requestRender(): void
 }
@@ -39,12 +40,17 @@ export function createQueueEdit(deps: QueueEditDeps) {
   })
   const find = (entry: ManagedQueuedPrompt) => entries().find(candidate => candidate.id === entry.id)
 
-  function openQueueSelector() {
+  function openQueueSelector(focusEntryId?: string) {
     if (deps.getEditing()) { notify('Finish or discard the queued prompt edit first.'); return }
     if (queue.state.blocked) deps.lifecycle.recoverOwnership()
     const visible = entries()
     if (!visible.length) { deps.setOverlay({ kind: 'none' }); notify('No queued prompts.'); return }
-    deps.setOverlay({ kind: 'selector', state: createQueueSelectorState(visible.map(managed), visible.some(entry => entry.paused)) })
+    const state = createQueueSelectorState(visible.map(managed), visible.some(entry => entry.paused))
+    if (focusEntryId) {
+      const idx = state.items.findIndex(item => item.id?.split('|')[1] === focusEntryId)
+      if (idx >= 0) state.focusIndex = idx
+    }
+    deps.setOverlay({ kind: 'selector', state })
     deps.requestRender()
   }
   function finishQueueEdit() {
@@ -89,6 +95,35 @@ export function createQueueEdit(deps: QueueEditDeps) {
     catch (err) { deps.lifecycle.reconcile(); notify(`Queue remove failed: ${errorText(err)}`) }
     deps.requestRender()
   }
+  function promoteQueuedPrompt(item: ManagedQueuedPrompt) {
+    const entry = find(item)
+    if (!entry) { notify('Queued prompt is no longer pending.'); return }
+    if (entry.paused) { notify('Resume the paused queue before sending immediately.'); return }
+    if (entry.queue !== 'follow_up') { notify('Prompt is already set to send immediately.'); return }
+    try {
+      queue.promoteToSteer(entry, item.version)
+      deps.onPromotedToSteer?.()
+      openQueueSelector(entry.id)
+      notify('Promoted · sending at next step.')
+    } catch (err) {
+      deps.lifecycle.reconcile()
+      notify(`Promote failed: ${errorText(err)}`)
+    }
+    deps.requestRender()
+  }
+  function moveQueuedPrompt(item: ManagedQueuedPrompt, direction: 'up' | 'down') {
+    const entry = find(item)
+    if (!entry) { notify('Queued prompt is no longer pending.'); return }
+    try {
+      if (queue.move(entry, item.version, direction)) {
+        openQueueSelector(entry.id)
+      }
+    } catch (err) {
+      deps.lifecycle.reconcile()
+      notify(`Reorder failed: ${errorText(err)}`)
+    }
+    deps.requestRender()
+  }
   function restoreLastQueuedUserMessageToEditor() {
     if (getEditorText(deps.getEditor()).length || deps.getEditing() || deps.preparing()) { notify('Draft in progress · Ctrl+C clears it, then Esc pulls back a pending prompt.'); return }
     const entry = entries().at(-1)
@@ -103,5 +138,5 @@ export function createQueueEdit(deps: QueueEditDeps) {
     }
   }
   return { editingEntry, openQueueSelector, editQueuedPrompt, cancelQueueEdit, saveQueueEdit, removeQueuedPrompt,
-    restoreLastQueuedUserMessageToEditor, entries }
+    promoteQueuedPrompt, moveQueuedPrompt, restoreLastQueuedUserMessageToEditor, entries }
 }

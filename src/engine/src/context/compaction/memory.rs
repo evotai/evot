@@ -16,6 +16,7 @@ pub fn build_state(
     let file_ops = extract_file_ops(evicted, prev_state);
     let env_discoveries = extract_env_discoveries(evicted, prev_state);
     let completed_requests = extract_user_requests(evicted);
+    let primary_requests = extract_primary_user_requests(evicted);
 
     let mut all_requests = prev_state
         .map(|s| s.completed_requests.clone())
@@ -24,6 +25,18 @@ pub fn build_state(
     // Keep bounded
     if all_requests.len() > 20 {
         all_requests = all_requests.split_off(all_requests.len() - 20);
+    }
+
+    let mut all_primary = prev_state
+        .map(|s| s.primary_requests.clone())
+        .unwrap_or_default();
+    for req in primary_requests {
+        if all_primary.last().map(String::as_str) != Some(req.as_str()) {
+            all_primary.push(req);
+        }
+    }
+    if all_primary.len() > 20 {
+        all_primary = all_primary.split_off(all_primary.len() - 20);
     }
 
     // Include split prefix file ops
@@ -39,6 +52,7 @@ pub fn build_state(
         file_ops,
         env_discoveries,
         completed_requests: all_requests,
+        primary_requests: all_primary,
         timestamp: now_ms(),
         generation: prev_state.map(|s| s.generation + 1).unwrap_or(1),
         last_summary: None,
@@ -54,6 +68,14 @@ const ANCHOR_MAX_CHARS: usize = 200;
 const CONCLUSION_MAX_CHARS: usize = 300;
 
 pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
+    extract_user_requests_filtered(messages, false)
+}
+
+pub fn extract_primary_user_requests(messages: &[AgentMessage]) -> Vec<String> {
+    extract_user_requests_filtered(messages, true)
+}
+
+fn extract_user_requests_filtered(messages: &[AgentMessage], primary_only: bool) -> Vec<String> {
     let mut requests = Vec::new();
     for msg in messages {
         if let AgentMessage::Llm(Message::User {
@@ -64,11 +86,10 @@ pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
         {
             // Skip purely runtime-injected user messages (background task
             // notifications, tool availability notices, steer framing).
-            if provenance.as_ref().is_some_and(|p| {
-                p.sources
-                    .iter()
-                    .all(|s| matches!(s, InputSource::Runtime { .. }))
-            }) {
+            if provenance.as_ref().is_some_and(|p| p.is_runtime_only()) {
+                continue;
+            }
+            if primary_only && provenance.as_ref().is_some_and(|p| !p.opens_user_request()) {
                 continue;
             }
             let text: String = content
@@ -106,19 +127,33 @@ pub fn extract_user_requests(messages: &[AgentMessage]) -> Vec<String> {
 
 /// Deterministic verbatim user objectives section appended across compaction
 /// boundaries (aligned with agy's `CaptureUserRequests` / `# USER Objective:`).
-/// Keeps the original opening objective plus the latest distinct user requests
-/// so repeated LLM summarization cannot paraphrase away core requirements.
+/// Keeps the original opening objective, the latest request-opening objective
+/// (so short mid-run steers cannot evict the active goal), plus the latest
+/// distinct user messages so repeated LLM summarization cannot paraphrase away
+/// core requirements.
 pub fn format_user_objectives_snapshot(state: &CompactionState) -> Option<String> {
-    if state.completed_requests.is_empty() {
+    if state.completed_requests.is_empty() && state.primary_requests.is_empty() {
         return None;
     }
-    let total = state.completed_requests.len();
     let mut picked: Vec<&str> = Vec::new();
-    // Always preserve the opening objective, plus up to the 5 most recent
-    // distinct user requests.
-    picked.push(state.completed_requests[0].as_str());
+    // Always preserve the opening objective.
+    if let Some(first) = state
+        .completed_requests
+        .first()
+        .or_else(|| state.primary_requests.first())
+    {
+        picked.push(first.as_str());
+    }
+    // Always preserve the latest request-opening prompt even after many short
+    // mid-run steering refinements.
+    if let Some(latest_primary) = state.primary_requests.last() {
+        if !picked.contains(&latest_primary.as_str()) {
+            picked.push(latest_primary.as_str());
+        }
+    }
+    let total = state.completed_requests.len();
     let tail_start = total.saturating_sub(5).max(1);
-    for req in &state.completed_requests[tail_start..] {
+    for req in &state.completed_requests[tail_start.min(total)..] {
         if !picked.contains(&req.as_str()) {
             picked.push(req.as_str());
         }

@@ -177,3 +177,35 @@ fn projection_has_no_lifecycle_or_transport_dependencies() {
     assert!(!runtime.contains("fn map_agent_event"));
     assert!(runtime.contains("use super::projection::"));
 }
+
+#[test]
+fn queued_user_admission_emits_public_event_and_strips_transient_queue_origin_from_transcript() {
+    let mut provenance = evot_engine::InputProvenance::new(vec![evot_engine::InputSource::User]);
+    provenance.apply_delivery(evot_engine::InputDelivery::Steer);
+    provenance.queue_origin = Some(evot_engine::QueuedPromptOrigin {
+        id: "queue-42".into(),
+        version: 1,
+        delivery: evot_engine::InputDelivery::Steer,
+    });
+    let msg = AgentMessage::Llm(Message::User {
+        content: vec![Content::Text {
+            text: "check tests too".into(),
+        }],
+        provenance: Some(provenance),
+        timestamp: 0,
+    });
+    let projected = map_agent_event(&AgentEvent::MessageEnd { message: msg });
+    assert!(matches!(
+        projected.as_slice(),
+        [
+            RuntimeEvent::Transcript(evot::types::TranscriptItem::User {
+                provenance: Some(saved),
+                ..
+            }),
+            RuntimeEvent::Public(RunEventPayload::QueuedPromptAdmitted { queue_id, delivery }),
+        ] if saved.queue_origin.is_none()
+            && saved.mid_run
+            && queue_id == "queue-42"
+            && delivery == "steer"
+    ));
+}

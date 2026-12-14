@@ -18,6 +18,7 @@ pub use config::BeforeTurnFn;
 pub use config::ConvertToLlmFn;
 pub use config::GetMessagesFn;
 pub use config::HasRunningTasksFn;
+pub use config::RequeueMessagesFn;
 pub use config::ThinkingLevelFn;
 pub use config::TransformContextFn;
 pub use doom_loop::DoomLoopDetector;

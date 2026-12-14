@@ -42,7 +42,7 @@ import { PARKED_CHECK_MS, canParkWindow, tmuxAttached, type ParkReason } from '.
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import type { BtwController } from '../app/btw/session.js'
 import { liveSlots, liveTimeline } from '../app/run/live-display.js'
-import { formatStepProgressLabel, stepTrayWindowRange } from '../app/progress/step-tray.js'
+import { formatStepProgressLabel, isStepTrayOpen, stepTrayWindowRange } from '../app/progress/step-tray.js'
 import type { ComposerController } from './composer.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
 import type { RunOwnership } from '../app/run/run-ownership.js'
@@ -195,8 +195,10 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         st.expanded,
       )
     const btw = deps.btw?.snapshot()
+    const compacting = Boolean(deps.runCtl.runInteractionInput().compacting)
+    const stepsActive = !compacting && (st.isLoading || st.backgroundWaitSince !== null)
     const slots = liveSlots({
-      active: st.isLoading, steps: st.liveSteps, covered: !!ask, typingCommand: false,
+      active: stepsActive, steps: st.liveSteps, covered: !!ask, typingCommand: false,
       hasBtw: !!btw && st.overlay.kind === 'none', hasActivity: !!activity,
       backgroundOnly: activity?.kind === 'spinner' && activity.state.phase === 'awaiting_background',
       hasActiveItems: false, // Remote has a drawer, not a permanently visible task strip.
@@ -207,7 +209,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     const suggestionStatus = shareSuggestion ? deps.suggestions.feedback() : undefined
     const models = remoteModels(st.configInfo, st.appState.model, st.pendingModelHandoff)
     const entries = deps.pendingQueue.visible(currentQueueTarget(st))
-    const pending = entries.filter(e => e.version === 1 && e.phoneDraftId)
+    const pending = entries.filter(e => Boolean(e.phoneDraftId))
     return {
       sessionId: st.sessionId,
       title: sessionTitle(),
@@ -260,7 +262,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         ...(btw.error ? { error: btw.error } : {}),
       } } : {}),
       background: deps.backgroundTerminals.presentation(backgroundView),
-      promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.version === 1 && e.phoneDraftId ? {draftId:e.phoneDraftId} : {}) })),
+      promptQueue: entries.map(e => ({ state: pendingEntryState(e), ...(e.phoneDraftId ? { draftId: e.phoneDraftId } : {}) })),
       pendingDrafts: pending.map(e => e.phoneDraftId!),
       pendingSteers: pending.filter(e => e.queue === 'steering').map(e => e.phoneDraftId!),
       stopBackgroundTarget: stopTarget ? targetRevision(stopTarget) : undefined,
@@ -343,7 +345,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         (action.kind === 'pull-steer' ? s.pendingSteers?.at(-1) : s.promptQueue?.at(-1)?.draftId) === action.draftId) {
       const entry = deps.pendingQueue.visible(currentQueueTarget(st)).find(e => e.phoneDraftId === action.draftId)
       if (!entry) throw new RemoteConflict('Message is no longer pending.')
-      try { deps.pendingQueue.remove(entry, 1) } // native compare-and-remove can still lose to consumption
+      try { deps.pendingQueue.remove(entry, entry.version) } // native compare-and-remove can still lose to consumption
       catch { deps.queueLifecycle.reconcile(); throw new RemoteConflict('Message changed or was already sent.') }
       deps.replCommands.requestRender()
       return
@@ -439,6 +441,8 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const queued = st.isLoading
         ? deps.pendingQueue.visible(currentQueueTarget(st)).map(pendingEntryLabel)
         : []
+      const compacting = Boolean(deps.runCtl.runInteractionInput().compacting)
+      const stepsActive = !compacting && (st.isLoading || st.backgroundWaitSince !== null)
       const suggestion = !st.isLoading ? deps.suggestions.placeholderSnapshot() : null
       return {
         terminal: st.terminalBus?.id ?? '',
@@ -451,6 +455,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
         spinner,
         ...(spinnerStats ? { spinnerStats } : {}),
         ...(queued.length ? { queuedLabels: queued } : {}),
+        ...(isStepTrayOpen(st.liveSteps, stepsActive) ? { steps: st.liveSteps } : {}),
         ...(suggestion ? { suggestion } : {}),
       }
     },

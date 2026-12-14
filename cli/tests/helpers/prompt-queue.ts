@@ -43,8 +43,30 @@ export function queueFixture(events: QueryEvent[] = []) {
       return JSON.stringify(entry)
     },
     clearQueuedPrompts: queue => { queues[queue] = [] },
-    sendQueuedPromptNow: () => { throw new Error('unexpected promotion') },
-    moveQueuedPrompt: () => { throw new Error('unexpected reorder') },
+    sendQueuedPromptNow: (id, version) => {
+      const idx = queues.follow_up.findIndex(item => item.id === id)
+      const entry = idx >= 0 ? queues.follow_up[idx] : undefined
+      if (!entry || (version !== null && version !== entry.version)) throw new Error('version conflict or consumed')
+      queues.follow_up.splice(idx, 1)
+      entry.version++
+      queues.steering.push(entry)
+      return JSON.stringify(entry)
+    },
+    moveQueuedPrompt: (queue, id, version, direction) => {
+      const list = queues[queue]
+      const idx = list.findIndex(item => item.id === id)
+      const entry = idx >= 0 ? list[idx] : undefined
+      if (!entry || entry.version !== version) throw new Error('version conflict or consumed')
+      const target = direction === 'up' ? Math.max(0, idx - 1) : Math.min(list.length - 1, idx + 1)
+      if (target !== idx) {
+        const other = list[target]!
+        list[target] = entry
+        list[idx] = other
+        entry.version++
+        other.version++
+      }
+      return JSON.stringify(entry)
+    },
     respondHostTool: async () => {},
   }
   return { stream: new QueryStream(raw), queues, calls,

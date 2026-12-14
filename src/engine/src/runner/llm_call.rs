@@ -45,6 +45,7 @@ fn default_convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
 pub(super) struct AssistantStreamInput<'a> {
     pub turn: usize,
     pub injected_count: usize,
+    pub user_injected_count: usize,
     pub budget: crate::context::ContextBudgetSnapshot,
     pub idle_clock: Option<crate::context::IdleClock>,
     pub thinking_level: &'a (dyn Fn() -> ThinkingLevel + Sync),
@@ -62,6 +63,7 @@ pub(super) async fn stream_assistant_response(
     let AssistantStreamInput {
         turn,
         injected_count,
+        user_injected_count,
         budget,
         idle_clock,
         thinking_level: requested_thinking_level,
@@ -146,6 +148,7 @@ pub(super) async fn stream_assistant_response(
                 turn,
                 attempt,
                 injected_count,
+                user_injected_count,
                 request: LlmCallRequest {
                     model: config.model.clone(),
                     provider: config

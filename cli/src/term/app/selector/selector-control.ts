@@ -38,6 +38,8 @@ export type SelectorControlAction =
   | { kind: 'queue-resume' }
   | { kind: 'queue-edit'; entry: ManagedQueuedPrompt }
   | { kind: 'queue-remove'; entry: ManagedQueuedPrompt; state: SelectorState }
+  | { kind: 'queue-promote'; entry: ManagedQueuedPrompt }
+  | { kind: 'queue-move'; entry: ManagedQueuedPrompt; direction: 'up' | 'down' }
   | { kind: 'rename-session'; sessionId: string; title: string; state: SelectorState }
   | { kind: 'none' }
 
@@ -117,10 +119,22 @@ function handleControl(state: SelectorState, event: KeyEvent, columns: number, r
         const action = selectAction(disarmDelete(state))
         return action.kind === 'select-model' ? { kind: 'pin-default-model', spec: action.spec } : action
       }
+      if (state.owner === SELECTOR_OWNER.queue) {
+        const selected = selectorSelect(state)
+        if (event.char === 's') {
+          const action = decideQueueSelectorAction(selected, 'promote')
+          return action.kind === 'promote' ? { kind: 'queue-promote', entry: action.entry } : { kind: 'none' }
+        }
+        if (event.char === 'k' || event.char === 'j') {
+          const action = decideQueueSelectorAction(selected, event.char === 'k' ? 'move-up' : 'move-down')
+          return action.kind === 'move' ? { kind: 'queue-move', entry: action.entry, direction: action.direction } : { kind: 'none' }
+        }
+        return { kind: 'none' }
+      }
       // Lists that reserve bare letters for their own gestures never build a
       // filter query: doing so would silently drop rows with no filter line on
       // screen to explain why.
-      if (state.noFilter || state.owner === SELECTOR_OWNER.queue) return { kind: 'none' }
+      if (state.noFilter) return { kind: 'none' }
       return { kind: 'update', state: selectorType(disarmDelete(state), event.char) }
     case 'paste':
       if ((state.owner !== SELECTOR_OWNER.resume && state.owner !== SELECTOR_OWNER.shares) || state.noFilter) return { kind: 'none' }

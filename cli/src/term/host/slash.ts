@@ -15,6 +15,7 @@ import type { BtwController } from '../app/btw/session.js'
 import { createActiveItemsNavState } from '../app/background/active-items.js'
 import { handleSlashCommand } from '../app/composer/slash-commands.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
+import { liveProgressFrom } from '../app/progress/step-tray.js'
 import { createInitialState } from '../app/run/state.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
 import type { SessionTranscriptSync } from '../app/session/session-sync.js'
@@ -122,6 +123,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     st.sessionId = null
     st.activeItemsNav = createActiveItemsNavState()
     st.liveSteps = []
+    st.progressTracker = liveProgressFrom([])
     deps.btw?.dismiss()
     st.conversationTail.replace([])
     st.lastLineage = []

@@ -228,10 +228,13 @@ fn snap_backward_from(messages: &[&AgentMessage], boundary: usize, end: usize) -
 }
 
 fn is_valid_cut_point(msg: &AgentMessage) -> bool {
-    matches!(
-        msg,
-        AgentMessage::Llm(Message::User { .. }) | AgentMessage::Llm(Message::Assistant { .. })
-    )
+    match msg {
+        AgentMessage::Llm(Message::User { provenance, .. }) => {
+            !provenance.as_ref().is_some_and(|p| p.is_ephemeral_guard())
+        }
+        AgentMessage::Llm(Message::Assistant { .. }) => true,
+        _ => false,
+    }
 }
 
 /// When the first kept entry is not a user message, the cut splits a turn;

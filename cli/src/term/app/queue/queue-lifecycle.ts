@@ -21,6 +21,12 @@ export interface QueueLifecycleDeps {
  * engine alone consumes attached prompts; UI code never schedules work. */
 export function createQueueLifecycle(deps: QueueLifecycleDeps) {
   const queue = deps.queue
+  function admit(nativeId: string) {
+    const stream = deps.getStream()
+    if (!stream) return
+    const consumed = queue.consumeAdmitted(stream, nativeId)
+    if (consumed.length > 0) deps.consumed(consumed)
+  }
   function reconcile() {
     const stream = deps.getStream()
     if (!stream) return
@@ -87,6 +93,6 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps) {
     queue.resume(deps.getTarget())
     dispatchNext()
   }
-  return { reconcile, recoverOwnership, begin, started, settled, pause, dispatchNext, resumePaused }
+  return { admit, reconcile, recoverOwnership, begin, started, settled, pause, dispatchNext, resumePaused }
 }
 export type QueueLifecycle = ReturnType<typeof createQueueLifecycle>

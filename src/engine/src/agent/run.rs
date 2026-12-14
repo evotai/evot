@@ -185,6 +185,10 @@ impl Agent {
     ) -> AgentLoopConfig {
         let steering_mode = self.steering_mode;
         let follow_up_mode = self.follow_up_mode;
+        let steering_for_drain = steering_queue.clone();
+        let follow_up_for_drain = follow_up_queue.clone();
+        let steering_for_requeue = steering_queue;
+        let follow_up_for_requeue = follow_up_queue;
 
         AgentLoopConfig {
             provider: self.provider.clone(),
@@ -196,7 +200,7 @@ impl Agent {
             convert_to_llm: None,
             transform_context: None,
             get_steering_messages: Some(Box::new(move || {
-                steering_queue.drain_messages(steering_mode)
+                steering_for_drain.drain_messages_tagged(steering_mode, InputDelivery::Steer)
             })),
             context_config: if self.context_management_disabled {
                 None
@@ -217,7 +221,8 @@ impl Agent {
             get_follow_up_messages: {
                 let process_manager = self.process_manager.clone();
                 Some(Box::new(move || {
-                    let mut messages = follow_up_queue.drain_messages(follow_up_mode);
+                    let mut messages = follow_up_for_drain
+                        .drain_messages_tagged(follow_up_mode, InputDelivery::FollowUp);
                     if let Some(manager) = &process_manager {
                         messages.extend(manager.take_notifications().into_iter().map(|text| {
                             AgentMessage::Llm(Message::runtime_user(text, "background_task", None))
@@ -226,6 +231,22 @@ impl Agent {
                     messages
                 }))
             },
+            requeue_unadmitted: Some(Box::new(move |messages| {
+                let mut steering_entries = Vec::new();
+                let mut follow_up_entries = Vec::new();
+                for msg in messages {
+                    if let Some((delivery, entry)) = super::queue::extract_unadmitted_entry(msg) {
+                        match delivery {
+                            InputDelivery::FollowUp => follow_up_entries.push(entry),
+                            InputDelivery::Steer | InputDelivery::Prompt => {
+                                steering_entries.push(entry)
+                            }
+                        }
+                    }
+                }
+                steering_for_requeue.requeue_front(steering_entries);
+                follow_up_for_requeue.requeue_front(follow_up_entries);
+            })),
             get_background_notifications: self.process_manager.clone().map(|manager| {
                 Box::new(move || {
                     manager

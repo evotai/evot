@@ -18,6 +18,9 @@ use crate::event::AgentErrorInfo;
 use crate::event::AgentErrorKind;
 use crate::types::AgentMessage;
 use crate::types::AgentTool;
+use crate::types::InputDelivery;
+use crate::types::InputProvenance;
+use crate::types::InputSource;
 use crate::types::Message;
 
 /// Outcome returned by a hook evaluation.
@@ -75,29 +78,42 @@ impl RunnerHooks {
         self.doom_detector.check(tool_calls)
     }
 
-    /// PreInvocation hook: frame newly delivered mid-turn user steering only
-    /// when a real user message interrupted an unfinished foreground tool batch
-    /// (aligned with agy's `prehooks.shouldFrameSteer`).
+    /// PreInvocation hook: frame newly delivered mid-turn user steering when a
+    /// real user steering message interrupted an unfinished foreground tool
+    /// batch or arrived while an active step checklist is open.
     pub(crate) fn frame_steering(
         &self,
         steering: Vec<AgentMessage>,
         interrupted_foreground_tool_batch: bool,
         skipped_tool_calls: bool,
         context_messages: &[AgentMessage],
+        config: &AgentLoopConfig,
     ) -> Vec<AgentMessage> {
-        if !steer_framing::should_frame_steer(&steering, interrupted_foreground_tool_batch) {
+        let has_active_steps = crate::tools::has_active_steps(context_messages);
+        if !steer_framing::should_frame_steer(
+            &steering,
+            interrupted_foreground_tool_batch,
+            has_active_steps,
+        ) {
             return steering;
         }
-        let has_active_steps = crate::tools::has_active_steps(context_messages);
-        steer_framing::frame(steering, skipped_tool_calls, has_active_steps)
+        let has_running_bg = config
+            .has_running_background_tasks
+            .as_ref()
+            .is_some_and(|f| f());
+        steer_framing::frame(
+            steering,
+            skipped_tool_calls,
+            has_active_steps,
+            has_running_bg,
+        )
     }
 
     /// PostInvocation hooks:
     /// 1. `ThinkingOnlyGuard` — retry once if model emitted only reasoning, or
     ///    fail visibly when retries are exhausted.
-    /// 2. `MessageContinueCheck` — drain follow-ups and any background
-    ///    notifications that arrived while the model was streaming so a turn
-    ///    never stops with undelivered messages waiting.
+    /// 2. Background task notifications — drain completions belonging to the
+    ///    current request before evaluating stop hooks or queued follow-ups.
     pub(crate) fn post_invocation_check(
         &mut self,
         assistant_message: &Message,
@@ -118,18 +134,30 @@ impl RunnerHooks {
             });
         }
 
+        if can_drain_bg {
+            let notifications = drain_background_notifications(config);
+            if !notifications.is_empty() {
+                return HookDecision::Inject(notifications);
+            }
+        }
+
+        HookDecision::Pass
+    }
+
+    /// Drain queued `follow_up` messages only after the current request has
+    /// settled (`stop_check` passed), stamping untagged user inputs with
+    /// `InputDelivery::FollowUp` (`mid_run = false`) so the follow-up starts a
+    /// clean request and checklist scope.
+    pub(crate) fn follow_up_check(&self, config: &AgentLoopConfig) -> HookDecision {
         let mut follow_ups = config
             .get_follow_up_messages
             .as_ref()
             .map(|f| f())
             .unwrap_or_default();
-        if can_drain_bg {
-            follow_ups.extend(drain_background_notifications(config));
-        }
+        stamp_follow_ups(&mut follow_ups);
         if !follow_ups.is_empty() {
             return HookDecision::Inject(follow_ups);
         }
-
         HookDecision::Pass
     }
 
@@ -190,4 +218,20 @@ pub(crate) fn drain_background_notifications(config: &AgentLoopConfig) -> Vec<Ag
         .as_ref()
         .map(|f| f())
         .unwrap_or_default()
+}
+
+pub(crate) fn stamp_follow_ups(messages: &mut [AgentMessage]) {
+    for msg in messages {
+        if let AgentMessage::Llm(Message::User {
+            content,
+            provenance,
+            ..
+        }) = msg
+        {
+            let input = provenance.get_or_insert_with(|| {
+                InputProvenance::new(vec![InputSource::User; content.len()])
+            });
+            input.apply_delivery(InputDelivery::FollowUp);
+        }
+    }
 }

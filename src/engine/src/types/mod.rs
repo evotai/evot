@@ -7,8 +7,10 @@ mod protocol;
 mod tool;
 
 pub use agent_context::AgentContext;
+pub use input::InputDelivery;
 pub use input::InputProvenance;
 pub use input::InputSource;
+pub use input::QueuedPromptOrigin;
 pub use input::INPUT_SCHEMA_VERSION;
 pub use llm::CacheConfig;
 pub use llm::CacheStrategy;
