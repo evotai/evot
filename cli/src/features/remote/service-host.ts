@@ -67,7 +67,6 @@ export class ServiceHost {
       if (this.physical) {
         try { await this.release() }
         catch (err) { if (!this.disposed && b.previous === e.id) e.reject(b,message(err)); return }
-        if (b.target && !this.disposed) s.notice(`Released services for ${b.target.slice(0,8)}.`)
       }
       if (b.target && Date.now() >= Math.max(this.check,b.target === b.previous ? b.reserved : 0)) {
         this.check = Date.now() + 5000

@@ -49,6 +49,8 @@ test('busy windows do not fill vacancies or preempt, but a committed busy host y
   expect([...f.physical]).toEqual(['b:console','b:remote'])
   await c.tick(); await b.tick(); await c.tick()
   expect([...f.physical]).toEqual(['c:console','c:remote'])
+  expect(b.w.notices).toEqual([])
+  expect(c.w.notices.at(-1)).toBe('Hosting Console and Remote in this window.')
 })
 
 test.each([false,true])('a superseded startup cannot commit or roll back over the latest claimant (late failure: %p)', async fail => {
