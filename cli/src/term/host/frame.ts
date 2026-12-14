@@ -105,7 +105,6 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       gitBranch: deps.gitInfo.getBranch(),
       backgroundProcessCount: deps.backgroundTerminals.runningCount(),
       ...(activeItems !== undefined ? { activeItems, activeItemsNav: st.activeItemsNav } : {}),
-      ...(deps.backgroundTerminals.visibleTaskCount ? { totalBackgroundTasks: deps.backgroundTerminals.visibleTaskCount() } : {}),
       backgroundStopHint,
       backgroundStopPending: interaction.interruptPending,
       busy: st.isLoading || Boolean(st.peerLive),

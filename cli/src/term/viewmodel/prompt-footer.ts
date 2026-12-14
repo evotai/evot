@@ -47,8 +47,6 @@ export interface PromptFooterVM {
   activeItems?: readonly ActiveItem[]
   /** Focus/selection/scroll state for the inline active items strip. */
   activeItemsNav?: ActiveItemsNavState
-  /** Total running + recent tasks available in `/tasks` (for the right-side footer indicator). */
-  totalBackgroundTasks?: number
   backgroundStopHint?: string
   backgroundStopPending?: boolean
   /** Terminal height for bounding the inline active items window. */
@@ -280,8 +278,7 @@ function buildFooterCandidate(
       dashboard.push({ text, dim: true, link: input.dashboardUrl })
     }
   }
-  const taskBadge = tasksFooterBadge(input)
-  const rightGroups = [dashboard, remote, taskBadge].filter(group => group.length > 0)
+  const rightGroups = [dashboard, remote].filter(group => group.length > 0)
   const right = rightGroups.flatMap((group, index) => index === 0 ? group : [dim(' │ '), ...group])
 
   const buildLeft = (location: string): StyledSpan[] => {
@@ -340,19 +337,6 @@ function thinkingBadge(level: string, levels: readonly string[] | undefined): St
     ...(empty ? [{ text: empty, hex: subtleHex }] : []),
     dim(` ${effortLabel(level).toLowerCase()}`),
   ]
-}
-
-function tasksFooterBadge(input: PromptFooterVM): StyledSpan[] {
-  const running = input.activeItems ? input.activeItems.length : input.backgroundProcessCount
-  const total = Math.max(running, input.totalBackgroundTasks ?? 0)
-  if (total <= 0) return []
-  // Only advertise `/tasks` when the inline strip or recent task tracking is active.
-  if (input.activeItems === undefined && input.totalBackgroundTasks === undefined) return []
-  const count = running > 0 ? running : total
-  const noun = count === 1 ? 'task' : 'tasks'
-  return running > 0
-    ? [runtime(`${count} ${noun}`), dim(' · /tasks')]
-    : [dim(`${count} ${noun} · /tasks`)]
 }
 
 function footerCandidateWidth(candidate: FooterCandidate): number {

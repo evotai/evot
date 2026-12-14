@@ -23,7 +23,6 @@ export interface PromptSnapshot {
   backgroundProcessCount: number
   activeItems?: readonly ActiveItem[]
   activeItemsNav?: ActiveItemsNavState
-  totalBackgroundTasks?: number
   backgroundStopHint?: string
   backgroundStopPending?: boolean
   /** A turn is streaming: the empty composer says typing steers it. */
@@ -102,7 +101,6 @@ export function promptFromSnapshot(input: PromptSnapshot): PromptVMInput {
     backgroundProcessCount: input.backgroundProcessCount,
     ...(input.activeItems !== undefined ? { activeItems: input.activeItems } : {}),
     ...(input.activeItemsNav !== undefined ? { activeItemsNav: input.activeItemsNav } : {}),
-    ...(input.totalBackgroundTasks !== undefined ? { totalBackgroundTasks: input.totalBackgroundTasks } : {}),
     backgroundStopHint: input.backgroundStopHint,
     backgroundStopPending: input.backgroundStopPending,
     backgroundPanelDownAvailable: shouldDownOpenPanel({ editorEmpty: empty, running: input.backgroundProcessCount }),

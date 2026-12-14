@@ -197,13 +197,12 @@ describe('prompt + active items strip + timer detail rendering', () => {
     expect(activeItemsRowCount([], createActiveItemsNavState(), 30)).toBe(0)
   })
 
-  test('inline strip matches agy layout: inline status right after label, closing rule, and /tasks footer badge', () => {
+  test('inline strip shows task status and closing rule without a duplicate footer badge', () => {
     const items = buildActiveItems([timerProc(), proc()])
     const lines = blocksToLines(buildPromptBlocks(promptInput({
       backgroundProcessCount: 2,
       activeItems: items,
       activeItemsNav: createActiveItemsNavState(),
-      totalBackgroundTasks: 2,
     }))).map(stripAnsi)
     const clock = formatStartedClock(timerProc().started_at_ms!)
     // Countdown status "in 7m 42s" sits immediately after "10m timer" with one space (not pushed to far right).
@@ -211,7 +210,7 @@ describe('prompt + active items strip + timer detail rendering', () => {
     // Tray sits between composer bottom rule and its own closing full-width rule.
     const ruleRows = lines.filter(line => /^─{40,}$/.test(line))
     expect(ruleRows.length).toBeGreaterThanOrEqual(3)
-    expect(lines.join('\n')).toContain('2 tasks · /tasks')
+    expect(lines.join('\n')).not.toContain('/tasks')
   })
 
   test('running commands breathe smoothly without changing the label, status or layout', () => {
@@ -281,7 +280,6 @@ describe('prompt + active items strip + timer detail rendering', () => {
       backgroundProcessCount: 2,
       activeItems: items,
       activeItemsNav: nav,
-      totalBackgroundTasks: 2,
     }))).join('\n')
     expect(raw).not.toContain(CURSOR_MARKER)
     const plain = stripAnsi(raw)

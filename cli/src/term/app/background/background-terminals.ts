@@ -297,12 +297,6 @@ export class BackgroundTerminals {
     return this.visibleSession === this.deps.sessionId() ? runningBackgroundCount(this.processes) : 0
   }
 
-  /** Total live + recent tasks visible in `/tasks` for the current session. */
-  visibleTaskCount(): number {
-    if (this.visibleSession !== this.deps.sessionId()) return 0
-    return this.processes.length
-  }
-
   /** Live active items projected for the inline strip beneath the composer. */
   activeItems(): ActiveItem[] {
     if (this.visibleSession !== this.deps.sessionId()) return []
