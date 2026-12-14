@@ -13,6 +13,8 @@ export type MessageRole = 'user' | 'assistant' | 'system'
 export interface UIMessage {
   id: string
   role: MessageRole
+  /** User input consumed by an existing run rather than starting one. */
+  midRun?: boolean
   /** User text, or a legacy assistant fallback for old transcripts. */
   text: string
   timestamp: number

@@ -360,16 +360,26 @@ async fn run_loop(
             first_turn = false;
         }
 
-        // Inject pending messages (steering / follow-up / initial prompt)
+        // Initial prompts were committed above. Preserve the distinction between
+        // queued user input and a fresh prompt through compaction and replay.
         let injected_count = pending.len();
         if !pending.is_empty() {
-            for msg in pending.drain(..) {
-                hooks.on_message(&msg);
-                if matches!(msg, AgentMessage::Llm(Message::User { .. })) {
+            for mut msg in pending.drain(..) {
+                if let AgentMessage::Llm(Message::User {
+                    content,
+                    provenance,
+                    ..
+                }) = &mut msg
+                {
+                    let input = provenance.get_or_insert_with(|| {
+                        InputProvenance::new(vec![InputSource::User; content.len()])
+                    });
+                    input.mid_run = !input.is_runtime_only();
                     if let Some(controller) = compaction_controller.as_mut() {
                         controller.on_user_message();
                     }
                 }
+                hooks.on_message(&msg);
                 tx.send(AgentEvent::MessageStart {
                     message: msg.clone(),
                 })

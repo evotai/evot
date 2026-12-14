@@ -20,6 +20,9 @@ pub enum InputSource {
 #[serde(try_from = "InputProvenanceWire")]
 pub struct InputProvenance {
     pub schema_version: u32,
+    /// Authored input delivered into an existing run, not its opening prompt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mid_run: bool,
     /// One source per content block, in the original order.
     pub sources: Vec<InputSource>,
 }
@@ -28,6 +31,8 @@ pub struct InputProvenance {
 struct InputProvenanceWire {
     #[serde(default)]
     schema_version: u32,
+    #[serde(default)]
+    mid_run: bool,
     sources: Vec<InputSource>,
 }
 
@@ -43,6 +48,7 @@ impl TryFrom<InputProvenanceWire> for InputProvenance {
         }
         Ok(Self {
             schema_version: value.schema_version,
+            mid_run: value.mid_run,
             sources: value.sources,
         })
     }
@@ -52,8 +58,17 @@ impl InputProvenance {
     pub fn new(sources: Vec<InputSource>) -> Self {
         Self {
             schema_version: INPUT_SCHEMA_VERSION,
+            mid_run: false,
             sources,
         }
+    }
+
+    pub(crate) fn is_runtime_only(&self) -> bool {
+        !self.sources.is_empty()
+            && self
+                .sources
+                .iter()
+                .all(|source| matches!(source, InputSource::Runtime { .. }))
     }
 
     pub fn runtime(blocks: usize, kind: impl Into<String>, display: Option<String>) -> Self {

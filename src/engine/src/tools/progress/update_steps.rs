@@ -184,7 +184,7 @@ impl AgentTool for UpdateStepsTool {
 
     fn prompt_guidelines(&self) -> Vec<&str> {
         vec![
-            "When a background `<task-notification>` arrives or a mid-turn user message changes scope, order, or priorities while you have an active checklist, call {{update_steps}} in the same turn with the full revised list.",
+            "Keep the active checklist across mid-run user messages. If a message changes scope, order, or priorities, or a background `<task-notification>` arrives, call {{update_steps}} in the same turn with the full revised list. Mark superseded work skipped.",
         ]
     }
 
@@ -365,18 +365,12 @@ pub fn latest_active_steps(messages: &[AgentMessage]) -> Option<Vec<StepItem>> {
                         }
                     }
                 }
-                // Match agy's `latestChecklist`: a fresh external user prompt
-                // bounds the checklist scope so an unfinished or failed list
-                // from an earlier request never resurfaces on later requests.
-                // Runtime-only user messages (e.g. `<task-notification>` or
-                // guard nudges) continue the current request and do not reset it.
-                let is_runtime_only = provenance.as_ref().is_some_and(|p| {
-                    !p.sources.is_empty()
-                        && p.sources
-                            .iter()
-                            .all(|s| matches!(s, crate::InputSource::Runtime { .. }))
-                });
-                if !is_runtime_only {
+                // Only a fresh prompt starts a new checklist. Steering and
+                // follow-ups can revise the current one but don't discard it.
+                if !provenance
+                    .as_ref()
+                    .is_some_and(|p| p.mid_run || p.is_runtime_only())
+                {
                     return None;
                 }
             }

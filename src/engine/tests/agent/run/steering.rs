@@ -621,7 +621,7 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    async fn run_case(steps: serde_json::Value) -> Vec<String> {
+    async fn run_case(steps: serde_json::Value) -> Vec<AgentMessage> {
         let mut config = make_config(MockProvider::new(vec![
             MockResponse::ToolCalls(vec![
                 MockToolCall {
@@ -634,7 +634,21 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
                 },
             ]),
             MockResponse::Text("Adjusted.".into()),
+            MockResponse::Text("Checking docs too.".into()),
+            MockResponse::Text("Still working.".into()),
         ]));
+        let follow_ups = PromptQueue::new();
+        // The native queue can supply user input without provenance.
+        follow_ups.enqueue(AgentMessage::Llm(Message::User {
+            content: vec![Content::Text {
+                text: "Any news?".into(),
+            }],
+            provenance: None,
+            timestamp: 0,
+        }));
+        config.get_follow_up_messages = Some(Box::new(move || {
+            follow_ups.drain_messages(QueueMode::OneAtATime)
+        }));
         config.tool_execution = ToolExecutionStrategy::Parallel;
 
         let delivered = Arc::new(AtomicBool::new(false));
@@ -673,7 +687,7 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
             tokio_util::sync::CancellationToken::new(),
         )
         .await;
-        steer_notices(&context.messages)
+        context.messages
     }
 
     let active = run_case(serde_json::json!([
@@ -681,10 +695,18 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
         { "title": "Patch engine", "status": "in_progress" },
     ]))
     .await;
-    assert_eq!(active.len(), 1);
-    assert!(
-        active[0].contains("update_steps"),
-        "expected checklist update reminder while steps remain open: {active:?}"
+    let notices = steer_notices(&active);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("update_steps"));
+    // Neither steering nor the following queued question closes the plan.
+    let snapshot = evotengine::tools::format_active_steps_snapshot(&active);
+    assert!(snapshot.is_some_and(|text| text.contains("[in_progress] Patch engine")));
+    assert_eq!(
+        active
+            .iter()
+            .filter(|m| runtime_kind(m) == Some("incomplete_steps_guard"))
+            .count(),
+        1
     );
 
     let completed = run_case(serde_json::json!([
@@ -692,11 +714,10 @@ async fn steer_notice_reminds_model_to_update_steps_only_when_checklist_is_activ
         { "title": "Skip optional bench", "status": "skipped" },
     ]))
     .await;
-    assert_eq!(completed.len(), 1);
-    assert!(
-        !completed[0].contains("update_steps"),
-        "completed checklist should not trigger update_steps reminder: {completed:?}"
-    );
+    let notices = steer_notices(&completed);
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].contains("update_steps"));
+    assert!(!evotengine::tools::has_active_steps(&completed));
 }
 
 #[tokio::test]

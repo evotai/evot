@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
 import type { UIAssistantBlock, UIMessage, UIToolCall } from '../../../src/render/message-types.js'
 import { assistantContentToOutputLines } from '../../../src/render/assistant.js'
+import { transcriptToMessages } from '../../../src/session/transcript.js'
 import {
   advanceLiveProgress,
   countSteps,
@@ -200,8 +201,7 @@ describe('stepTray (`update_steps`)', () => {
       { title: 'Run checks', status: 'pending' },
     ])
 
-    // Stops at a fresh user prompt (matching agy's `latestChecklist`) so an unfinished
-    // checklist from an earlier request never reappears on subsequent turns.
+    // A fresh prompt must not resurrect a previous request's unfinished checklist.
     const nextRequest: UIMessage[] = [
       ...history,
       { id: 'u-next', role: 'user', text: 'Push to main now', timestamp: 3 },
@@ -222,14 +222,23 @@ describe('stepTray (`update_steps`)', () => {
     ])).toBe(baseline)
   })
 
-  test('a consumed user message rebases on an empty list until the model resends update_steps', () => {
-    const old: StepItem[] = [{ title: 'Audit code', status: 'done' }, { title: 'Patch bug', status: 'in_progress' }]
-    const cleared = liveProgressFrom([])
-    // An unrelated steer: the new turn has no update_steps, so the old list stays hidden.
-    expect(advanceLiveProgress(cleared, [], [{ type: 'text', contentIndex: 0, text: 'Answering' }]).steps).toEqual([])
-    // A related steer: the model resends the full list and the tray comes back.
-    const resent = toolBlock(0, { id: 's9', name: 'update_steps', status: 'done', details: { steps: old } })
-    expect(advanceLiveProgress(cleared, [[resent]], []).steps).toEqual(old)
+  test('mid-run messages keep the accepted checklist until a revision replaces it', () => {
+    const steps: StepItem[] = [{ title: 'Audit code', status: 'done' }, { title: 'Patch bug', status: 'in_progress' }]
+    const history = transcriptToMessages([
+      { type: 'user', text: 'Fix bug' },
+      { type: 'assistant', content: [{ type: 'tool_call', id: 's1', name: 'update_steps', input: { steps } }] },
+      { type: 'tool_result', tool_call_id: 's1', content: 'OK' },
+      { type: 'user', text: 'Any news?', provenance: { mid_run: true } },
+      { type: 'user', text: 'Also test it', provenance: { mid_run: true } },
+    ])
+    expect(history.slice(-2).map(m => m.role)).toEqual(['user', 'user'])
+    const tracker = liveProgressFrom(latestChecklistFromMessages(history))
+    const reply = advanceLiveProgress(tracker, [], [{ type: 'text', contentIndex: 0, text: 'Answering' }])
+    expect(reply.steps).toEqual(steps)
+    expect(isStepTrayOpen(reply.steps, true)).toBe(true)
+    const revised = [...steps, { title: 'Test fix', status: 'pending' }]
+    const update = toolBlock(0, { id: 's2', name: 'update_steps', details: { steps: revised } })
+    expect(advanceLiveProgress(reply, [[update]], []).steps).toEqual(revised)
   })
 
   test('normalizeStepTitle strips leading numbering/labels for speculative tool_started updates', () => {

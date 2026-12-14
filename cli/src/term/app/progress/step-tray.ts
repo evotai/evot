@@ -125,17 +125,14 @@ export function extractStepsFromToolCall(call: UIToolCall): StepItem[] | null {
  * for the most recent non-error `update_steps` tool call (or an `# Active Steps`
  * snapshot carried across a compaction boundary when no newer tool call exists).
  *
- * Matches agy CLI's `model.latestChecklist`: scanning stops at the most recent
- * user-authored prompt (agy: `CORTEX_STEP_SOURCE_USER_EXPLICIT`). Runtime input
- * (task notifications, engine guards) replays as `system` or is dropped, so it
- * never resets the checklist, while an earlier request's unfinished list never
- * bleeds into a new one.
+ * Only a run-opening prompt bounds the search. Steering, follow-ups and runtime
+ * notifications continue the existing checklist until a newer one replaces it.
  */
 export function latestChecklistFromMessages(messages: readonly UIMessage[]): StepItem[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (!msg) continue
-    if (msg.role === 'user') {
+    if (msg.role === 'user' && !msg.midRun) {
       return []
     }
     if (msg.role === 'assistant' && msg.content?.length) {
@@ -194,7 +191,7 @@ export interface LiveProgressTracker {
   readonly steps: StepItem[]
 }
 
-/** A tracker whose baseline is `steps`, e.g. at run start or after a consumed user message. */
+/** Start tracking from the current run's accepted checklist. */
 export function liveProgressFrom(steps: StepItem[]): LiveProgressTracker {
   return { baseSteps: steps, steps }
 }

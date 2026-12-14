@@ -225,10 +225,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // newly completed background work when the engine reads the result.
     const newPrompt = Boolean(text || contentJson || prebuiltStream)
     if (newPrompt) {
-      // Match agy's `latestChecklist`: a fresh user message always starts a
-      // clean step slate instead of resurrecting an old/unfinished checklist
-      // from an earlier request. Notification-only wakeups (`newPrompt === false`)
-      // continue the same request and keep its checklist intact.
+      // Only a new request resets the checklist. Messages consumed by the
+      // current stream keep its progress until the model revises it.
       st.liveSteps = []
       deps.btw?.dismissIfSettled()
       deps.backgroundTerminals.beginRun()
@@ -417,11 +415,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         if (update.sessionRevoked) deps.cloudCtl.handleCloudSessionRevoked()
         deps.shareNotices.record(st.sessionId, update.noticeLines)
 
-        // Sync the live checklist across both flushed turns (`committedContent`)
-        // and the active streaming assistant block. A consumed user message
-        // (steer or follow-up) clears `st.liveSteps` outside this loop; rebase
-        // on it so the old list cannot come back from the stale baseline.
-        if (progressTracker.steps !== st.liveSteps) progressTracker = liveProgressFrom(st.liveSteps)
         // A complete checklist can arrive well before its sibling calls finish
         // streaming. Preview it now, then reconcile replacements and retries.
         const liveContent = update.state.appState.currentAssistantContent

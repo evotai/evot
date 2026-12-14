@@ -24,6 +24,7 @@ interface RawItem {
   // User
   text?: string
   display_parts?: unknown
+  provenance?: { mid_run?: boolean }
   // Assistant content uses an array; tool results use a string.
   content?: RawAssistantBlock[] | string
   // Transcripts written before the canonical content migration.
@@ -70,6 +71,7 @@ export function transcriptToMessages(items: TranscriptItem[]): UIMessage[] {
         messages.push({
           id: `transcript-${part.kind}-${idx++}`,
           role: part.kind === 'user' ? 'user' : 'system',
+          ...(part.kind === 'user' && item.provenance?.mid_run === true ? { midRun: true } : {}),
           text: part.text,
           timestamp: 0,
         })

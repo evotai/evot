@@ -63,12 +63,7 @@ fn is_external_user_message(message: &AgentMessage) -> bool {
     let AgentMessage::Llm(Message::User { provenance, .. }) = message else {
         return false;
     };
-    !provenance.as_ref().is_some_and(|p| {
-        !p.sources.is_empty()
-            && p.sources
-                .iter()
-                .all(|source| matches!(source, crate::InputSource::Runtime { .. }))
-    })
+    !provenance.as_ref().is_some_and(|p| p.is_runtime_only())
 }
 
 fn has_update_steps_tool(tools: &[Box<dyn AgentTool>]) -> bool {

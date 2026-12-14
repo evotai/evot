@@ -343,10 +343,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     setDispatch: id => { st.queueDispatchId = id },
     consumed: entries => {
       for (const entry of entries) scrollback.commitUserMessage(entry.text, entry.contentJson ? entry.phoneDraftId : undefined)
-      // agy's `latestChecklist` stops at a user-authored message, so a consumed
-      // steer or follow-up hides the old checklist until the model sends a new
-      // full `update_steps` list for the request it is now answering.
-      if (entries.length > 0) st.liveSteps = []
       const edit = st.queueEditState
       if (edit && entries.some(entry => entry.id === edit.entry.id)) edit.consumed = true
       renderer.requestRender()
