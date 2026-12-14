@@ -76,15 +76,6 @@ impl ModelConfig {
         )
     }
 
-    pub fn google_interactions(id: impl Into<String>, _display_name: impl Into<String>) -> Self {
-        Self::preset(
-            ApiProtocol::GoogleInteractions,
-            "google-ai-ultra",
-            id.into(),
-            None,
-        )
-    }
-
     fn preset(
         protocol: ApiProtocol,
         provider: &str,

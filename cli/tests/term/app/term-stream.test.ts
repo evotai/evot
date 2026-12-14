@@ -1679,7 +1679,7 @@ describe('term stream machine', () => {
     expect(terminal.writeLines.some(l => l.text.includes(msg))).toBe(true)
   })
 
-  test('direct/OAuth providers surface the raw upstream error on terminal LLM failure cards', () => {
+  test('direct providers surface the raw upstream error on terminal LLM failure cards', () => {
     const raw = 'Invalid request: HTTP 400 This API is not available in your current location. See https://ai.google.dev/gemini-api/docs/available-regions.'
     const state = createStreamMachineState(createInitialState('gemini-4-neon', '/tmp'), createSpinnerState())
     const failed = reduceRunEvent(state, {

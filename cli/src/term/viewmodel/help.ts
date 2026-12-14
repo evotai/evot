@@ -48,8 +48,8 @@ const COMMANDS: Entry[] = [
   ['/compact', 'Compact session context'],
   ['/env', 'Manage variables'],
   ['/skill', 'Manage skills'],
-  ['/login [google-ai-ultra]', 'Log in to evot cloud or Google AI Ultra'],
-  ['/logout [google-ai-ultra]', 'Log out of evot cloud or Google AI Ultra'],
+  ['/login', 'Log in to evot cloud'],
+  ['/logout', 'Log out of evot cloud'],
   ['/version', 'Show current version'],
   ['/exit', 'Exit'],
 ]

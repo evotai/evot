@@ -170,7 +170,7 @@ function buildModelSelectorRegionLines(state: SelectorState, width: number, acti
       // The viewport can begin halfway through a large group, with its header
       // scrolled offscreen. Still separate the next group from those rows.
       if (visibleListRowSeen) pageLines.push(line(plain('')))
-      const header = buildSelectorHeader(item.label, item.headerCount, item.detail)
+      const header = buildSelectorHeader(item.label, item.headerCount)
       pageLines.push({ ...header, spans: truncateSpansToWidth(header.spans, Math.max(1, width - 1)) })
       visibleListRowSeen = true
       continue
@@ -413,7 +413,7 @@ function buildSelectorListLines(state: SelectorState, viewport = SELECTOR_VIEWPO
         continue
       }
       if (seenRow) lines.push(line(plain('')))
-      lines.push(buildSelectorHeader(item.label, item.headerCount, item.detail))
+      lines.push(buildSelectorHeader(item.label, item.headerCount))
       seenRow = true
       blankPending = false
       continue

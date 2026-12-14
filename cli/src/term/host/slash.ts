@@ -26,8 +26,6 @@ import {
   handleEnvCommand,
   handleLoginCommand,
   handleLogoutCommand,
-  handleOAuthLoginCommand,
-  handleOAuthLogoutCommand,
   handleSkillCommand,
   handleUpdateCommand,
   handleVersionCommand,
@@ -319,49 +317,12 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     } else if (name === '/version') {
       handleVersionCommand(deps.scrollback.commandOutput(deps.replCommands.requestRender))
     } else if (name === '/login') {
-      const target = args.trim().toLowerCase()
       if (st.loginInFlight) {
         deps.scrollback.commitSystem('sys-login', '  login already in progress')
-      } else if (target && target !== 'evot') {
-        const { GOOGLE_AI_ULTRA_PROVIDER, isOAuthProviderTarget } = await import('../../commands/login.js')
-        if (!isOAuthProviderTarget(target)) {
-          deps.scrollback.commitSystem(
-            'sys-login-err',
-            renderErrorNotice(`unknown login target: ${args.trim()} (supported: evot, ${GOOGLE_AI_ULTRA_PROVIDER})`),
-          )
-        } else {
-          st.loginInFlight = true
-          const askOwner = Symbol('oauth-login')
-          try {
-            const loggedIn = await handleOAuthLoginCommand(deps.replCommands, target, {
-              promptManualUrl: async (question) => {
-                const answers = await deps.asks.presentAskQuestions(
-                  [{ header: 'Google AI Ultra', question, options: [] }],
-                  'idle',
-                  true,
-                  askOwner,
-                )
-                return answers ? (answers[0]?.answer ?? '') : null
-              },
-              dismissPrompt: () => deps.asks.dismissAskByOwner(askOwner),
-            })
-            if (loggedIn) {
-              try {
-                const hasModel = deps.cloudCtl.reloadAfterAuthChange()
-                st.authWatcher?.sync()
-                if (!hasModel) {
-                  deps.scrollback.commitSystem('sys-login-model', `  ${noModelsNotice(st.serverState?.address)}`)
-                }
-              } catch (err) {
-                deps.scrollback.commitSystem('sys-login-model-err', renderErrorNotice(`Failed to load the signed-in provider: ${errorText(err)}`))
-              }
-            }
-          } finally {
-            deps.asks.dismissAskByOwner(askOwner)
-            st.loginInFlight = false
-          }
-        }
       } else {
+        // Device-code flow in place so free models appear without restarting.
+        // Wait for an in-flight recovery first: it decides whether this login is
+        // even needed, and a fast /login could otherwise race the auth cleanup.
         if (st.revocationCleanup) await st.revocationCleanup
         const { authWhoami } = await import('../../native/index.js')
         const { decideLoginGate } = await import('../../commands/login-flow.js')
@@ -395,27 +356,8 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         }
       }
     } else if (name === '/logout') {
-      const target = args.trim().toLowerCase()
       if (st.loginInFlight) {
         deps.scrollback.commitSystem('sys-logout', '  login in progress — wait or restart to log out')
-      } else if (target && target !== 'evot') {
-        const { GOOGLE_AI_ULTRA_PROVIDER, isOAuthProviderTarget } = await import('../../commands/login.js')
-        if (!isOAuthProviderTarget(target)) {
-          deps.scrollback.commitSystem(
-            'sys-logout-err',
-            renderErrorNotice(`unknown logout target: ${args.trim()} (supported: evot, ${GOOGLE_AI_ULTRA_PROVIDER})`),
-          )
-        } else {
-          const loggedOut = await handleOAuthLogoutCommand(deps.replCommands, target)
-          if (loggedOut) {
-            try {
-              deps.cloudCtl.reloadAfterAuthChange()
-              st.authWatcher?.sync()
-            } catch (err) {
-              deps.scrollback.commitSystem('sys-logout-model-err', renderErrorNotice(`Failed to reload providers after logout: ${errorText(err)}`))
-            }
-          }
-        }
       } else {
         if (st.revocationCleanup) await st.revocationCleanup
         const loggedOut = await handleLogoutCommand(deps.replCommands)

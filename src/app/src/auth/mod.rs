@@ -1,6 +1,5 @@
 pub mod client;
 pub mod logout;
-pub mod oauth;
 pub mod recovery;
 pub mod renew;
 pub mod store;

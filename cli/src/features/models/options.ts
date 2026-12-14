@@ -44,16 +44,13 @@ function protocolLabel(protocol: ModelOption['protocol']): string {
       ? 'OpenAI Chat Completions'
       : protocol === 'openai_responses'
         ? 'OpenAI Responses'
-        : protocol === 'google_interactions'
-          ? 'Google Interactions'
-          : protocol ?? ''
+        : protocol ?? ''
 }
 
 /** Heading for a model's group. Cloud groups use the label the server pushed;
  *  BYOK providers are grouped by provider and wire protocol. */
 export function modelGroupLabel(option: ModelOption): string {
   if (isCloudModel(option)) return option.group_label?.trim() || option.provider
-  if (option.provider === 'google-ai-ultra') return 'Google AI Ultra'
   return [option.provider, protocolLabel(option.protocol)].filter(Boolean).join(' · ')
 }
 
@@ -232,22 +229,11 @@ export function modelSelectorItems(
 ): SelectorItem[] {
   const items: SelectorItem[] = []
   let lastGroup: string | undefined
-  let lastHeader: SelectorItem | undefined
   for (const option of sortModelOptionsForSelector(options, activeSpec)) {
     const group = modelGroupLabel(option)
-    const account = option.account?.trim()
     if (group !== lastGroup) {
-      lastHeader = {
-        label: group,
-        ...(account ? { detail: account } : {}),
-        header: true,
-        focusable: false,
-        group,
-      }
-      items.push(lastHeader)
+      items.push({ label: group, header: true, focusable: false, group })
       lastGroup = group
-    } else if (account && lastHeader && !lastHeader.detail) {
-      lastHeader.detail = account
     }
     const detail = formatModelOptionDetail(option)
     const label = formatModelOptionLabel(option)

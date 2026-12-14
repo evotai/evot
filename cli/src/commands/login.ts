@@ -1,36 +1,11 @@
 import { exec } from 'node:child_process'
-import { createInterface } from 'node:readline'
 
-import {
-  authBegin,
-  authPoll,
-  oauthLoginCancel,
-  oauthLoginStart,
-  oauthLoginSubmitUrl,
-  oauthLoginWait,
-  oauthLogout,
-  oauthStatus,
-} from '../native/index.js'
+import { authBegin, authPoll } from '../native/index.js'
 import { DEFAULT_SERVER, defaultDeps, loginDeniedMessage, runDeviceLogin, type LoginOutcome } from './login-flow.js'
 
 export { DEFAULT_SERVER }
 
-export const GOOGLE_AI_ULTRA_PROVIDER = 'google-ai-ultra'
-
-export function isOAuthProviderTarget(target: string | undefined): target is typeof GOOGLE_AI_ULTRA_PROVIDER {
-  return target?.trim().toLowerCase() === GOOGLE_AI_ULTRA_PROVIDER
-}
-
-export async function runLogin(target?: string): Promise<boolean> {
-  const normalized = target?.trim().toLowerCase()
-  if (normalized && normalized !== 'evot') {
-    if (isOAuthProviderTarget(normalized)) {
-      return runOAuthLogin(normalized)
-    }
-    console.error(`  ✗ unknown login target: ${target} (supported: evot, ${GOOGLE_AI_ULTRA_PROVIDER})`)
-    return false
-  }
-
+export async function runLogin(): Promise<boolean> {
   console.log('\nevot login\n')
   const fingerprint = await deviceFingerprint()
 
@@ -53,54 +28,6 @@ export async function runLogin(target?: string): Promise<boolean> {
   }
 }
 
-async function runOAuthLogin(provider: string): Promise<boolean> {
-  console.log(`\nevot login ${provider}\n`)
-  let sessionId: string | null = null
-  let rl: ReturnType<typeof createInterface> | null = null
-  const onSigint = () => {
-    if (sessionId) void oauthLoginCancel(sessionId)
-    rl?.close()
-  }
-  process.once('SIGINT', onSigint)
-
-  try {
-    const started = await oauthLoginStart(provider)
-    sessionId = started.session_id
-    openLoginBrowser(started.auth_url)
-    console.log(`Open this URL in your browser to sign in to ${started.provider_name}:\n\n  ${started.auth_url}\n`)
-    if (started.notice) {
-      const link = started.notice_url ? ` (${started.notice_url})` : ''
-      console.log(`  ${started.notice}${link}\n`)
-    }
-
-    if (process.stdin.isTTY) {
-      rl = createInterface({ input: process.stdin, output: process.stdout })
-      rl.question(
-        'If your browser is on another machine, paste the final redirect URL here:\n> ',
-        (answer) => {
-          const trimmed = answer.trim()
-          if (trimmed && sessionId) {
-            void oauthLoginSubmitUrl(sessionId, trimmed)
-          }
-        },
-      )
-    }
-
-    const result = await oauthLoginWait(started.session_id)
-    rl?.close()
-    const suffix = result.email ? ` (${result.email})` : ''
-    console.log(`\n  ✓ ${result.label}${suffix}`)
-    return true
-  } catch (err) {
-    rl?.close()
-    if (sessionId) await oauthLoginCancel(sessionId).catch(() => {})
-    console.error(`  ✗ ${err instanceof Error ? err.message : err}`)
-    return false
-  } finally {
-    process.off('SIGINT', onSigint)
-  }
-}
-
 function report(outcome: LoginOutcome): void {
   switch (outcome.status) {
     case 'success':
@@ -116,22 +43,7 @@ function report(outcome: LoginOutcome): void {
   }
 }
 
-export async function runLogout(target?: string): Promise<void> {
-  const normalized = target?.trim().toLowerCase()
-  if (normalized && normalized !== 'evot') {
-    if (!isOAuthProviderTarget(normalized)) {
-      console.error(`  ✗ unknown logout target: ${target} (supported: evot, ${GOOGLE_AI_ULTRA_PROVIDER})`)
-      process.exitCode = 1
-      return
-    }
-    const removed = await oauthLogout(normalized)
-    if (removed) {
-      console.log(`  ✓ logged out of ${normalized}`)
-    } else {
-      console.log(`  not signed in to ${normalized}`)
-    }
-    return
-  }
+export async function runLogout(): Promise<void> {
   const { authLogout } = await import('../native/index.js')
   await authLogout()
   console.log('  ✓ logged out')
@@ -140,18 +52,11 @@ export async function runLogout(target?: string): Promise<void> {
 export async function runWhoami(): Promise<number> {
   const { authWhoami } = await import('../native/index.js')
   const user = await authWhoami()
-  const subscriptions = oauthStatus()
-  if (!user && subscriptions.length === 0) {
+  if (!user) {
     console.log('  not logged in (run `evot login` or `/login`, or configure a provider with an API key)')
     return 1
   }
-  if (user) {
-    console.log(`  ${user.name} <${user.email}> (${user.id})`)
-  }
-  for (const sub of subscriptions) {
-    const account = sub.email ? ` (${sub.email})` : ''
-    console.log(`  ${sub.label} [${sub.provider}]${account}`)
-  }
+  console.log(`  ${user.name} <${user.email}> (${user.id})`)
   return 0
 }
 

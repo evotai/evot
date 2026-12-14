@@ -391,25 +391,23 @@ async fn assembles_a_turn_without_an_agent() -> TestResult {
 }
 
 #[tokio::test]
-async fn google_interactions_turn_uses_pi_system_prompt_starting_with_pi() -> TestResult {
+async fn gemini_on_direct_route_uses_pi_system_prompt_starting_with_pi() -> TestResult {
     let workspace = tempfile::tempdir()?;
     let cwd = workspace.path().to_str().ok_or("non-UTF8 workspace")?;
     let mut config = Config::new(workspace.path().join("state"));
-    config
-        .providers
-        .insert("google-ai-ultra".into(), ProviderProfile {
-            protocol: Protocol::GoogleInteractions,
-            api_key: "oauth-access-token".into(),
-            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
-            models: vec!["gemini-4-neon".into()],
-            compat_caps: Default::default(),
-            route_capabilities: Default::default(),
-            thinking_level: None,
-            context_window: None,
-            max_tokens: Some(65_536),
-            supports_image: Some(true),
-        });
-    let llm = config.build_llm("google-ai-ultra", Some("gemini-4-neon".into()))?;
+    config.providers.insert("google".into(), ProviderProfile {
+        protocol: Protocol::OpenAi,
+        api_key: "oauth-access-token".into(),
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+        models: vec!["gemini-4-neon".into()],
+        compat_caps: Default::default(),
+        route_capabilities: Default::default(),
+        thinking_level: None,
+        context_window: None,
+        max_tokens: Some(65_536),
+        supports_image: Some(true),
+    });
+    let llm = config.build_llm("google", Some("gemini-4-neon".into()))?;
     let locator = SessionLocator::new("test", "gemini-pi-prompt");
     let session = Session::open_or_create_with_provider(
         &locator,

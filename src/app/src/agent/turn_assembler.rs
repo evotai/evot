@@ -294,8 +294,8 @@ impl TurnAssembler {
         if let Some(approver) = &approver {
             tools = super::tools::require_approval(tools, approver);
         }
-        let use_pi_prompt = llm.protocol == crate::conf::Protocol::GoogleInteractions
-            || (is_gemini_model(&llm.model) && !crate::conf::is_cloud_base_url(&llm.base_url));
+        let use_pi_prompt =
+            is_gemini_model(&llm.model) && !crate::conf::is_cloud_base_url(&llm.base_url);
         let scratch_section = scratch_dir.as_ref().map(|scratch| Section {
             name: "scratch",
             text: format!(

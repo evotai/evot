@@ -2,7 +2,6 @@ use super::ApiProtocol;
 
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
-const GOOGLE_INTERACTIONS_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 const NATIVE_OPENAI_RESPONSES_ROUTES: &[&str] = &[
     OPENAI_BASE_URL,
@@ -15,7 +14,6 @@ pub fn default_base_url(protocol: ApiProtocol, provider: &str) -> &'static str {
         (ApiProtocol::OpenAiCompletions | ApiProtocol::OpenAiResponses, "openai") => {
             OPENAI_BASE_URL
         }
-        (ApiProtocol::GoogleInteractions, _) => GOOGLE_INTERACTIONS_BASE_URL,
         _ => "",
     }
 }

@@ -93,11 +93,6 @@ impl SuggestionModel {
     }
 
     pub(super) fn provider(&self) -> Arc<dyn StreamProvider> {
-        let provider = crate::agent::models::transport::for_api(self.config.protocol());
-        if self.route == SuggestionRoute::CurrentModel {
-            crate::auth::recovery::with_recovery(provider, self.config.provider(), &self.config)
-        } else {
-            provider
-        }
+        crate::agent::models::transport::for_api(self.config.protocol())
     }
 }
