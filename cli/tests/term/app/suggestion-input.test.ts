@@ -270,7 +270,7 @@ test('skill command metadata grounds AI argument hints while literals and paths 
 })
 
 test('command names and fixed subcommands keep their local completion path', () => {
-  for (const draft of ['/', '/lo', '/unknown', '/new', '/harden ch', '/share pub']) {
+  for (const draft of ['/', '/lo', '/unknown', '/new', '/harden ch', '/share te', '/share team', '/share pub']) {
     const h = harness(draft)
     expect(h.input.handle({ type: 'tab' })).toBe(false)
     expect(h.requests).toHaveLength(0)

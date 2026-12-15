@@ -43,6 +43,7 @@ const COMMANDS: Entry[] = [
   ['/remote hide', 'Hide only this window; /remote on shows it again'],
   ['/remote devices', 'List approved devices and their revoke commands'],
   ['/new', 'Start new session'],
+  ['/share team', 'Live session link for signed-in teammates · private for owner only · off removes cloud copy'],
   ['/btw <question>', 'Ask a quick read-only side question without interrupting'],
   ['/tasks', 'Show running and recent background tasks and timers'],
   ['/compact', 'Compact session context'],

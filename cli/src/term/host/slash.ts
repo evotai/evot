@@ -6,8 +6,10 @@ import type { SandboxList } from '../../features/sandbox/list.js'
 import type { AskController } from './ask.js'
 import type { TaskSession } from '../../features/task/session.js'
 import { type Agent, taskShareId } from '../../native/index.js'
-import type { OutputLine } from '../../render/output.js'
-import { type CloudSessionSync, mergeRemoteSessions } from '../../session/cloud-sessions.js'
+import { buildPrivacyCard, type OutputLine } from '../../render/output.js'
+import { parsePrivacyStop } from '../../render/privacy-notice.js'
+import { type CloudSessionSync, describeShareResult, mergeRemoteSessions, shareAccess } from '../../session/cloud-sessions.js'
+import type { ShareNotices } from '../../session/share-notices.js'
 import type { SessionHook } from '../../session/hook.js'
 import { isSessionIdPrefix, normalizeResumeQuery, resolveSessionByPrefix } from '../../session/resume.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
@@ -57,6 +59,7 @@ export interface SlashDeps {
   readonly backgroundTerminals: BackgroundTerminals
   readonly cloudCtl: CloudController
   readonly cloudSessions: CloudSessionSync
+  readonly shareNotices: Pick<ShareNotices, 'flush'>
   readonly compaction: CompactionController
   readonly compactLines: OutputLine[]
   readonly sandboxList: SandboxList
@@ -136,6 +139,58 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.frames.resetHistoryCache()
     deps.scrollback.commitSystem('sys-new-session', chalk.dim('  new session'))
     deps.renderer.requestRender()
+  }
+
+  async function shareSession(mode: string) {
+    const sid = st.sessionId
+    const show = (text: string) => deps.scrollback.commitSystem('sys-share', `  ${text}`)
+    if (mode !== 'team' && mode !== 'private' && mode !== 'off') {
+      show('Usage: /share team (live team link) · /share private (only you) · /share off (remove cloud copy)')
+      return
+    }
+    if (!sid) return show('No active session to share. Start or resume a session first.')
+    if (st.isLoading || st.foregroundCommand) return show('Wait for the current operation to finish before sharing.')
+
+    st.foregroundCommand = 'share'
+    st.isLoading = true
+    st.spinnerState = setSpinnerPhase(createSpinnerState(), 'executing', 'session_share')
+    deps.runCtl.startSpinner()
+    deps.renderer.requestRender()
+    try {
+      await deps.cloudSessions.withShareChange(sid, async () => {
+        if (mode === 'off') {
+          await deps.agent.cloudUnshareSession(sid)
+          deps.cloudSessions.forget(sid)
+          show('Removed from cloud · local copy kept')
+          return
+        }
+        await deps.shareNotices.flush()
+        if (st.destroyed || st.sessionId !== sid) return
+        if (mode === 'team') show('Signed-in team members can read the transcript, system prompt, tool output and future updates.')
+        const result = await deps.agent.cloudShareSession(sid, mode)
+        if (result.kind === 'diverged') return show('Cloud and local copies differ. Open /sessions to review them. Sharing was not changed.')
+        if (result.kind !== 'synced') return show('Session not synced. Sharing was not changed.')
+        deps.cloudSessions.acknowledge(sid, result)
+        if (shareAccess(result.cloud) !== mode) throw new Error(`Server did not confirm ${mode} access.`)
+        if (mode === 'private') return show('Private sync enabled · only you can access the cloud session.')
+        if (!result.cloud.team_url) return show('Team access enabled · run /share team again to retrieve the link.')
+        deps.scrollback.commitLocalNotice('sys-share-link', `  ${describeShareResult(result, mode)}`)
+      })
+    } catch (error) {
+      const message = errorText(error)
+      const stop = parsePrivacyStop(message)
+      if (stop) deps.scrollback.commitLines(buildPrivacyCard(stop.kind === 'blocked' ? { ...stop, target: 'share' } : stop))
+      else deps.scrollback.commitSystem('sys-share-error', renderErrorNotice(`Share failed: ${message}`), 'error')
+    } finally {
+      st.foregroundCommand = null
+      st.isLoading = false
+      deps.runCtl.stopSpinner()
+      if (!st.destroyed) {
+        deps.sessionCtl.invalidateResumeSessionCache()
+        if (st.sessionId === sid) void deps.sessionCtl.refreshForkTrail(sid).then(() => deps.renderer.requestRender())
+        deps.queueLifecycle.dispatchNext()
+      }
+    }
   }
 
   async function exportLogShot() {
@@ -258,6 +313,8 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
 
     if (name === '/remote') {
       await deps.remoteCtl.command(args)
+    } else if (name === '/share') {
+      await shareSession(args)
     } else if (name === '/tasks') {
       st.activeItemsNav = createActiveItemsNavState()
       deps.backgroundTerminals.openTasksPanel()

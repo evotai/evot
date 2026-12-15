@@ -228,6 +228,7 @@ describe('sub-command completion', () => {
     for (const [input, expected] of [
       ['/skill inst', 'install '],
       ['/log sh', 'shot '],
+      ['/share te', 'team '],
       ['/remote dev', 'devices '],
       ['/remote on', 'on '],
       ['/remote of', 'off '],

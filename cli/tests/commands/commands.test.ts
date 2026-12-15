@@ -141,8 +141,12 @@ describe('resolveCommand', () => {
     })
   })
 
+  test('/share team resolves to the built-in command', () => {
+    expect(resolveCommand('/share team')).toEqual({ kind: 'resolved', name: '/share', args: 'team' })
+  })
+
   test('removed legacy commands resolve as unknown', () => {
-    for (const cmd of ['/clip', '/share', '/fork', '/back', '/clear', '/done', '/_mem', '/privacy']) {
+    for (const cmd of ['/clip', '/fork', '/back', '/clear', '/done', '/_mem', '/privacy']) {
       expect(resolveCommand(cmd)).toEqual({ kind: 'unknown' })
     }
   })

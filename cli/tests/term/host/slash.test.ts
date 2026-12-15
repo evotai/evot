@@ -36,6 +36,75 @@ function harness(events: QueryEvent[] = [event('run_finished')]) {
   return { ctl: createSlashController(st, deps), st, native, fork, outcomes, targets, queries, notices, deps }
 }
 
+function shareHarness() {
+  const h = harness()
+  const calls: string[] = []
+  h.deps.scrollback.commitLocalNotice = (_id, text) => { h.notices.push(text) }
+  Object.assign(h.deps, {
+    backgroundTerminals: { guardSessionSwitch: () => false },
+    shareNotices: { flush: async () => { calls.push('flush') } },
+    cloudSessions: {
+      withShareChange: async (sid: string, change: () => Promise<void>) => { calls.push(sid); await change() },
+      acknowledge: () => calls.push('ack'), forget: () => calls.push('forget'),
+    },
+    sessionCtl: { invalidateResumeSessionCache() {}, refreshForkTrail: async () => [] },
+    agent: {
+      cloudShareSession: async (sid: string, mode: string) => {
+        calls.push(`${sid}:${mode}`)
+        return { kind: 'synced', cloud: { visibility: 'private', team: mode === 'team', team_name: 'Engineering', team_url: 'https://evot.ai/team/example' } }
+      },
+      cloudUnshareSession: async (sid: string) => { calls.push(`${sid}:off`) },
+    },
+  })
+  return { ...h, calls }
+}
+
+test('/share team shares only the current session and can be made private or removed', async () => {
+  const h = shareHarness()
+  const pending = h.ctl.handleSlashInput('/share team')
+  expect(h.st.foregroundCommand).toBe('share')
+  await pending
+  expect(h.calls).toEqual(['main-session', 'flush', 'main-session:team', 'ack'])
+  expect(h.notices[0]).toContain('future updates')
+  expect(h.notices.at(-1)).toContain('Engineering · https://evot.ai/team/example')
+  expect(h.st.foregroundCommand).toBeNull()
+  expect(h.st.isLoading).toBe(false)
+  await h.ctl.handleSlashInput('/share private')
+  expect(h.calls.slice(-2)).toEqual(['main-session:private', 'ack'])
+  expect(h.notices.at(-1)).not.toContain('https://')
+  await h.ctl.handleSlashInput('/share off')
+  expect(h.calls.slice(-2)).toEqual(['main-session:off', 'forget'])
+  expect(h.notices.at(-1)).toContain('local copy kept')
+})
+
+test('/share requires an explicit supported mode and an idle, active session', async () => {
+  const h = shareHarness()
+  for (const text of ['/share', '/share public', '/share team other']) await h.ctl.handleSlashInput(text)
+  expect(h.notices.every(text => text.includes('Usage:'))).toBe(true)
+  h.st.isLoading = true
+  await h.ctl.handleSlashInput('/share team')
+  h.st.isLoading = false
+  h.st.sessionId = null
+  await h.ctl.handleSlashInput('/share team')
+  expect(h.calls).toEqual([])
+})
+
+test('/share team never substitutes a public URL or retries a blocked upload', async () => {
+  const h = shareHarness()
+  h.deps.agent.cloudShareSession = async () => ({ kind: 'synced', pushed: 1,
+    cloud: { visibility: 'public', synced_seq: 1, synced_at: 't', public_url: 'https://example.org/public' } })
+  await h.ctl.handleSlashInput('/share team')
+  expect(h.notices.at(-1)).toContain('did not confirm team access')
+  expect(h.notices.join('')).not.toContain('https://')
+  const cards: string[] = []
+  h.deps.scrollback.commitLines = lines => { cards.push(...lines.map(line => line.text)) }
+  h.deps.agent.cloudShareSession = async () => { throw Error('privacy blocked this share: it contains PRIVATE_KEY. Nothing was sent') }
+  await h.ctl.handleSlashInput('/share team')
+  expect(cards.join('')).toContain('PRIVATE_KEY')
+  expect(h.st.isLoading).toBe(false)
+  expect(h.st.foregroundCommand).toBeNull()
+})
+
 test('/log shows current session diagnostics, never an old path or a log query', async () => {
   const h = harness()
   Object.assign(h.deps, {

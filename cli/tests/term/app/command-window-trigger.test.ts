@@ -16,8 +16,8 @@ describe('command window trigger', () => {
     expect(resolveCommandWindowTrigger('/ta')).toBe('task')
   })
 
-  test('removed /share command never opens a command window', () => {
-    for (const text of ['/share', '/share public']) {
+  test('/share uses inline arguments rather than opening a command window', () => {
+    for (const text of ['/share', '/share team']) {
       expect(resolveCommandWindowTrigger(text)).toBeNull()
       expect(isCommandWindowBridge(text)).toBe(false)
     }

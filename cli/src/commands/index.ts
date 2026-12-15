@@ -38,6 +38,7 @@ export const COMMANDS: SlashCommand[] = [
 
 /** Hidden commands — recognised but not shown in the bare `/` ghost hint */
 export const HIDDEN_COMMANDS: SlashCommand[] = [
+  { name: '/share', description: 'Share this live session with signed-in team members, keep it private, or remove it from cloud', usage: '/share team | private | off', arguments: ['team', 'private', 'off'], handler: 'builtin', minPrefixLength: 3 },
   { name: '/log', description: 'Show the session log path and render diagnostics, or export the last reply', usage: '/log [shot]', arguments: ['shot'], handler: 'builtin', runSafe: true, minPrefixLength: 4 },
   { name: '/restart', description: 'Restart on the installed build after the current work; now interrupts', usage: '/restart [now | cancel]', arguments: ['now', 'cancel'], handler: 'builtin', minPrefixLength: 5 },
   { name: '/update', description: 'Update evot to latest version', handler: 'builtin' },
