@@ -4395,6 +4395,49 @@ async fn notification_timeout_emits_still_running_without_losing_completion(
 }
 
 #[tokio::test]
+async fn bash_defaults_to_null_stdin_and_preserves_shell_pipelines() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let bash = BashTool::new().with_process_manager(Arc::new(ProcessManager::new()));
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": "test ! -p /dev/stdin && ! read -t 1 line && printf 'piped input' | cat"
+            }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    assert!(text(&result).contains("piped input"), "{result:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pathless_rg_searches_cwd_instead_of_waiting_for_input() -> Result<(), Box<dyn Error>> {
+    if std::process::Command::new("rg")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return Ok(());
+    }
+    let dir = tempfile::TempDir::new()?;
+    std::fs::write(dir.path().join("needle.rs"), "search_target\n")?;
+    let mut ctx = context("bash", dir.path());
+    ctx.cwd = dir.path().to_path_buf();
+    let bash = BashTool::new().with_process_manager(Arc::new(ProcessManager::new()));
+    let result = bash
+        .execute(
+            serde_json::json!({
+                "command": "rg -l search_target -g '*.rs' | head -40",
+                "wait_ms_before_async": 3000
+            }),
+            ctx,
+        )
+        .await?;
+    assert!(text(&result).contains("needle.rs"), "{result:?}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn waiting_for_input_detection_and_task_send_input_roundtrip() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::TempDir::new()?;
     let manager = Arc::new(ProcessManager::new());
@@ -4406,6 +4449,7 @@ async fn waiting_for_input_detection_and_task_send_input_roundtrip() -> Result<(
             serde_json::json!({
                 "command": "printf 'Proceed? [y/N] '; read ans; echo \"got: $ans\"",
                 "description": "Interactive prompt",
+                "interactive": true,
                 "wait_ms_before_async": 0
             }),
             context("bash", dir.path()),

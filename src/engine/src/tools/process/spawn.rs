@@ -10,8 +10,7 @@
 //!
 //! Consequence: a command needing its own terminal now fails instead of
 //! prompting (`sudo` without a cached credential, `ssh` asking for a
-//! passphrase). stdin is already `/dev/null`, so those prompts were unanswerable
-//! anyway; the alternative is the hang or the stolen terminal.
+//! passphrase). Even an interactive stdin pipe does not provide a terminal.
 
 use tokio::process::Command;
 

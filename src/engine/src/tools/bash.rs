@@ -179,7 +179,7 @@ impl AgentTool for BashTool {
         let mut properties = serde_json::json!({
             "command": {
                 "type": "string",
-                "description": "Bash command to execute"
+                "description": "Bash command to execute. Stdin defaults to /dev/null. Give searches an explicit path, e.g. rg 'pattern' ."
             },
             "description": {
                 "type": "string",
@@ -201,6 +201,13 @@ impl AgentTool for BashTool {
         });
         if self.background_enabled {
             if let Some(properties) = properties.as_object_mut() {
+                properties.insert(
+                    "interactive".into(),
+                    serde_json::json!({
+                        "type": "boolean",
+                        "description": "Keep stdin open for manage_task(action='send_input') only when the command expects interactive input. Default false. Does not allocate a TTY."
+                    }),
+                );
                 properties.insert(
                     "run_in_background".into(),
                     serde_json::json!({
@@ -296,28 +303,33 @@ impl AgentTool for BashTool {
             command.envs(self.envs.iter().map(|(key, value)| (key, value)));
         }
 
+        let interactive =
+            self.background_enabled && params["interactive"].as_bool().unwrap_or(false);
         let task_id = self
             .process_manager
-            .start(StartProcess {
-                command,
-                command_text: command_text.to_string(),
-                description: params["description"].as_str().map(str::to_string),
-                origin: TaskOrigin::Agent,
-                tool_call_id: ctx.tool_call_id.clone(),
-                step_index: ctx.step_index,
-                cwd,
-                timeout,
-                output_dir,
-                tail_bytes: self.max_output_bytes,
-                background_reason: run_in_background.then_some(BackgroundReason::Explicit),
-                // Only meaningful where background support exists. Without it
-                // there is no yield, no task_output and no notification, so a
-                // backgrounded command would be orphaned with nothing to collect
-                // it — the deadline has to stay a kill.
-                background_on_timeout: self.background_enabled,
-                is_daemon,
-                notification_timeout,
-            })
+            .start_with_input(
+                StartProcess {
+                    command,
+                    command_text: command_text.to_string(),
+                    description: params["description"].as_str().map(str::to_string),
+                    origin: TaskOrigin::Agent,
+                    tool_call_id: ctx.tool_call_id.clone(),
+                    step_index: ctx.step_index,
+                    cwd,
+                    timeout,
+                    output_dir,
+                    tail_bytes: self.max_output_bytes,
+                    background_reason: run_in_background.then_some(BackgroundReason::Explicit),
+                    // Only meaningful where background support exists. Without it
+                    // there is no yield, no task_output and no notification, so a
+                    // backgrounded command would be orphaned with nothing to collect
+                    // it — the deadline has to stay a kill.
+                    background_on_timeout: self.background_enabled,
+                    is_daemon,
+                    notification_timeout,
+                },
+                interactive,
+            )
             .await?;
         // Background processes live in the shared manager; nothing to drop here.
 

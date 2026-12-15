@@ -623,7 +623,7 @@ impl AgentTool for ManageTaskTool {
          - 'list': list running tasks/schedules (pass include_recent: true to include recently settled ones).\n\
          - 'status': non-blocking snapshot of one task (status, initiating step, Last progress, recent output).\n\
          - 'wait': block until a task finishes, the user reclaims the turn, a sibling task wakes, or the task looks stalled.\n\
-         - 'send_input': deliver stdin text (e.g. 'y\\n') and optional EOF to a running shell task.\n\
+         - 'send_input': deliver stdin text (e.g. 'y\\n') and optional EOF to a running shell task started with interactive=true.\n\
          - 'kill': stop a running shell task or cancel an active timer/cron."
     }
 

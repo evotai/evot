@@ -357,7 +357,17 @@ impl ProcessManager {
         }
     }
 
-    pub async fn start(&self, mut request: StartProcess) -> Result<String, ToolError> {
+    pub async fn start(&self, request: StartProcess) -> Result<String, ToolError> {
+        // User-launched !commands can receive input through the terminal panel.
+        let interactive = request.origin == TaskOrigin::User;
+        self.start_with_input(request, interactive).await
+    }
+
+    pub(crate) async fn start_with_input(
+        &self,
+        mut request: StartProcess,
+        interactive: bool,
+    ) -> Result<String, ToolError> {
         let _lifecycle = self.inner.lifecycle.lock();
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ToolError::Failed(
@@ -409,7 +419,13 @@ impl ProcessManager {
             ))
         })?;
 
-        request.command.stdin(std::process::Stdio::piped());
+        // An open pipe makes pathless `rg` read stdin instead of searching cwd.
+        // Even a pipe closed immediately can change that choice; use /dev/null.
+        request.command.stdin(if interactive {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        });
         request.command.stdout(std::process::Stdio::piped());
         request.command.stderr(std::process::Stdio::piped());
         let mut child = match SpawnedChild::spawn(&mut request.command) {
@@ -469,7 +485,11 @@ impl ProcessManager {
             .write()
             .insert(task_id.clone(), Arc::clone(&task));
 
-        let prompt_quiet = *self.inner.input_prompt_quiet.lock();
+        let prompt_quiet = if interactive {
+            *self.inner.input_prompt_quiet.lock()
+        } else {
+            Duration::ZERO
+        };
         spawn_shell_runner(
             task,
             child,
