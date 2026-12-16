@@ -16,19 +16,20 @@ struct BuiltinDef {
 
 // Builtins document capabilities supplied by evot itself. Other recipes
 // belong in the evot-skills catalog and are installed on demand.
+macro_rules! builtin {
+    ($name:literal) => {
+        BuiltinDef {
+            name: $name,
+            content: include_str!(concat!("../../../builtin-skills/", $name, "/SKILL.md")),
+        }
+    };
+}
+
 const BUILTINS: &[BuiltinDef] = &[
-    BuiltinDef {
-        name: "memory",
-        content: include_str!("prompts/memory.md"),
-    },
-    BuiltinDef {
-        name: "model-handoff",
-        content: include_str!("prompts/model-handoff.md"),
-    },
-    BuiltinDef {
-        name: "session-search",
-        content: include_str!("prompts/session-search.md"),
-    },
+    builtin!("memory"),
+    builtin!("model-handoff"),
+    builtin!("sandbox"),
+    builtin!("session-search"),
 ];
 
 const MAX_GROUP_DEPTH: usize = 1;

@@ -2,6 +2,7 @@ import { join } from 'path'
 import { existsSync, readFileSync } from 'fs'
 
 import { parseRequires, type Requires } from './frontmatter.js'
+import { managedTool } from '../../features/skill-tools.js'
 import { variablesFile } from './paths.js'
 import type { SkillEntry } from './scan.js'
 
@@ -56,7 +57,7 @@ export function missingRequirements(
     notes.push(`needs /env set ${name}=${hint ?? '<value>'}`)
   }
   for (const bin of bins) {
-    if (Bun.which(bin)) continue
+    if (managedTool(bin) || Bun.which(bin)) continue
     notes.push(`needs ${bin} (not found in PATH)`)
   }
   return notes

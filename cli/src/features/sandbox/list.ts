@@ -58,7 +58,7 @@ export class SandboxList {
    *  the keyboard; an arrow promotes it through {@link open}. */
   preview(onChange: () => void): { state: SelectorState; unmount: () => void } {
     this.#listener = onChange
-    if (!this.#api) void this.#load()
+    if (!this.#api) void this.#load(undefined, false)
     return { state: this.previewState(), unmount: () => { if (this.#listener === onChange) this.#listener = null } }
   }
 
@@ -70,6 +70,7 @@ export class SandboxList {
    *  Rows the preview just loaded are reused; closing the list drops them. */
   async open(focus?: string): Promise<void> {
     this.#listener = null
+    if (this.#loading && !this.#api) this.reset()
     this.host.show(this.#state(focus))
     if (!this.#api) await this.#load(focus)
   }
@@ -83,12 +84,12 @@ export class SandboxList {
     return generation === this.#generation ? list : null
   }
 
-  async #load(focus?: string) {
+  async #load(focus?: string, install = true) {
     if (this.#loading) return
     this.#loading = true
     const generation = this.#generation
     try {
-      const api = await this.connect()
+      const api = await this.connect(install)
       const rows = await listMachines(api)
       if (generation !== this.#generation) return
       this.#api = api

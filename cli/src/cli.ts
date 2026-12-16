@@ -1,8 +1,8 @@
 import type { Agent } from './native/index.js'
 
 export interface CliOptions {
-  command: 'repl' | 'serve' | 'prompt' | 'update' | 'login' | 'logout' | 'whoami' | 'acp' | 'restart' | 'sandbox'
-  sandbox?: string[]
+  command: 'repl' | 'serve' | 'prompt' | 'update' | 'login' | 'logout' | 'whoami' | 'acp' | 'restart' | 'tool'
+  tool?: string[]
   host?: boolean
   /** `evot restart [session] [--cancel] [--list]`: ask an open window to restart in place. */
   restart?: { target?: string; list: boolean; cancel: boolean }
@@ -62,9 +62,9 @@ export async function parseArgs(argv: string[]): Promise<CliOptions> {
       continue
     }
 
-    if (arg === 'sandbox' && i === 0) {
-      opts.command = 'sandbox'
-      opts.sandbox = argv.slice(i + 1)
+    if (arg === 'tool' && i === 0) {
+      opts.command = 'tool'
+      opts.tool = argv.slice(i + 1)
       break
     }
 
@@ -180,9 +180,7 @@ export async function printHelp() {
   console.log('Commands:')
   console.log('  (default)              Interactive REPL')
   console.log('  serve                  Start HTTP server')
-  console.log('  sandbox                list | ssh NAME -- CMD | suspend|stop|resume|delete NAME | auto-suspend NAME 5|10|30')
-  console.log('                         internal NAME default|none | publish NAME PORT [workspace|public|private]')
-  console.log('                         unpublish NAME PORT (use /sandbox in chat for guided creation)')
+  console.log('  tool NAME [args...]    run a managed skill CLI; installs on first use (evot tool --help)')
   console.log('  acp                    Serve the Agent Client Protocol (ACP) on stdio')
   console.log('  update                 Update evot to latest version')
   console.log('  restart [session-id]   Restart an open evot window on the installed build once its')

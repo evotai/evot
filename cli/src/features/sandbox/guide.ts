@@ -6,14 +6,13 @@ import { personalBox } from './client.js'
 import { findMachine, machine, machineSummary, mutateMachine, resources, validName } from './machines.js'
 import { chooseName } from './name.js'
 import { chooseSpec } from './specs.js'
-import { invalidateCachedMachineName, invalidateMachineSshCache } from './ssh.js'
 import { SANDBOX_SSH_HINT } from './usage.js'
 
 type Ask = (params: AskUserParams) => Promise<AskUserAnswer[] | null>
 
 const proposal = {
   name: 'sandbox_propose', label: 'Create sandbox',
-  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk) and final confirmation, so do not ask these first. New machines auto-suspend after 5 idle minutes. To run commands on a sandbox (new or existing), use the Bash tool with `evot sandbox ssh NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
+  description: 'Create a new persistent personal sandbox when the user explicitly asks for one. The host asks the user step by step for the name, spec (image and disk) and final confirmation, so do not ask these first. New machines auto-suspend after 5 idle minutes. To run commands on a sandbox (new or existing), use the Bash tool with `evot tool bendbox exec NAME -- COMMAND`; never call this tool for that. Never replay a failed, declined or interrupted creation.',
   parameters_schema: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', description: 'Optional suggested name for the new machine.' },
   } },
@@ -26,14 +25,6 @@ const deletion = {
     name: { type: 'string', description: 'Exact name of the sandbox to delete.' },
   } },
 }
-
-/** Sandboxes always get outbound internet: installs, clones and downloads are
- *  what they are for, and a blocked machine fails most first commands. */
-const NETWORK = 'open'
-
-/** Box's default idle time before auto-suspend; `evot sandbox auto-suspend`
- *  changes it later, so creation does not ask. */
-const IDLE_SECONDS = 300
 
 const CANCELLED = 'Cancelled. Nothing created.'
 const MAX_CREATES_PER_TURN = 5
@@ -69,15 +60,11 @@ async function deleteSandbox(call: HostToolCall, attempted: Set<string>, ask: As
     progress.step('sandbox_delete')
     requested = true
     await mutateMachine(api, target, 'delete')
-    if (connect === personalBox) {
-      await invalidateCachedMachineName(target.name)
-      await invalidateMachineSshCache(target.id)
-    }
     progress.note(`Deleted ${target.name}`)
     return textResponse(call, `Deleted ${target.name}.`)
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Sandbox request failed.'
-    return errorResponse(call, `${reason} ${requested ? 'The deletion may have gone through; check `evot sandbox list`' : 'Nothing was deleted'}. Do not replay the operation.`)
+    return errorResponse(call, `${reason} ${requested ? 'The deletion may have gone through; check `evot tool bendbox ls --fresh`' : 'Nothing was deleted'}. Do not replay the operation.`)
   }
 }
 
@@ -108,7 +95,7 @@ export function sandboxGuide(ask: Ask, connect = personalBox, active = () => tru
         const spec = await chooseSpec(api, ask, active)
         if (!spec) { createStopped = true; return textResponse(call, CANCELLED) }
         const review = [`Create this sandbox?`, `Name: ${name}`, `Image: ${spec.image.name} · ${resources({ ...spec.image, disk: spec.disk })}`,
-          'Auto-suspend: after 5 min idle (change later with `evot sandbox auto-suspend`)', 'Network: open (outbound internet)',
+          'Auto-suspend: after 5 min idle', 'Network: open (outbound internet)',
           'It uses one slot and stays until you delete it.'].join('\n')
         if (!active()) { createStopped = true; return errorResponse(call, 'Sandbox request is no longer active.') }
         // Confirm comes first so it is the default; the user reached this step deliberately.
@@ -118,11 +105,10 @@ export function sandboxGuide(ask: Ask, connect = personalBox, active = () => tru
         if (!active() || answer?.[0]?.answer !== 'Confirm') { createStopped = true; return textResponse(call, CANCELLED) }
         progress.step('sandbox_create')
         const started = Date.now()
-        const box = machine(await api('/api/v1/machines', { name, template: spec.image.name, disk: spec.disk, idleSeconds: IDLE_SECONDS, network: NETWORK }))
+        const box = machine(await api('create', name, '--image', spec.image.name, '--disk', String(spec.disk)))
         if (box.name !== name) throw Error('Unexpected machine name. Inspect the sandbox list.')
         created = true
         createdNames.add(name)
-        if (connect === personalBox) await invalidateCachedMachineName(name)
         const summary = `Created ${name} · ${machineSummary(box)} · ${Math.round((Date.now() - started) / 1000)}s`
         progress.note(summary)
         return textResponse(call, `${summary}\n${SANDBOX_SSH_HINT.replaceAll('NAME', name)}`)

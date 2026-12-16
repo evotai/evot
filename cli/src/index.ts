@@ -11,6 +11,11 @@ import './update/running-build.js'
 async function main() {
   const rawArgs = process.argv.slice(2)
   const opts = await parseArgs(rawArgs)
+  if (opts.command === 'tool') {
+    const { runSkillTool } = await import('./commands/skill/tools.js')
+    process.exitCode = await runSkillTool(opts.tool ?? [])
+    return
+  }
 
   // Load outside best-effort catches: a failed first import must terminate
   // launch, not leave a partial module for createAgent to reuse.
@@ -101,12 +106,6 @@ async function main() {
     case 'whoami': {
       const { runWhoami } = await import('./commands/login.js')
       process.exitCode = await runWhoami()
-      break
-    }
-
-    case 'sandbox': {
-      const { confirmTerminalDelete, sandboxCommand } = await import('./features/sandbox/command.js')
-      process.exitCode = await sandboxCommand(opts.sandbox ?? [], console.log, confirmTerminalDelete)
       break
     }
 

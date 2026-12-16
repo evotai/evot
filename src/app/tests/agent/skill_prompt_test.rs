@@ -137,8 +137,10 @@ async fn active_modes_do_not_inject_retired_planning_instructions(
 #[test]
 fn builtin_skill_bodies_do_not_reference_retired_planning_mode() {
     for body in [
-        include_str!("../../src/agent/prompt/prompts/memory.md"),
-        include_str!("../../src/agent/prompt/prompts/session-search.md"),
+        include_str!("../../builtin-skills/memory/SKILL.md"),
+        include_str!("../../builtin-skills/model-handoff/SKILL.md"),
+        include_str!("../../builtin-skills/sandbox/SKILL.md"),
+        include_str!("../../builtin-skills/session-search/SKILL.md"),
     ] {
         let body = body.to_lowercase();
         for retired in ["/plan", "/act", "plan mode", "plan-mode", "planning mode"] {
