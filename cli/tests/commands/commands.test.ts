@@ -47,11 +47,11 @@ describe('resolveCommand', () => {
     expect(result).toEqual({ kind: 'resolved', name: '/model', args: 'gpt-4o' })
   })
 
-  test('resolves /task command', () => {
-    expect(resolveCommand('/task')).toEqual({ kind: 'resolved', name: '/task', args: '' })
-    expect(resolveCommand('/task send a daily report')).toEqual({
+  test('resolves /schedule command', () => {
+    expect(resolveCommand('/schedule')).toEqual({ kind: 'resolved', name: '/schedule', args: '' })
+    expect(resolveCommand('/schedule send a daily report')).toEqual({
       kind: 'resolved',
-      name: '/task',
+      name: '/schedule',
       args: 'send a daily report',
     })
   })
@@ -75,10 +75,10 @@ describe('resolveCommand', () => {
     expect(isSlashCommand('/restart')).toBe(true)
   })
 
-  test('/tasks resolves to background task manager while /task keeps its prefixes', () => {
+  test('/tasks resolves to background task manager across its prefixes', () => {
     expect(resolveCommand('/tasks')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
-    expect(resolveCommand('/task')).toEqual({ kind: 'resolved', name: '/task', args: '' })
-    expect(resolveCommand('/ta')).toEqual({ kind: 'resolved', name: '/task', args: '' })
+    expect(resolveCommand('/task')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
+    expect(resolveCommand('/ta')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
     expect(resolveCommand('/ps')).toEqual({ kind: 'unknown' })
     expect(resolveCommand('/stop')).toEqual({ kind: 'unknown' })
   })

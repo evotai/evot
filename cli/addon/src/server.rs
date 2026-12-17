@@ -167,7 +167,6 @@ pub async fn start_server_background(
                 .local_addr()
                 .map_err(|e| Error::from_reason(e.to_string()))?,
         )
-        .await
         .map_err(|e| Error::from_reason(e.to_string()))?;
     let handles = evot::api::spawn_runtime_tasks(&config, agent.clone(), cancel.clone());
     let runtime = evot::api::ChannelTasks::new(cancel.clone(), handles);

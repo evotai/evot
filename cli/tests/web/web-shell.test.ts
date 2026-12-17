@@ -34,13 +34,12 @@ function mountRail(path: string, { theme = '' } = {}) {
 }
 
 test('the rail is settings only: no chat, session list or account row, and no requests', () => {
-  for (const path of ['/models', '/feishu', '/sessions/a1/trace']) {
+  for (const path of ['/models', '/sessions/a1/trace']) {
     const { rail, fetches } = mountRail(path, { theme: 'light' })
     expect(rail.innerHTML).toContain('<a href="/models"')
-    expect(rail.innerHTML).toContain('<a href="/feishu"')
     expect(rail.innerHTML).toContain('<span>Appearance</span><button class="theme-toggle"')
     expect(rail.innerHTML).toContain('>Dark mode</button>')
-    for (const gone of ['/chat', 'recentSessions', 'newChat', 'openSearch', 'authBox']) expect(rail.innerHTML).not.toContain(gone)
+    for (const gone of ['/chat', '/feishu', 'recentSessions', 'newChat', 'openSearch', 'authBox']) expect(rail.innerHTML).not.toContain(gone)
     expect(fetches).toEqual([])
   }
   expect(mountRail('/models').rail.innerHTML).toContain('<a href="/models" class="active" aria-current="page">Models</a>')
@@ -54,7 +53,7 @@ test('every page declares the rail statically; no late chrome relocation', async
   expect(trace.indexOf('<evot-rail')).toBeLessThan(trace.indexOf('<div class="main">'))
   expect(trace).toContain('<evot-rail class="sidenav"></evot-rail>')
   expect(app).toContain('<evot-rail class="sidenav"></evot-rail>')
-  for (const name of ['ui/models.html', 'ui/feishu.html']) {
+  for (const name of ['ui/models.html']) {
     expect(await Bun.file(new URL(name, root)).text()).toContain('<script src="/ui/rail.js"></script>')
   }
 })

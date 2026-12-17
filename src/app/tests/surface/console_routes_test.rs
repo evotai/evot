@@ -1,5 +1,5 @@
 //! Exercises the console's HTTP surface against the real router: the page
-//! documents, their static assets, and the split models/channel APIs.
+//! documents, their static assets, and the models API.
 //!
 //! These run through `Server::router`, so a route that is declared but not
 //! reachable (or an asset served with the wrong content type, which a browser
@@ -16,42 +16,6 @@ use evot::surface::gateway::channels::http::Server;
 use tower::ServiceExt;
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
-
-#[tokio::test]
-async fn setup_endpoint_observes_owning_console_without_exposing_credentials() -> TestResult {
-    let (app, env_path) = router_with_env("setup_observe")?;
-    // Persist the fixture through the real settings writer before observing it.
-    let (status, _, _) = post(
-        app.clone(),
-        "/api/channels/feishu",
-        serde_json::json!({"app_id": ""}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _, body) = read(
-        app.clone(),
-        Request::builder()
-            .uri("/api/channels/feishu/setup")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let state: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(state["configured"], false);
-    assert!(state["chats"].is_array());
-    assert!(!body.contains("app_secret"));
-    let (status, _, _) = post(
-        app,
-        "/api/channels/feishu/setup",
-        serde_json::json!({
-            "revision": "stale", "chat_id": "oc_unseen"
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    std::fs::remove_file(env_path)?;
-    Ok(())
-}
 
 fn test_config() -> Config {
     test_config_at(std::env::temp_dir().join("console_routes_test.env"))
@@ -101,7 +65,7 @@ fn router_with_env(tag: &str) -> TestResult2<(axum::Router, std::path::PathBuf)>
     let config = test_config_at(path.clone());
     let agent = Agent::new(&config, "/work")?;
     Ok((
-        Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test"),
+        Server::new(agent, config).listener_router("127.0.0.1:8082".parse()?)?,
         path,
     ))
 }
@@ -110,7 +74,7 @@ fn router() -> TestResult2<axum::Router> {
     let config = test_config();
     // `Agent::new` already hands back an Arc.
     let agent = Agent::new(&config, "/work")?;
-    Ok(Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test"))
+    Ok(Server::new(agent, config).listener_router("127.0.0.1:8082".parse()?)?)
 }
 
 type TestResult2<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -142,9 +106,6 @@ async fn read(
     request
         .headers_mut()
         .insert("host", "127.0.0.1:8082".parse()?);
-    request
-        .headers_mut()
-        .insert("authorization", "Basic ZXZvdDp0ZXN0".parse()?);
     let response = app.oneshot(request).await?;
     let status = response.status();
     let content_type = response
@@ -159,23 +120,32 @@ async fn read(
 
 #[tokio::test]
 async fn console_checks_client_and_origin_before_routing() -> TestResult {
-    for (host, origin, credential, status) in [
-        (
-            "localhost:8082",
-            "http://localhost:8082",
-            "",
-            StatusCode::UNAUTHORIZED,
-        ),
+    let config = test_config();
+    let agent = Agent::new(&config, "/work")?;
+    assert!(Server::new(agent, config)
+        .listener_router("0.0.0.0:8082".parse()?)
+        .is_err());
+
+    let ok = router()?
+        .oneshot(
+            Request::builder()
+                .uri("/api/models")
+                .header("host", "localhost:8082")
+                .header("origin", "http://localhost:8082")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    for (host, origin, status) in [
         (
             "localhost:8082",
             "https://other.invalid",
-            "Basic ZXZvdDp0ZXN0",
             StatusCode::FORBIDDEN,
         ),
         (
             "other.invalid",
             "http://other.invalid",
-            "Basic ZXZvdDp0ZXN0",
             StatusCode::FORBIDDEN,
         ),
     ] {
@@ -186,7 +156,6 @@ async fn console_checks_client_and_origin_before_routing() -> TestResult {
                     .method("POST")
                     .header("host", host)
                     .header("origin", origin)
-                    .header("authorization", credential)
                     .body(Body::empty())?,
             )
             .await?;
@@ -200,7 +169,7 @@ async fn console_checks_client_and_origin_before_routing() -> TestResult {
 
 #[tokio::test]
 async fn console_pages_are_served() -> TestResult {
-    for path in ["/models", "/feishu"] {
+    for path in ["/models"] {
         let (status, content_type, body) = get(path).await?;
         assert_eq!(status, StatusCode::OK, "{path} should be reachable");
         assert!(
@@ -244,7 +213,7 @@ async fn console_assets_carry_executable_content_types() -> TestResult {
         "missing skeleton shimmer"
     );
 
-    for path in ["/ui/app.js", "/ui/models.js", "/ui/feishu.js"] {
+    for path in ["/ui/app.js", "/ui/models.js"] {
         let (status, content_type, body) = get(path).await?;
         assert_eq!(status, StatusCode::OK, "{path} should be reachable");
         assert!(
@@ -260,12 +229,7 @@ async fn console_assets_carry_executable_content_types() -> TestResult {
 async fn page_modules_only_import_served_paths() -> TestResult {
     // The pages are unbundled ES modules, so every import must resolve to a
     // route. A typo would only surface as a blank page in a browser.
-    for path in [
-        "/ui/app.js",
-        "/ui/models.js",
-        "/ui/feishu.js",
-        "/ui/rail.js",
-    ] {
+    for path in ["/ui/app.js", "/ui/models.js", "/ui/rail.js"] {
         let (_, _, body) = get(path).await?;
         for line in body.lines().filter(|line| line.starts_with("import ")) {
             if let Some((_, suffix)) = line.split_once("from \"./") {
@@ -290,7 +254,6 @@ async fn settings_url_redirects_to_models() -> TestResult {
             Request::builder()
                 .uri("/settings")
                 .header("host", "127.0.0.1:8082")
-                .header("authorization", "Basic ZXZvdDp0ZXN0")
                 .body(Body::empty())?,
         )
         .await?;
@@ -370,48 +333,38 @@ async fn models_api_masks_secrets() -> TestResult {
 }
 
 #[tokio::test]
-async fn models_and_channel_apis_are_separate() -> TestResult {
-    // The split is the point: each page fetches only its own section, so
-    // neither payload should carry the other's fields.
-    let (_, _, models) = get("/api/models").await?;
-    let models: serde_json::Value = serde_json::from_str(&models)?;
-    assert!(
-        models.get("feishu").is_none(),
-        "models leaked channel config"
-    );
-
-    let (status, _, channel) = get("/api/channels/feishu").await?;
-    assert_eq!(status, StatusCode::OK);
-    let channel: serde_json::Value = serde_json::from_str(&channel)?;
-    assert!(
-        channel.get("providers").is_none(),
-        "channel leaked provider config"
-    );
-    // Unconfigured is a null channel rather than a missing key, so the page can
-    // tell "not linked" from a malformed response.
-    assert!(channel["feishu"].is_null());
+async fn settings_reject_external_changes_instead_of_overwriting_new_secrets() -> TestResult {
+    let (app, env_path) = router_with_env("conflict")?;
+    let update = serde_json::json!({
+        "active_provider": "anthropic",
+        "thinking_level": "high",
+        "providers": [{
+            "name": "anthropic",
+            "protocol": "anthropic",
+            "base_url": "https://api.anthropic.com",
+            "models": ["claude-sonnet-4-6"],
+            "api_key": "sk-fixture-secret",
+            "thinking_level": serde_json::Value::Null,
+        }],
+    });
+    let (status, _, body) = post(app.clone(), "/api/models", update.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let edited =
+        std::fs::read_to_string(&env_path)?.replace("sk-fixture-secret", "sk-externally-rotated");
+    std::fs::write(&env_path, &edited)?;
+    let (status, _, body) = post(app, "/api/models", update).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("configuration changed on disk"));
+    assert_eq!(std::fs::read_to_string(&env_path)?, edited);
+    std::fs::remove_file(env_path)?;
     Ok(())
 }
 
 #[tokio::test]
-async fn saving_models_leaves_the_channel_alone() -> TestResult {
-    // The isolation the split exists for: the Models page sends no channel
-    // fields, so a save must not clear a linked bot. Under the old combined
-    // endpoint an absent `feishu` was indistinguishable from "unlink".
-    let (app, env_path) = router_with_env("models_save")?;
-    let (status, _, _) = post(
-        app.clone(),
-        "/api/channels/feishu",
-        serde_json::json!({
-            "app_id": "cli_app",
-            "app_secret": "feishu-secret",
-            "mention_only": true,
-            "default_chat_id": "oc_daily_report",
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-
+async fn blank_secrets_keep_the_stored_values() -> TestResult {
+    // The page sends null when a secret field is left empty, since it only
+    // ever receives a masked hint and could not echo the real value back.
+    let (app, env_path) = router_with_env("blank_secret")?;
     let (status, _, body) = post(
         app.clone(),
         "/api/models",
@@ -429,114 +382,14 @@ async fn saving_models_leaves_the_channel_alone() -> TestResult {
         }),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "models save failed: {body}");
-
-    let (_, _, channel) = read(
-        app,
-        Request::builder()
-            .uri("/api/channels/feishu")
-            .body(Body::empty())?,
-    )
-    .await?;
-    let channel: serde_json::Value = serde_json::from_str(&channel)?;
-    assert_eq!(channel["feishu"]["app_id"], "cli_app");
-    assert_eq!(channel["feishu"]["app_secret_set"], true);
-    assert_eq!(channel["feishu"]["default_chat_id"], "oc_daily_report");
-
-    let written = std::fs::read_to_string(&env_path)?;
-    assert!(written.contains("EVOT_CHANNEL_FEISHU_APP_ID=cli_app"));
-    assert!(written.contains("EVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID=oc_daily_report"));
-    assert!(written.contains("EVOT_LLM_THINKING_LEVEL=high"));
-    let _ = std::fs::remove_file(&env_path);
-    Ok(())
-}
-
-#[tokio::test]
-async fn settings_reject_external_changes_instead_of_overwriting_new_secrets() -> TestResult {
-    let (app, env_path) = router_with_env("conflict")?;
-    let update = serde_json::json!({
-        "app_id": "fixture-app", "app_secret": "fixture-secret", "mention_only": true,
-    });
-    let (status, _, body) = post(app.clone(), "/api/channels/feishu", update.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let edited =
-        std::fs::read_to_string(&env_path)?.replace("fixture-secret", "externally-rotated");
-    std::fs::write(&env_path, &edited)?;
-    let (status, _, body) = post(app, "/api/channels/feishu", update).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("configuration changed on disk"));
-    assert_eq!(std::fs::read_to_string(&env_path)?, edited);
-    std::fs::remove_file(env_path)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn saving_the_channel_leaves_models_alone() -> TestResult {
-    // The mirror case: the Feishu page sends no provider list, which must not be
-    // read as "delete every provider".
-    let (app, env_path) = router_with_env("channel_save")?;
-    let (status, _, body) = post(
-        app.clone(),
-        "/api/channels/feishu",
-        serde_json::json!({
-            "app_id": "cli_app",
-            "app_secret": "feishu-secret",
-            "mention_only": false,
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "channel save failed: {body}");
-    // The supervisor applies saved transport settings without restarting evot.
-    let parsed: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(parsed["restart_required"], false);
-
-    let (_, _, models) = read(
-        app,
-        Request::builder().uri("/api/models").body(Body::empty())?,
-    )
-    .await?;
-    let models: serde_json::Value = serde_json::from_str(&models)?;
-    assert_eq!(models["active_provider"], "anthropic");
-    assert_eq!(models["providers"][0]["name"], "anthropic");
-    assert_eq!(models["providers"][0]["api_key_set"], true);
-    let _ = std::fs::remove_file(&env_path);
-    Ok(())
-}
-
-#[tokio::test]
-async fn blank_secrets_keep_the_stored_values() -> TestResult {
-    // The pages send null when a secret field is left empty, since they only
-    // ever receive a masked hint and could not echo the real value back.
-    let (app, env_path) = router_with_env("blank_secret")?;
-    post(
-        app.clone(),
-        "/api/channels/feishu",
-        serde_json::json!({
-            "app_id": "cli_app",
-            "app_secret": "feishu-secret",
-            "mention_only": true,
-        }),
-    )
-    .await?;
-
-    let (status, _, _) = post(
-        app.clone(),
-        "/api/channels/feishu",
-        serde_json::json!({
-            "app_id": "cli_app",
-            "app_secret": serde_json::Value::Null,
-            "mention_only": false,
-        }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
 
     let written = std::fs::read_to_string(&env_path)?;
     assert!(
-        written.contains("EVOT_CHANNEL_FEISHU_APP_SECRET=feishu-secret"),
+        written.contains("EVOT_LLM_ANTHROPIC_API_KEY=sk-test-key-abcd"),
         "blank secret cleared the stored one"
     );
-    assert!(written.contains("EVOT_CHANNEL_FEISHU_MENTION_ONLY=false"));
+    assert!(written.contains("EVOT_LLM_THINKING_LEVEL=high"));
     let _ = std::fs::remove_file(&env_path);
     Ok(())
 }
@@ -578,7 +431,6 @@ async fn root_redirects_to_models_and_the_chat_is_gone() -> TestResult {
             Request::builder()
                 .uri("/")
                 .header("host", "127.0.0.1:8082")
-                .header("authorization", "Basic ZXZvdDp0ZXN0")
                 .body(Body::empty())?,
         )
         .await?;
@@ -592,10 +444,14 @@ async fn root_redirects_to_models_and_the_chat_is_gone() -> TestResult {
     );
     for path in [
         "/chat",
+        "/feishu",
         "/sessions",
         "/ui/chat.js",
         "/ui/chat.css",
+        "/ui/feishu.js",
         "/ui/sessions.js",
+        "/api/channels/feishu",
+        "/api/channels/feishu/setup",
         "/api/chat/options",
         "/api/sessions",
         "/api/auth/session",
@@ -709,7 +565,7 @@ async fn models_api_groups_cloud_by_tier_and_chip_pins_a_model() -> TestResult {
     let config = Config::load()?;
 
     let agent = Agent::new(&config, "/work")?;
-    let app = Server::new(agent, config).authenticated_router("127.0.0.1:8082".parse()?, "test");
+    let app = Server::new(agent, config).listener_router("127.0.0.1:8082".parse()?)?;
 
     let (status, _, body) = read(
         app.clone(),

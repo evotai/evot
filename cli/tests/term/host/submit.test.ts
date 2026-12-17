@@ -36,7 +36,6 @@ function harness(text = 'B', pastes = new Map<number, string>()) {
     screenLog: { filePath: null },
     scrollback: { commitSystem: (_id: string, message: string) => { notices.push(message) }, commitUserMessage: (message: string) => { users.push(message) } },
     runCtl: { runQuery: (text: string, contentJson?: string) => { queries.push({ text, contentJson }) } },
-    taskSession: { followUpExtension: () => undefined },
     backgroundTerminals: { reclaimTurnForMessage: () => { calls.push('reclaim') } },
     slashCtl: { handleSlashInput: (text: string) => { calls.push(text) }, runLogQuery: (_fork: ReplState['logMode'], text: string, contentJson?: string) => { logQueries.push({ text, contentJson }) } },
   } as unknown as SubmitDeps

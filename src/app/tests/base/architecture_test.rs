@@ -66,7 +66,7 @@ const SCOPES: &[Scope] = &[
         layers: &[
             Peers(&["delivery"]),
             Peers(&["gateway"]),
-            Peers(&["automation", "acp", "contracts"]),
+            Peers(&["acp", "contracts"]),
             Peers(&["service"]),
         ],
     },

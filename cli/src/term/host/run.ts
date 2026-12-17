@@ -1,7 +1,6 @@
 import { sandboxGuide, type SandboxProgress } from '../../features/sandbox/guide.js'
 import { HOST_TOOL_SPECS, type AskUserParams, type HostToolExtension, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
-import type { TaskSession } from '../../features/task/session.js'
 import { isHostToolEvent, isKnownRunEvent, type KnownRunEvent } from '../../native/contracts/query-event.js'
 import type { Agent, QueryStream } from '../../native/index.js'
 import type { RunThinking } from '../../render/run-thinking.js'
@@ -73,7 +72,6 @@ export interface RunDeps {
   readonly suggestionContext: SuggestionContext
   readonly suggestions: PromptSuggestion
   readonly suggestionTaskWait: TaskWaitSuggestion
-  readonly taskSession: TaskSession
 }
 
 export interface RunController {
@@ -119,7 +117,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
   const revokeRun = (): void => {
     deps.suggestions.cancelAutomatic()
     deps.runOwnership.revoke()
-    deps.taskSession.cancelSetup()
   }
 
   /** A host tool runs locally once the model has finished its call. Leaving the
@@ -285,7 +282,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       deps.queueLifecycle.started(stream, st.sessionId ?? undefined)
       if (st.pendingEnqueue?.target === startupTarget && st.pendingEnqueue.chain === queueChain) st.pendingEnqueue.target = st.sessionId
       if (st.sessionId) {
-        deps.taskSession.bindFlowSession(st.sessionId, hostToolExtension)
         deps.sessionHook.startSession(st.sessionId, deps.agent.cwd)
         // The query may have just persisted a formerly unbound first session,
         // and every run can change its title, turn count, and recency.
@@ -348,14 +344,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
             deps.asks.collectAskUserAnswers,
             hostToolExtension,
           )
-          // A cancelled ask_user aborts an in-progress edit. Do not route the
-          // next ordinary prompt back into a flow the user dismissed.
-          if (hostToolExtension && /^(ask_user|AskUser)$/i.test(event.payload.tool_name)
-              && response.content.some(part =>
-            (response.is_error && part.text === 'User cancelled the question.')
-            || /→ Cancel(?:\n|$)/.test(part.text))) {
-            deps.taskSession.cancelFlow()
-          }
           if (ownsRun(generation)) await stream.respondHostTool(JSON.stringify(response))
           continue
         }
@@ -530,9 +518,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         deps.scrollback.commitRunFooter()
         deps.sessionSync?.bindOrAbsorb(st.sessionId)
         if (st.sessionId) deps.peerSync?.bind(st.sessionId)
-        if (deps.taskSession.unfinishedFlow(hostToolExtension)) {
-          deps.scrollback.commitSystem('sys-task-incomplete', '  Task change not saved yet · reply to continue editing, or /task cancel')
-        }
         // Fresh ads/models belong in the background: awaiting the catalog here
         // stalled the prompt for the whole HTTP round-trip after every turn.
         void deps.cloudCtl.syncCloudNow(true)
@@ -614,7 +599,6 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     // so the suspended dispatch in runQuery unblocks instead of hanging the
     // run loop forever.
     deps.asks.resolvePendingAsk()
-    deps.asks.resolvePendingTaskModel()
     const interruptedStream = st.streamRef
     interruptedStream?.abort()
     deps.queueLifecycle.pause(interruptedStream)

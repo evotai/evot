@@ -7,7 +7,6 @@
 (() => {
   const PAGES = [
     { href: "/models", name: "Models" },
-    { href: "/feishu", name: "Feishu" },
   ];
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => (

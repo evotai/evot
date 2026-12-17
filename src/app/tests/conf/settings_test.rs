@@ -1,12 +1,10 @@
 use std::path::PathBuf;
 
-use evot::conf::apply_feishu_settings;
 use evot::conf::apply_model_settings;
 use evot::conf::config_to_env_groups;
 use evot::conf::env_writer::write_grouped;
 use evot::conf::env_writer::EnvGroup;
 use evot::conf::Config;
-use evot::conf::FeishuSettings;
 use evot::conf::ModelSettings;
 use evot::conf::ProviderSettings;
 
@@ -20,15 +18,12 @@ fn flat(groups: &[EnvGroup]) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-/// Apply the sample model + feishu updates into a fresh config and return the
-/// groups derived from it — mirrors what the server does across both saves.
+/// Apply the sample model updates into a fresh config and return the groups
+/// derived from it.
 fn sample_groups() -> Vec<EnvGroup> {
     let mut config = Config::new(std::env::temp_dir());
     if let Err(e) = apply_model_settings(&mut config, &sample_models()) {
         panic!("apply sample models: {e}");
-    }
-    if let Err(e) = apply_feishu_settings(&mut config, &sample_feishu()) {
-        panic!("apply sample feishu: {e}");
     }
     config_to_env_groups(&config)
 }
@@ -57,41 +52,6 @@ fn sample_models() -> ModelSettings {
             thinking_level: Some("xhigh".into()),
         }],
     }
-}
-
-fn sample_feishu() -> FeishuSettings {
-    FeishuSettings {
-        app_id: "cli_app".into(),
-        app_secret: Some("feishu-secret".into()),
-        mention_only: false,
-        default_chat_id: Some("oc_daily_report".into()),
-    }
-}
-
-#[test]
-fn inbound_feishu_policy_is_explicit_and_persisted() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let env = dir.path().join("evot.env");
-    let base = "EVOT_CHANNEL_FEISHU_APP_ID=cli_test\nEVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID=oc_test\n";
-    for (line, allowed) in [
-        ("", false),
-        ("ou_other", false),
-        ("ou_other,ou_test", true),
-        ("*", true),
-    ] {
-        std::fs::write(
-            &env,
-            format!("{base}EVOT_CHANNEL_FEISHU_ALLOW_FROM={line}\n"),
-        )?;
-        let config = Config::load_with_env_file(env.to_str())?;
-        let channel = config.channels.feishu.as_ref().ok_or("missing channel")?;
-        assert_eq!(channel.allows_sender("ou_test"), allowed);
-        assert_eq!(
-            flat(&config_to_env_groups(&config))["EVOT_CHANNEL_FEISHU_ALLOW_FROM"],
-            line
-        );
-    }
-    Ok(())
 }
 
 #[test]
@@ -142,20 +102,6 @@ fn settings_serialize_to_expected_env_keys() {
         map.get("EVOT_LLM_ANTHROPIC_THINKING_LEVEL")
             .map(String::as_str),
         Some("xhigh")
-    );
-    assert_eq!(
-        map.get("EVOT_CHANNEL_FEISHU_APP_ID").map(String::as_str),
-        Some("cli_app")
-    );
-    assert_eq!(
-        map.get("EVOT_CHANNEL_FEISHU_MENTION_ONLY")
-            .map(String::as_str),
-        Some("false")
-    );
-    assert_eq!(
-        map.get("EVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID")
-            .map(String::as_str),
-        Some("oc_daily_report")
     );
 }
 
@@ -208,30 +154,23 @@ fn blank_global_thinking_level_restores_model_default() {
 #[test]
 fn groups_are_titled_and_separated() {
     let groups = sample_groups();
-    // One global selection group + one provider group + one Feishu group.
-    assert_eq!(groups.len(), 3);
+    // One global selection group + one provider group.
+    assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].title, "Active selection");
     assert_eq!(groups[1].title, "Provider: anthropic");
-    assert_eq!(groups[2].title, "Channel: Feishu bot");
 }
 
 #[test]
 fn empty_secret_is_not_serialized() {
-    // A provider/feishu with no stored secret omits the secret key entirely.
+    // A provider with no stored secret omits the secret key entirely.
     let mut config = Config::new(std::env::temp_dir());
     let mut models = sample_models();
     models.providers[0].api_key = None;
-    let mut feishu = sample_feishu();
-    feishu.app_secret = Some(String::new());
     if let Err(e) = apply_model_settings(&mut config, &models) {
         panic!("apply models: {e}");
     }
-    if let Err(e) = apply_feishu_settings(&mut config, &feishu) {
-        panic!("apply feishu: {e}");
-    }
     let map = flat(&config_to_env_groups(&config));
     assert!(!map.contains_key("EVOT_LLM_ANTHROPIC_API_KEY"));
-    assert!(!map.contains_key("EVOT_CHANNEL_FEISHU_APP_SECRET"));
 }
 
 #[test]
@@ -243,7 +182,6 @@ fn write_grouped_renders_managed_block_with_headers() -> TestResult {
     assert!(content.contains("# <<< evot managed"));
     assert!(content.contains("# Active selection"));
     assert!(content.contains("# Provider: anthropic"));
-    assert!(content.contains("# Channel: Feishu bot"));
     assert!(content.contains("EVOT_LLM_ANTHROPIC_API_KEY=sk-secret-123"));
     std::fs::remove_file(&path)?;
     Ok(())
@@ -353,13 +291,11 @@ fn round_trip_persists_and_reloads() -> TestResult {
 
 #[test]
 fn saves_preserve_blank_secrets() -> TestResult {
-    // Seed a config with existing secrets, then re-save with both left blank.
-    // Each page's save must keep the persisted value rather than clearing it.
+    // Seed a config with an existing secret, then re-save with it left blank.
+    // The save must keep the persisted value rather than clearing it.
     let mut config = Config::new(std::env::temp_dir());
     let mut models = sample_models();
-    let mut feishu = sample_feishu();
     apply_model_settings(&mut config, &models)?;
-    apply_feishu_settings(&mut config, &feishu)?;
     assert_eq!(
         config
             .providers
@@ -369,9 +305,7 @@ fn saves_preserve_blank_secrets() -> TestResult {
     );
 
     models.providers[0].api_key = None;
-    feishu.app_secret = None;
     apply_model_settings(&mut config, &models)?;
-    apply_feishu_settings(&mut config, &feishu)?;
     assert_eq!(
         config
             .providers
@@ -379,102 +313,6 @@ fn saves_preserve_blank_secrets() -> TestResult {
             .map(|p| p.api_key.as_str()),
         Some("sk-secret-123")
     );
-    assert_eq!(
-        config
-            .channels
-            .feishu
-            .as_ref()
-            .map(|f| f.app_secret.as_str()),
-        Some("feishu-secret")
-    );
-    Ok(())
-}
-
-#[test]
-fn saving_models_leaves_feishu_untouched() -> TestResult {
-    // The pages save independently, so a Models save must not disturb the
-    // channel config — and vice versa.
-    let mut config = Config::new(std::env::temp_dir());
-    apply_feishu_settings(&mut config, &sample_feishu())?;
-    apply_model_settings(&mut config, &sample_models())?;
-
-    let feishu = config.channels.feishu.as_ref().ok_or("feishu dropped")?;
-    assert_eq!(feishu.app_id, "cli_app");
-    assert_eq!(feishu.app_secret, "feishu-secret");
-    assert!(!feishu.mention_only);
-    assert_eq!(feishu.default_chat_id, "oc_daily_report");
-
-    // And the reverse: saving Feishu keeps providers and the active selection.
-    apply_feishu_settings(&mut config, &FeishuSettings {
-        app_id: "cli_app".into(),
-        app_secret: None,
-        mention_only: true,
-        default_chat_id: None,
-    })?;
-    let feishu = config.channels.feishu.as_ref().ok_or("feishu dropped")?;
-    assert_eq!(feishu.default_chat_id, "oc_daily_report");
-    assert!(config.providers.contains_key("anthropic"));
-    assert_eq!(config.llm.provider, "anthropic");
-    assert_eq!(
-        config
-            .providers
-            .get("anthropic")
-            .map(|p| p.api_key.as_str()),
-        Some("sk-secret-123")
-    );
-    Ok(())
-}
-
-#[test]
-fn switching_feishu_app_requires_credentials_and_discards_old_bindings() -> TestResult {
-    let mut config = Config::new(std::env::temp_dir());
-    apply_feishu_settings(&mut config, &sample_feishu())?;
-    let mut update = sample_feishu();
-    update.app_id = "new_app".into();
-    update.app_secret = None;
-    assert!(apply_feishu_settings(&mut config, &update).is_err());
-    assert_eq!(
-        config
-            .channels
-            .feishu
-            .as_ref()
-            .ok_or("missing channel")?
-            .app_id,
-        "cli_app"
-    );
-    update.app_secret = Some("new_secret".into());
-    apply_feishu_settings(&mut config, &update)?;
-    let channel = config.channels.feishu.as_ref().ok_or("missing channel")?;
-    assert_eq!(channel.app_secret, "new_secret");
-    assert!(channel.default_chat_id.is_empty());
-    assert!(channel.allow_from.is_empty());
-    Ok(())
-}
-
-#[test]
-fn invalid_feishu_default_chat_id_is_rejected() {
-    let mut config = Config::new(std::env::temp_dir());
-    let mut settings = sample_feishu();
-    settings.default_chat_id = Some("invalid".into());
-    assert!(apply_feishu_settings(&mut config, &settings).is_err());
-    assert!(config.channels.feishu.is_none());
-}
-
-#[test]
-fn blank_feishu_app_id_unlinks_the_channel() -> TestResult {
-    let mut config = Config::new(std::env::temp_dir());
-    apply_feishu_settings(&mut config, &sample_feishu())?;
-    assert!(config.channels.feishu.is_some());
-
-    apply_feishu_settings(&mut config, &FeishuSettings {
-        app_id: "   ".into(),
-        app_secret: None,
-        mention_only: true,
-        default_chat_id: Some(String::new()),
-    })?;
-    assert!(config.channels.feishu.is_none());
-    let map = flat(&config_to_env_groups(&config));
-    assert!(!map.contains_key("EVOT_CHANNEL_FEISHU_APP_ID"));
     Ok(())
 }
 

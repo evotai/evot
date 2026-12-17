@@ -26,8 +26,8 @@
   }
 
   applyTheme(readTheme());
-  // Models and Feishu build their headers after DOMContentLoaded; observe only
-  // additions to the page shell instead of coupling the theme to those modules.
+  // Models builds its header after DOMContentLoaded; observe only
+  // additions to the page shell instead of coupling the theme to that module.
   function bindButton(button) {
     if (button.dataset.themeBound) return;
     button.dataset.themeBound = "true";

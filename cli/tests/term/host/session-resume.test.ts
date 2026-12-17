@@ -19,7 +19,6 @@ function harness(agent: Record<string, unknown>) {
     runCtl: { abandonRun: () => {} },
     queueLifecycle: { pause: () => {} },
     suggestions: { cancel: () => {} },
-    taskSession: { cancelFlow: () => {} },
     scrollback: { commitSystem: (_id: string, text: string) => { notices.push(text) } },
   } as unknown as SessionDeps)
   return { ctl, notices }

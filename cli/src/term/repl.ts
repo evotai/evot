@@ -6,9 +6,7 @@ import { TerminalInputBuffer } from './input/buffer.js'
 import { forkNotice } from './app/session/fork-nav.js'
 import { SELECTOR_OWNER } from '../ui/selector-identity.js'
 import { backgroundPanel } from './app/selector/overlay-state.js'
-import { type AskQuestion } from '../ui/ask.js'
 import { buildPrivacyCard, type OutputLine } from '../render/output.js'
-import { createHyperlink } from '../ui/hyperlink.js'
 import { insideTmux } from '../ui/key-hints.js'
 import { renderErrorNotice } from '../ui/command-notice.js'
 import { Agent, fastExit, authNotices, privacyLive, type SessionMeta } from '../native/index.js'
@@ -30,7 +28,6 @@ import {
   getEditorText,
   editorCursorOffset,
   replaceAfterCursor,
-  insertText,
   showCompletions,
   createHistoryState,
   type EditorState,
@@ -44,7 +41,7 @@ import { RunOwnership } from './app/run/run-ownership.js'
 import { PromptSuggestion, SuggestionTicker, TaskWaitSuggestion, createSuggestionInput } from './app/suggestion/index.js'
 import { allowedSuggestionCommand } from './app/composer/composer-guidance.js'
 import { PrivacyFeed } from './app/privacy-feed.js'
-import { currentModelSpec, formatModelOptionLabel, hasNoModels, hasPremiumModel, isCloudModel, noModelsNotice } from '../features/models/options.js'
+import { hasNoModels, hasPremiumModel, isCloudModel, noModelsNotice } from '../features/models/options.js'
 import chalk from 'chalk'
 import {
   parsePasteRefs,
@@ -53,7 +50,6 @@ import { InputImageHistory } from './input/image-history.js'
 import { createServiceController } from './host/services.js'
 import { ownedDashboardPort } from './app/server.js'
 import { BackgroundScheduler } from './app/background/scheduler.js'
-import { inspectConsole } from '../features/channels/console-client.js'
 import { findPreviousSession, shouldPreloadStartupSessions, type StartupSelection } from '../session/session-view.js'
 import { ShareNotices } from '../session/share-notices.js'
 import { CloudSessionSync, cloudLabel } from '../session/cloud-sessions.js'
@@ -84,12 +80,9 @@ import { ResourceScope } from './screen/resource-scope.js'
 import { RenderWakeup } from './screen/render-wakeup.js'
 import { errorText } from '../ui/format.js'
 import { RunThinking } from '../render/run-thinking.js'
-import { TaskSession } from '../features/task/session.js'
 import { SandboxList } from '../features/sandbox/list.js'
 import { SANDBOX_GUIDANCE } from '../features/sandbox/usage.js'
 import { buildCommandPrompt } from '../session/command-envelope.js'
-import { ensureFeishuDelivery } from '../features/channels/feishu/setup.js'
-import { waitForSetup } from '../features/channels/setup-wait.js'
 import { TerminalTitle } from './screen/title.js'
 import {
   type ReplCommandContext,
@@ -191,7 +184,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get resumeCache() { return resumeCache },
     get resumeItems() { return resumeItems },
     get sessionCloudLabel() { return sessionCloudLabel },
-    get taskSession() { return taskSession },
       get committer() { return committer },
     get compactLines() { return compactLines },
     get expandedLines() { return expandedLines },
@@ -206,7 +198,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     get sessionHook() { return sessionHook },
     get sessionSync() { return sessionSync },
     get peerSync() { return peerSync },
-    get syncCloudNow() { return cloudCtl.syncCloudNow },
     get unfreezeTerminalTitle() { return idle.unfreezeTerminalTitle },
     get frameWakeup() { return frameWakeup },
     get appVersion() { return appVersion },
@@ -356,8 +347,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     },
     notify: message => { scrollback.commitSystem('sys-queue', `  ${message}`); renderer.requestRender() },
     runQueued: async entry => {
-      const extension = taskSession.followUpExtension(st.sessionId)
-      await runCtl.runQuery(entry.expandedText, entry.contentJson, undefined, extension)
+      await runCtl.runQuery(entry.expandedText, entry.contentJson)
     },
     requestRender: () => renderer.requestRender(),
   })
@@ -401,73 +391,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   const setTerminalTitle = terminalTitle.set.bind(terminalTitle)
   const freezeTerminalTitle = terminalTitle.freeze.bind(terminalTitle)
 
-  const taskSession = new TaskSession({
-    privacyStopped: stop => {
-      scrollback.commitLines(buildPrivacyCard(stop))
-      renderer.requestRender()
-    },
-    dimensions: () => ({ columns: renderer.termCols, rows: renderer.termRows }),
-    envFile: opts.envFile,
-    ensureDelivery: async signal => {
-      const ask = (questions: AskQuestion[]) => asks.presentAskQuestions(questions, 'working', true)
-      return ensureFeishuDelivery({
-        signal, ask,
-        consoleUrl: new URL('/feishu', st.serverState?.address ?? `http://127.0.0.1:${opts.serverPort ?? 8082}`).href,
-        envFile: () => st.configInfo?.envPath,
-        console: async () => {
-          await backgroundJobs.trigger('dashboard')
-          if (st.serverState) return st.serverState
-          // Setup may explicitly inspect another console even when it is
-          // not eligible for same-config Dashboard reuse.
-          const address = `http://127.0.0.1:${opts.serverPort ?? 8082}`
-          const snapshot = await inspectConsole(address)
-          return { address, envFile: snapshot.env_file_path }
-        },
-        wait: (message, check, signal) => {
-          const owner = Symbol('setup-wait')
-          return waitForSetup({
-            ask: questions => asks.presentAskQuestions(questions, 'working', true, owner),
-            dismiss: () => {
-              if (st.overlay.kind !== 'ask-user' || st.overlay.state.owner !== owner) return
-              asks.resolvePendingAsk()
-              st.overlay = { kind: 'none' }
-              idle.unfreezeTerminalTitle()
-              renderer.requestRender()
-            },
-          }, message, check, signal)
-        },
-      })
-    },
-    configInfo: () => st.configInfo,
-    activeModelSpec: () => currentModelSpec(st.configInfo, agent.model),
-    activeModel: () => agent.model,
-    modelOptionLabel: formatModelOptionLabel,
-    isTaskOverlay: () =>
-      st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.task,
-    taskOverlayState: () =>
-      st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.task
-        ? st.overlay.state
-        : null,
-    showSelector: state => { st.overlay = { kind: 'selector', state } },
-    currentSessionId: () => st.sessionId,
-    loadRunTranscript: async id => await agent.findSession(id) ? agent.loadTranscript(id) : null,
-    closeOverlay: () => { st.overlay = { kind: 'none' } },
-    requestRender: () => renderer.requestRender(),
-    notifyError: text => scrollback.commitSystem('sys-task-err', renderErrorNotice(text)),
-    notify: text => scrollback.commitSystem('sys-task', `  ${text}`),
-    hyperlink: url => createHyperlink(url),
-    collectAnswers: questions => asks.presentAskQuestions(questions, 'idle'),
-    presentModelPicker: asks.presentTaskModelPicker,
-    runTaskTurn: (userLine, prompt, extension) => {
-      scrollback.commitUserMessage(userLine)
-      runCtl.runQuery(prompt, undefined, undefined, extension)
-    },
-    primeInput: text => {
-      composer.clearAll()
-      st.editor = insertText(st.editor, text)
-    },
-    destroyed: () => st.destroyed,
-  })
   function startSandboxGuide(input: string) {
     scrollback.commitUserMessage(input)
     void runCtl.runQuery(buildCommandPrompt({ name: 'sandbox', input, instructions: SANDBOX_GUIDANCE, text: input.replace(/^\S+\s*/, '') || 'Help me set up a new sandbox.' }))
@@ -485,7 +408,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       renderer.requestRender()
     },
   })
-  const taskIdentity = new AuthIdentityTracker(() => { taskSession.resetIdentity(); sandboxList.reset(); remoteCtl.identityChanged() })
+  const taskIdentity = new AuthIdentityTracker(() => { sandboxList.reset(); remoteCtl.identityChanged() })
   const shareNotices = new ShareNotices((sid, notices) => agent.recordShareNotices(sid, notices))
   const cloudSessions = new CloudSessionSync({
     indexUpdated: () => st.refreshOpenSessionList?.(),
@@ -936,7 +859,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
   resources.add(() => cloudSync.dispose())
   resources.add(backgroundJobs.register({ name: 'cloud-sync', intervalMs: CLOUD_SYNC_MS, initialDelayMs: 400, run: () => cloudCtl.syncCloudNow() }))
   resources.add(backgroundJobs.register({ name: 'processes', intervalMs: 500, immediate: false, run: idle.refreshBackgroundProcesses }))
-  resources.add(backgroundJobs.register({ name: 'tasks', intervalMs: 10_000, immediate: false, run: () => taskSession.refreshIfVisible() }))
   // Official skills follow their catalog on their own: a stamp-gated check on
   // the same cadence as the check itself, so a fresh launch and a session left
   // open for days both stay current without anyone running /skill update.
@@ -1007,11 +929,9 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     restartCtl.dispose()
     void st.serviceHost?.controller.dispose(reserveHost).catch(() => { /* Exit releases the kernel lease. */ })
     remoteCtl.dispose()
-    taskSession.dispose()
     sandboxList.reset()
     st.pendingEnqueue = null
     pendingQueue.cancelReservation()
-    asks.resolvePendingTaskModel()
     idle.unfreezeTerminalTitle()
     manualCompaction.abort()
     st.streamRef?.abort()

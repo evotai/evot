@@ -1,6 +1,5 @@
 import { getSkillEntries } from '../../commands/skill/index.js'
 import type { SandboxList } from '../../features/sandbox/list.js'
-import type { TaskSession } from '../../features/task/session.js'
 import type { Agent, SessionMeta } from '../../native/index.js'
 import { type CloudSessionSync, mergeRemoteSessions } from '../../session/cloud-sessions.js'
 import { applySessionText, formatSessionItems } from '../../session/resume.js'
@@ -31,7 +30,6 @@ export interface CommandWindowDeps {
   readonly resumeItems: ResumeItemCache
   readonly sessionCloudLabel: (session: SessionMeta) => string
   readonly sandboxList: SandboxList
-  readonly taskSession: TaskSession
 }
 
 export interface CommandWindowController {
@@ -49,7 +47,7 @@ export interface CommandWindowController {
   scheduleFocusedResumeEnrichment(generation: number, includeText?: boolean): void
 }
 
-/** Live command-window previews (model, resume, skill, task, sandbox, share) driven by the composer text. */
+/** Live command-window previews (model, resume, skill, sandbox, share) driven by the composer text. */
 export function createCommandWindowController(st: ReplState, deps: CommandWindowDeps): CommandWindowController {
   function nextCommandWindowGeneration(): number {
     st.commandWindowPreviewGeneration++
@@ -202,29 +200,11 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
    *  or changing identity, so nothing started for it may repaint. */
   function cancelCommandWindowLoads(): void {
     cancelResumeCommandLoad()
-    st.unmountTaskPreview?.()
-    st.unmountTaskPreview = null
     st.unmountSandboxPreview?.()
     st.unmountSandboxPreview = null
   }
 
-  /** Mount the Task list under the composer. The session repaints through
-   *  the listener for as long as it stays mounted: typing on within `/task`
-   *  rekeys the window's generation but keeps this mount, and every teardown
-   *  goes through `cancelCommandWindowLoads`, so no generation check is
-   *  needed here. */
-  function taskPreviewState(): SelectorState {
-    const mounted = deps.taskSession.preview(() => {
-      if (st.commandWindowPreview?.kind === 'selector' && st.commandWindowPreview.trigger === 'task') {
-        st.commandWindowPreview = { ...st.commandWindowPreview, state: deps.taskSession.previewState() }
-        deps.renderer.requestRender()
-      }
-    })
-    st.unmountTaskPreview = mounted.unmount
-    return mounted.state
-  }
-
-  /** Mount the sandbox list under the composer, as for /task. */
+  /** Mount the sandbox list under the composer. */
   function sandboxPreviewState(): SelectorState {
     const mounted = deps.sandboxList.preview(() => {
       if (st.commandWindowPreview?.kind === 'selector' && st.commandWindowPreview.trigger === 'sandbox') {
@@ -517,13 +497,13 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
       loadShareCommandWindow(generation)
       return
     }
-    if (trigger === 'task' || trigger === 'sandbox') {
+    if (trigger === 'sandbox') {
       st.commandWindowPreview = {
         kind: 'selector',
         trigger,
         sourceText,
         generation,
-        state: trigger === 'task' ? taskPreviewState() : sandboxPreviewState(),
+        state: sandboxPreviewState(),
       }
       deps.renderer.requestRender()
       return
@@ -611,10 +591,7 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     // Help remains a modal rather than participating in the stable
     // selector/composer layout. Consume its command on activation so closing
     // the modal cannot immediately recreate the same preview from `/help`.
-    // Once the task picker owns the keyboard, `/task` is no longer a draft.
-    // Leaving it in the editor made a background task edit look like it was
-    // responding while the same command was still waiting to be submitted.
-    if (preview.kind === 'help' || preview.trigger === 'task' || preview.trigger === 'sandbox') deps.clearAll()
+    if (preview.kind === 'help' || preview.trigger === 'sandbox') deps.clearAll()
     deps.renderer.requestRender()
     if (preview.trigger === 'resume') {
       scheduleFocusedResumeEnrichment(preview.generation)
@@ -624,13 +601,6 @@ export function createCommandWindowController(st: ReplState, deps: CommandWindow
     }
     if (preview.trigger === 'share' && st.overlay.kind === 'selector') {
       loadFocusedResumePreview(st.overlay.state)
-    }
-    if (preview.trigger === 'task') {
-      // The list is now the overlay: from here the session owns refresh,
-      // detail loading and keys exactly as after `/task` + Enter.
-      st.unmountTaskPreview?.()
-      st.unmountTaskPreview = null
-      if (st.overlay.kind === 'selector') deps.taskSession.open(st.overlay.state.items[st.overlay.state.focusIndex]?.id)
     }
     if (preview.trigger === 'sandbox') {
       st.unmountSandboxPreview?.()

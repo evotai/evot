@@ -3,8 +3,6 @@ import { basename } from 'node:path'
 import type { RemoteSessionSearchHit } from '../../features/remote/protocol.js'
 import type { HostToolExtension } from '../../features/host-tools.js'
 import { carryModelEfforts, currentModelSpec, modelOptions, modelSelectorItems, resolveModelLabel } from '../../features/models/options.js'
-import { refreshTaskModelWindow } from '../../features/task/model-picker.js'
-import type { TaskSession } from '../../features/task/session.js'
 import { type Agent, type QueryStream, type SessionMeta, privacySessionTags } from '../../native/index.js'
 import { messagesToOutputLines } from '../../render/history.js'
 import type { OutputLine } from '../../render/output.js'
@@ -70,7 +68,6 @@ export interface SessionDeps {
   readonly peerSync?: Pick<PeerSessionSync, 'bind' | 'unbind'>
   readonly suggestionContext: SuggestionContext
   readonly suggestions: PromptSuggestion
-  readonly taskSession: TaskSession
 }
 
 export interface SessionController {
@@ -163,7 +160,6 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     const revision = ++st.composerRevision
     st.suggestionContextId++
     deps.suggestions.cancel()
-    deps.taskSession.cancelFlow()
     try {
       const cloudNotice = await pullBeforeResume(session.session_id)
       const { transcript, model, provider, thinkingLevel, cwd: sessionCwd } = await prepareResume(deps.agent, session)
@@ -246,17 +242,9 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
     st.overlay = { kind: 'selector', state: createModelWindow(st.configInfo, deps.agent.model, true) }
   }
 
-  /** Swap an open model catalog in place after a cloud refresh. Both the live
-   *  /model picker and the Task-scoped picker keep their query, focused row,
-   *  and adjusted effort; Task ownership remains separate from the session. */
+  /** Swap an open model catalog in place after a cloud refresh, keeping
+   *  the query, focused row, and adjusted effort. */
   function refreshOpenModelSelector(): boolean {
-    if (st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.taskModel) {
-      st.overlay = {
-        kind: 'selector',
-        state: refreshTaskModelWindow(st.overlay.state, st.configInfo, deps.agent.model),
-      }
-      return true
-    }
     const models = modelOptions(st.configInfo, deps.agent.model)
     const activeSpec = currentModelSpec(st.configInfo, deps.agent.model)
     const rebuilt = () => modelSelectorItems(models, activeSpec, st.configInfo?.thinkingLevel, st.configInfo?.defaultModel)

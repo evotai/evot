@@ -7,9 +7,7 @@ use super::providers::merge_provider_source;
 use crate::base::error::EvotError;
 use crate::base::error::Result;
 use crate::base::paths;
-use crate::conf::channels::FeishuChannelConfig;
 use crate::conf::thinking_level_from_str;
-use crate::conf::ChannelsConfig;
 use crate::conf::Config;
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -19,14 +17,7 @@ pub(super) struct ConfigSource {
     providers: IndexMap<String, ProviderSource>,
     server: ServerSource,
     storage: StorageSource,
-    channel: ChannelSource,
     session_hook: Option<String>,
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default)]
-struct ChannelSource {
-    feishu: Option<FeishuChannelConfig>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -114,12 +105,6 @@ impl ConfigSource {
 
         if let Some(root_dir) = self.storage.fs.root_dir {
             config.storage.fs.root_dir = paths::expand_home_path(&root_dir)?;
-        }
-
-        if self.channel.feishu.is_some() {
-            config.channels = ChannelsConfig {
-                feishu: self.channel.feishu,
-            };
         }
 
         Ok(())

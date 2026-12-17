@@ -6,27 +6,17 @@ import { BackgroundScheduler } from '../../src/term/app/background/scheduler.js'
 import { discoverDashboard, ownedDashboardPort, registerDashboard, type ServerState } from '../../src/term/app/server.js'
 import { TerminalTitle } from '../../src/term/screen/title.js'
 import { inspectConsole } from '../../src/features/channels/console-client.js'
-import { observeFeishu, bindFeishuChat } from '../../src/features/channels/feishu/client.js'
-import { setupFeishu } from '../../src/features/channels/feishu/onboarding.js'
 
-const snapshot = { env_file_path: '/tmp/console.env', feishu: { app_id: 'test_app', app_secret_set: true, default_chat_id: '' } }
+const snapshot = { env_file_path: '/tmp/console.env', providers: [] }
 
-test('an existing console exposes settings and setup from its owning process', async () => {
-  let bound: unknown
+test('an existing console exposes settings from its owning process', async () => {
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === '/api/channels/feishu') return Response.json(snapshot)
-    if (request.method === 'POST') {
-      bound = await request.json()
-      return Response.json({ ok: true })
-    }
-    return Response.json({ configured: true, revision: 'v1', default_chat_id: '', chats: ['oc_owner'], connection: { state: 'connected', message: '' } })
+    if (new URL(request.url).pathname === '/api/models') return Response.json(snapshot)
+    return new Response('', { status: 404 })
   } })
   try {
     const address = `http://127.0.0.1:${server.port}`
     expect((await inspectConsole(address)).env_file_path).toBe('/tmp/console.env')
-    expect((await observeFeishu(address)).chats).toEqual(['oc_owner'])
-    await bindFeishuChat(address, 'v1', 'oc_owner')
-    expect(bound).toEqual({ revision: 'v1', chat_id: 'oc_owner' })
   } finally { await server.stop(true) }
 })
 
@@ -137,29 +127,6 @@ test('dashboard discovery hides unrelated services and redirects', async () => {
     expect(await discoverDashboard(server.port, snapshot.env_file_path)).toBeNull()
     redirect = true
     expect(await discoverDashboard(server.port, snapshot.env_file_path)).toBeNull()
-  } finally { await server.stop(true) }
-})
-
-test('missing setup endpoint fails once without legacy fallback or a fake connecting state', async () => {
-  const paths: string[] = []
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
-    paths.push(new URL(request.url).pathname)
-    return new Response('', { status: 404 })
-  } })
-  try {
-    const address = `http://127.0.0.1:${server.port}`
-    await expect(observeFeishu(address)).rejects.toThrow('needs the current evot build')
-    expect(paths).toEqual(['/api/channels/feishu/setup'])
-    let waits = 0
-    await expect(setupFeishu({
-      consoleUrl: `${address}/feishu`, signal: new AbortController().signal,
-      observe: () => observeFeishu(address),
-      bind: async () => { throw new Error('must not bind') },
-      ask: async () => { throw new Error('must not ask') },
-      wait: async () => { waits++; return false },
-    })).rejects.toThrow('needs the current evot build')
-    expect(waits).toBe(0)
-    expect(paths).toEqual(['/api/channels/feishu/setup', '/api/channels/feishu/setup'])
   } finally { await server.stop(true) }
 })
 

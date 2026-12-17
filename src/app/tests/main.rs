@@ -33,14 +33,6 @@ mod auth_renew_test;
 mod auth_test;
 #[path = "agent/auto_compact_test.rs"]
 mod auto_compact_test;
-#[path = "surface/automation_delivery_test.rs"]
-mod automation_delivery_test;
-#[path = "surface/automation_lease_test.rs"]
-mod automation_lease_test;
-#[path = "surface/automation_share_test.rs"]
-mod automation_share_test;
-#[path = "surface/automation_workspace_test.rs"]
-mod automation_workspace_test;
 #[path = "agent/background_reclaim_test.rs"]
 mod background_reclaim_test;
 #[path = "base/blocking_test.rs"]
@@ -75,12 +67,6 @@ mod console_routes_test;
 mod dashboard_search_test;
 #[path = "surface/delivery_test.rs"]
 mod delivery_test;
-#[path = "surface/feishu_message_test.rs"]
-mod feishu_message_test;
-#[path = "surface/feishu_sink_test.rs"]
-mod feishu_sink_test;
-#[path = "surface/feishu_state_test.rs"]
-mod feishu_state_test;
 #[path = "agent/fork_prompt_test.rs"]
 mod fork_prompt_test;
 #[path = "types/id_validation_test.rs"]

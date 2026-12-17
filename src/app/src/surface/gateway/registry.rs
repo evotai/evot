@@ -26,7 +26,7 @@ pub struct ChannelRegistration {
     pub delivery: DeliveryRegistration,
 }
 
-pub const CHANNELS: &[ChannelRegistration] = &[super::channels::feishu::registration::REGISTRATION];
+pub const CHANNELS: &[ChannelRegistration] = &[];
 
 /// Delivery registrations across all channels, for `delivery::resolve`.
 pub fn delivery_registrations() -> impl Iterator<Item = DeliveryRegistration> {

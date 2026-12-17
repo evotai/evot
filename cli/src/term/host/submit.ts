@@ -1,5 +1,4 @@
 import { promptInput } from '../../commands/skill/invocation.js'
-import type { TaskSession } from '../../features/task/session.js'
 import type { ContentBlock } from '../../native/index.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
 import { busySubmissionAction } from '../app/queue/busy-submission.js'
@@ -53,7 +52,6 @@ export interface SubmitDeps {
   readonly peerSync?: Pick<PeerSessionSync, 'hasPeers' | 'forwardPrompt'>
   readonly slashCtl: SlashController
   readonly suggestions: PromptSuggestion
-  readonly taskSession: TaskSession
 }
 
 export interface SubmitController {
@@ -117,8 +115,7 @@ export function createSubmitController(st: ReplState, deps: SubmitDeps): SubmitC
       void deps.sessionCtl.handleSessionSearch(text.slice('/sessions '.length), { openOverlay: false })
       return
     }
-    const extension = deps.taskSession.followUpExtension(st.sessionId)
-    void deps.runCtl.runQuery(text, contentJson, undefined, extension)
+    void deps.runCtl.runQuery(text, contentJson)
   }
 
   function startTurn(display: string, text: string, contentJson?: string, photoId?: string) {

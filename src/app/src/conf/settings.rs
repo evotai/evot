@@ -5,7 +5,6 @@ use indexmap::IndexMap;
 
 use crate::base::error::EvotError;
 use crate::base::error::Result;
-use crate::conf::channels::FeishuChannelConfig;
 use crate::conf::env_writer::EnvGroup;
 use crate::conf::parse_protocol;
 use crate::conf::thinking_level_from_str;
@@ -36,29 +35,7 @@ pub struct ProviderSettings {
     pub thinking_level: Option<String>,
 }
 
-/// Feishu fields as edited from the settings UI.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct FeishuSettings {
-    pub app_id: String,
-    /// New app secret. `None` or empty means "leave the persisted value unchanged".
-    #[serde(default)]
-    pub app_secret: Option<String>,
-    #[serde(default = "default_true")]
-    pub mention_only: bool,
-    #[serde(default)]
-    pub default_chat_id: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
 /// Payload accepted by `POST /api/models`.
-///
-/// Models and channels are edited on separate pages and saved independently, so
-/// each payload carries only its own section. A combined payload would force
-/// every page to round-trip the whole config just to change one field, and a
-/// page that sent an empty `providers` list would wipe the provider set.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ModelSettings {
     pub active_provider: String,
@@ -75,13 +52,12 @@ pub struct ModelSettings {
 /// Build the titled env groups to persist from the resolved `Config`. This is
 /// the single source of truth: the managed block contains the complete
 /// configuration (including secrets), so nothing is ever left stranded outside
-/// it. Call after [`apply_model_settings`] or [`apply_feishu_settings`] has
-/// merged the update into the config.
+/// it. Call after [`apply_model_settings`] has merged the update into the
+/// config.
 ///
-/// Each provider gets its own group; global LLM selection and Feishu are
-/// separate groups. The returned groups feed
-/// [`crate::conf::env_writer::write_grouped`], which renders them as one
-/// deduplicated, organized managed block.
+/// Each provider gets its own group; global LLM selection is a separate group.
+/// The returned groups feed [`crate::conf::env_writer::write_grouped`], which
+/// renders them as one deduplicated, organized managed block.
 pub fn config_to_env_groups(config: &Config) -> Vec<EnvGroup> {
     let mut groups: Vec<EnvGroup> = Vec::new();
 
@@ -128,28 +104,6 @@ pub fn config_to_env_groups(config: &Config) -> Vec<EnvGroup> {
             g.push(
                 format!("EVOT_LLM_{seg}_SUPPORTS_IMAGE"),
                 if supports_image { "true" } else { "false" },
-            );
-        }
-        groups.push(g);
-    }
-
-    if let Some(f) = &config.channels.feishu {
-        let mut g = EnvGroup::new("Channel: Feishu bot");
-        g.push("EVOT_CHANNEL_FEISHU_APP_ID", f.app_id.clone());
-        if !f.app_secret.is_empty() {
-            g.push("EVOT_CHANNEL_FEISHU_APP_SECRET", f.app_secret.clone());
-        }
-        g.push(
-            "EVOT_CHANNEL_FEISHU_MENTION_ONLY",
-            if f.mention_only { "true" } else { "false" },
-        );
-        // Persist explicit denial too: a lower-precedence TOML list must not
-        // reappear after a dashboard save and restart.
-        g.push("EVOT_CHANNEL_FEISHU_ALLOW_FROM", f.allow_from.join(","));
-        if !f.default_chat_id.is_empty() {
-            g.push(
-                "EVOT_CHANNEL_FEISHU_DEFAULT_CHAT_ID",
-                f.default_chat_id.clone(),
             );
         }
         groups.push(g);
@@ -302,63 +256,6 @@ pub fn apply_model_settings(config: &mut Config, update: &ModelSettings) -> Resu
     Ok(())
 }
 
-/// Apply a Feishu channel update in place. An empty `app_id` unlinks the
-/// channel; a blank secret keeps the persisted one.
-pub fn apply_feishu_settings(config: &mut Config, update: &FeishuSettings) -> Result<()> {
-    let app_id = update.app_id.trim().to_string();
-    if app_id.is_empty() {
-        config.channels.feishu = None;
-        return Ok(());
-    }
-    let existing = config.channels.feishu.as_ref();
-    let switching_app = existing.is_some_and(|channel| channel.app_id != app_id);
-    if switching_app
-        && update
-            .app_secret
-            .as_deref()
-            .is_none_or(|secret| secret.trim().is_empty())
-    {
-        return Err(EvotError::Conf(
-            "Changing Feishu App ID requires the new app's secret.".into(),
-        ));
-    }
-    let existing = existing.filter(|_| !switching_app);
-    let app_secret = match update.app_secret.as_deref().filter(|s| !s.is_empty()) {
-        Some(secret) => secret.to_string(),
-        None => existing.map(|e| e.app_secret.clone()).unwrap_or_default(),
-    };
-    let allow_from = existing.map(|e| e.allow_from.clone()).unwrap_or_default();
-    let default_chat_id = update
-        .default_chat_id
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            existing
-                .map(|channel| channel.default_chat_id.clone())
-                .unwrap_or_default()
-        });
-    // Even hidden form fields can retain the old app's destination. Reconfirm it.
-    let default_chat_id = if switching_app {
-        String::new()
-    } else {
-        default_chat_id
-    };
-    if !default_chat_id.is_empty() && !default_chat_id.starts_with("oc_") {
-        return Err(EvotError::Conf(
-            "Feishu default notification chat ID must start with 'oc_'".into(),
-        ));
-    }
-    config.channels.feishu = Some(FeishuChannelConfig {
-        app_id,
-        app_secret,
-        mention_only: update.mention_only,
-        allow_from,
-        default_chat_id,
-    });
-    Ok(())
-}
-
 pub fn purge_providers_from_env(env_path: &Path, providers: &[String]) -> Result<bool> {
     if providers.is_empty() {
         return Ok(false);
@@ -456,28 +353,6 @@ pub fn models_snapshot(config: &Config) -> serde_json::Value {
         "thinking_levels": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "providers": providers,
         "cloud_tiers": cloud_tiers,
-        "env_file_path": config.env_file_path.display().to_string(),
-    })
-}
-
-/// Feishu channel state for `GET /api/channels/feishu`, secret masked.
-pub fn feishu_snapshot(config: &Config) -> serde_json::Value {
-    let feishu = config
-        .channels
-        .feishu
-        .as_ref()
-        .map(|f: &FeishuChannelConfig| {
-            serde_json::json!({
-                "app_id": f.app_id,
-                "app_secret_set": !f.app_secret.trim().is_empty(),
-                "app_secret_hint": mask_secret(&f.app_secret),
-                "mention_only": f.mention_only,
-                "default_chat_id": f.default_chat_id,
-            })
-        });
-
-    serde_json::json!({
-        "feishu": feishu,
         "env_file_path": config.env_file_path.display().to_string(),
     })
 }

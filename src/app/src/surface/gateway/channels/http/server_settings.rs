@@ -1,4 +1,4 @@
-//! Settings endpoints: models and channel configuration.
+//! Settings endpoints: provider and model configuration.
 
 use axum::response::IntoResponse;
 use axum::Json;
@@ -6,7 +6,6 @@ use axum::Json;
 use super::server::Server;
 use crate::base::error::Result;
 use crate::conf::Config;
-use crate::conf::FeishuSettings;
 use crate::conf::ModelSettings;
 
 impl Server {
@@ -23,14 +22,6 @@ impl Server {
             tracing::warn!("models: reload from disk failed, serving cached config: {e}");
         }
         Json(crate::conf::models_snapshot(&self.config.read()))
-    }
-
-    /// Feishu channel state with the secret masked, for the Feishu page.
-    pub(super) fn get_feishu(&self) -> impl IntoResponse {
-        if let Err(e) = self.reload_config_from_disk() {
-            tracing::warn!("feishu: reload from disk failed, serving cached config: {e}");
-        }
-        Json(crate::conf::feishu_snapshot(&self.config.read()))
     }
 
     /// Re-read the env file from disk and replace the shared config. Uses the
@@ -54,28 +45,6 @@ impl Server {
                 Json(serde_json::json!({
                     "ok": true,
                     "models": crate::conf::models_snapshot(&self.config.read()),
-                })),
-            )
-                .into_response(),
-            Err(e) => (
-                axum::http::StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-            )
-                .into_response(),
-        }
-    }
-
-    /// Persist settings; the gateway supervisor applies transport changes live.
-    pub(super) fn update_feishu(&self, update: FeishuSettings) -> impl IntoResponse {
-        match self
-            .apply_and_persist(|candidate| crate::conf::apply_feishu_settings(candidate, &update))
-        {
-            Ok(()) => (
-                axum::http::StatusCode::OK,
-                Json(serde_json::json!({
-                    "ok": true,
-                    "restart_required": false,
-                    "channel": crate::conf::feishu_snapshot(&self.config.read()),
                 })),
             )
                 .into_response(),

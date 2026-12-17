@@ -31,7 +31,6 @@ export type SelectorControlAction =
   /** Space on the live model picker: save the highlighted row as the account
    *  default for future sessions. The live model and the open picker stay. */
   | { kind: 'pin-default-model'; spec: string }
-  | { kind: 'select-task-model'; spec: string; thinkingLevel?: string }
   | { kind: 'delete-session'; sessionId: string; label: string; state: SelectorState }
   /** `u u` on a cloud row: the server copy goes, the local transcript stays. */
   | { kind: 'unshare-session'; sessionId: string; label: string; state: SelectorState }
@@ -163,7 +162,6 @@ function selectAction(state: SelectorState): SelectorControlAction {
   // Only explicitly owned actionable lists can dispatch business operations.
   // Skill/background/unknown lists must never fall through to model selection.
   if (state.owner !== SELECTOR_OWNER.model
-    && state.owner !== SELECTOR_OWNER.taskModel
     && state.owner !== SELECTOR_OWNER.resume
     && state.owner !== SELECTOR_OWNER.shares
     && state.owner !== SELECTOR_OWNER.queue) return { kind: 'none' }
@@ -183,7 +181,7 @@ function selectAction(state: SelectorState): SelectorControlAction {
 
   const level = selectorEffortLevel(selected)
   return {
-    kind: state.owner === SELECTOR_OWNER.taskModel ? 'select-task-model' : 'select-model',
+    kind: 'select-model',
     spec: selected.id ?? selected.label,
     ...(level !== undefined ? { thinkingLevel: level } : {}),
   }
