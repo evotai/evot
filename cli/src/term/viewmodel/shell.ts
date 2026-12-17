@@ -33,18 +33,15 @@ export interface ShellFrame extends RenderFrame {
 }
 
 /** Pure layout composition. The host owns snapshots, scheduling and lifecycle;
- * the renderer owns physical scrollback. The composer follows content in
- * normal flow, including after a formerly tall frame shrinks. Command
- * preview/focus swaps keep their geometry, but closing releases their rows. */
+ * the renderer owns physical scrollback. The composer stays pinned to the
+ * bottom of the physical viewport while transient panels (selectors, tasks,
+ * ask-user, completion menus) dock over the viewport bottom without pushing
+ * history into scrollback. */
 export function buildShellFrame(input: ShellSnapshot): ShellFrame {
   const { contentLines, prompt, overlay, preview } = input
   const preEditorLines = blocksToLines(input.preEditorBlocks)
-  const base = {
-    // Do not retain a historical bottom position: opening a command inserts
-    // rows above the editor, and clearing it removes those same rows.
-    bottomAnchor: false,
-    ...(input.committedRows === undefined ? {} : { committedRows: input.committedRows }),
-  }
+  const committed = input.committedRows === undefined ? {} : { committedRows: input.committedRows }
+
   const commandFrame = (state: SelectorState, active: boolean): ShellFrame => {
     // The command window is already the completion surface. Measure the editor
     // first, without candidates, so a fixed selector slot cannot push status or
@@ -59,9 +56,15 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     const budget = Math.max(0, finiteSize(prompt.rows, 24) - preEditorLines.length - promptLines.length - contextRows)
     const selector = buildCommandSelectorRegion(state, prompt.columns, prompt.rows, active, budget)
     return {
-      ...base,
-      lines: contentLines.concat(preEditorLines, selector.lines, promptLines),
-      transientRows: selector.lines.length,
+      ...committed,
+      bottomAnchor: false,
+      pinToViewportBottom: false,
+      lines: contentLines,
+      transientRows: 0,
+      overlay: {
+        lines: preEditorLines.concat(selector.lines, promptLines),
+        bottomDocked: true,
+      },
       ...(selector.previewViewport ? { previewViewport: selector.previewViewport } : {}),
     }
   }
@@ -79,9 +82,15 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
       ? { ...prompt, activeItems: [], activeItemsNav: undefined }
       : { ...prompt, backgroundPanelDownAvailable: false, activeItemsNav: prompt.activeItemsNav ? { ...prompt.activeItemsNav, focused: false } : undefined }
     return {
-      ...base,
-      lines: contentLines.concat(preEditorLines, surfaceLines, blocksToLines(buildPromptFooterBlocks(footerPrompt))),
-      transientRows: surfaceLines.length,
+      ...committed,
+      bottomAnchor: false,
+      pinToViewportBottom: false,
+      lines: contentLines,
+      transientRows: 0,
+      overlay: {
+        lines: preEditorLines.concat(surfaceLines, blocksToLines(buildPromptFooterBlocks(footerPrompt))),
+        bottomDocked: true,
+      },
     }
   }
   // Help opens on demand. Inserting its whole table while typing `/h` would
@@ -92,8 +101,24 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     attachedAbove: preEditorLines.length > 0,
     reservedAboveRows: preEditorLines.length,
   }))
+  if (overlay.kind === 'none' && composer.completion && composer.completion.items.length > 0) {
+    return {
+      ...committed,
+      bottomAnchor: false,
+      pinToViewportBottom: false,
+      lines: contentLines,
+      transientRows: 0,
+      overlay: {
+        lines: preEditorLines.concat(promptLines),
+        bottomDocked: true,
+      },
+    }
+  }
   return {
-    ...base,
+    ...committed,
+    bottomAnchor: false,
+    pinToViewportBottom: true,
+    bottomAnchorStart: contentLines.length,
     lines: contentLines.concat(preEditorLines, promptLines),
     transientRows: 0,
     ...(overlay.kind === 'help'

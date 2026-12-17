@@ -434,12 +434,42 @@ export class TermRenderer {
       ? Number.POSITIVE_INFINITY
       : Math.max(0, Math.trunc(rendered.committedRows))
     const previousCommittedRows = this.previousCommittedRows
-    this.previousCommittedRows = committedRows
+    const sameGeometry = !widthChanged && !heightChanged && this.previousLines.length > 0 && !forced && !this.resumeRepaint
     const anchorStart = rendered.bottomAnchorStart
-    const hasTailAnchor = rendered.bottomAnchor
+    const hasPinToBottom = Boolean(rendered.pinToViewportBottom)
+      && !rendered.overlay?.bottomDocked
+      && !rendered.overlay?.fullScreen
       && anchorStart !== undefined
       && Number.isFinite(anchorStart)
-    if (hasTailAnchor) {
+    const hasTailAnchor = !hasPinToBottom
+      && Boolean(rendered.bottomAnchor)
+      && anchorStart !== undefined
+      && Number.isFinite(anchorStart)
+    let pinInsertion = 0
+    let pinPadding = 0
+    let pinUnpaddedLength = baseLines.length
+    let needsViewportRecovery = false
+    let effectiveCommittedRows = committedRows
+    if (hasPinToBottom) {
+      const viewportTop = sameGeometry ? this.previousViewportTop : 0
+      const insertion = Math.max(0, Math.min(Math.trunc(anchorStart), baseLines.length))
+      needsViewportRecovery = sameGeometry && viewportTop > 0 && insertion <= viewportTop
+      const targetLength = sameGeometry && !needsViewportRecovery
+        ? Math.max(height, viewportTop + height)
+        : height
+      if (targetLength > baseLines.length) {
+        pinInsertion = insertion
+        pinPadding = targetLength - baseLines.length
+        pinUnpaddedLength = baseLines.length
+        const padding = Array.from({ length: pinPadding }, () => '')
+        baseLines = [
+          ...baseLines.slice(0, insertion),
+          ...padding,
+          ...baseLines.slice(insertion),
+        ]
+        effectiveCommittedRows = Math.min(effectiveCommittedRows, insertion)
+      }
+    } else if (hasTailAnchor) {
       // A resize establishes a new natural layout. Do not carry an anchor from
       // a differently-sized viewport unless the rebuilt frame reaches bottom.
       if (widthChanged || heightChanged) this.trailingEdgeAnchorLength = 0
@@ -466,22 +496,23 @@ export class TermRenderer {
         ]
       }
     }
-    // Before the first natural bottom contact, short frames retain their normal
-    // flow position. Screen overlays still do their own temporary composition.
     // Rows committed in both frames may reuse last frame's finalized text.
-    // Nothing is reusable under an overlay: composition rewrites the viewport.
-    const reusableRows = rendered.overlay
-      ? 0
-      : Math.min(committedRows, previousCommittedRows, baseLines.length, this.previousLines.length)
-    const finalized = rendered.overlay
-      ? this.finalizeLines(
-          this.compositeOverlay(baseLines.map(line => line.replaceAll(CURSOR_MARKER, '')), rendered.overlay, width, height),
-          0,
-          height,
-        )
-      : this.finalizeLines(baseLines, reusableRows, height)
-    const newLines = finalized.lines
-    const cursorPos = finalized.cursor
+    // Under an overlay, rows above the overlay's viewport origin remain reusable.
+    let finalized: { lines: string[]; cursor: { row: number; col: number } | null }
+    if (rendered.overlay) {
+      const composited = this.compositeOverlay(baseLines, rendered.overlay, width, height, sameGeometry)
+      const reusableRows = sameGeometry
+        ? Math.min(effectiveCommittedRows, previousCommittedRows, composited.viewportStart, this.previousViewportTop, baseLines.length, this.previousLines.length)
+        : 0
+      this.previousCommittedRows = Math.min(effectiveCommittedRows, composited.viewportStart)
+      finalized = this.finalizeLines(composited.lines, reusableRows, height)
+    } else {
+      const reusableRows = Math.min(effectiveCommittedRows, previousCommittedRows, baseLines.length, this.previousLines.length)
+      this.previousCommittedRows = effectiveCommittedRows
+      finalized = this.finalizeLines(baseLines, reusableRows, height)
+    }
+    let newLines = finalized.lines
+    let cursorPos = finalized.cursor
 
     // Soft overwide-line guard: DECAWM is off, so overflows are silent. When
     // tracing or EVOT_DEBUG=1, surface them so layout bugs are not invisible.
@@ -731,6 +762,23 @@ export class TermRenderer {
     // been adopted into previousLines, so they no longer show up as a diff and
     // would otherwise stay wrong for the rest of the session.
     if (repaintHistory && (staleScrollbackRows > 0 || this.scrollbackStaleFrom !== null)) {
+      if (pinPadding > 0) {
+        const needed = Math.max(0, height - pinUnpaddedLength)
+        const excess = pinPadding - needed
+        if (excess > 0) {
+          newLines = [
+            ...newLines.slice(0, pinInsertion),
+            ...newLines.slice(pinInsertion + excess),
+          ]
+          this.pendingSourceLines = [
+            ...this.pendingSourceLines.slice(0, pinInsertion),
+            ...this.pendingSourceLines.slice(pinInsertion + excess),
+          ]
+          if (cursorPos && cursorPos.row >= pinInsertion + excess) {
+            cursorPos = { row: cursorPos.row - excess, col: cursorPos.col }
+          }
+        }
+      }
       fullRender(true, 'history_invalidated', Math.min(
         firstChanged === -1 ? maxLines : firstChanged,
         this.scrollbackStaleFrom ?? maxLines,
@@ -761,6 +809,10 @@ export class TermRenderer {
     }
     if (Math.max(0, newLines.length - 1) < prevViewportTop) {
       viewportRender('deleted_lines_above_viewport', firstChanged === -1 ? null : firstChanged)
+      return
+    }
+    if (needsViewportRecovery) {
+      viewportRender('bottom_pin_recovery', firstChanged === -1 ? null : firstChanged)
       return
     }
 
@@ -926,20 +978,37 @@ export class TermRenderer {
     overlay: RenderOverlay,
     width: number,
     height: number,
-  ): string[] {
+    sameGeometry: boolean,
+  ): { lines: string[]; viewportStart: number } {
     const result = [...baseLines]
     // A prior in-place shrink leaves spare rows *below* the editor. The
     // physical viewport still starts at its old origin, not lines.length - height.
-    const origin = this.previousWidth === width && this.previousHeight === height ? this.previousViewportTop : 0
+    const origin = sameGeometry ? this.previousViewportTop : 0
     const workingHeight = Math.max(result.length, origin + height)
     while (result.length < workingHeight) result.push('')
 
     const viewportStart = Math.max(0, workingHeight - height)
+    for (let row = viewportStart; row < workingHeight; row++) {
+      const line = result[row]!
+      if (line.includes(CURSOR_MARKER)) result[row] = line.replaceAll(CURSOR_MARKER, '')
+    }
+
     if (overlay.fullScreen) {
       for (let index = 0; index < height; index++) {
         result[viewportStart + index] = overlay.lines[index] ?? ''
       }
-      return result
+      return { lines: result, viewportStart }
+    }
+
+    if (overlay.bottomDocked) {
+      const visibleOverlay = overlay.lines.length > height
+        ? overlay.lines.slice(-height)
+        : overlay.lines
+      const startRow = viewportStart + Math.max(0, height - visibleOverlay.length)
+      for (let index = 0; index < visibleOverlay.length; index++) {
+        result[startRow + index] = visibleOverlay[index]!
+      }
+      return { lines: result, viewportStart }
     }
 
     const size = overlaySize(width, height)
@@ -958,7 +1027,7 @@ export class TermRenderer {
     for (let index = 0; index < visibleOverlay.length; index++) {
       result[viewportStart + row + index] = `${' '.repeat(col)}${visibleOverlay[index]!}`
     }
-    return result
+    return { lines: result, viewportStart }
   }
 
   /** Record the painted frame together with the producer lines it came from. */

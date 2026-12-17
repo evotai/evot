@@ -1,4 +1,5 @@
 import { createBackgroundPanelState } from '../../../src/term/app/background/background-panel.js'
+import type { BackgroundProcess } from '../../../src/native/index.js'
 import { TermRenderer } from '../../../src/term/screen/renderer.js'
 import { ScreenHarness } from '../../helpers/screen.js'
 import { describe, expect, test } from 'bun:test'
@@ -28,6 +29,20 @@ function snapshot(columns = 80, rows = 24): ShellSnapshot {
   }
 }
 
+function taskProc(overrides: Partial<BackgroundProcess> = {}): BackgroundProcess {
+  return {
+    task_id: 'task-1',
+    command: 'make check-cli',
+    cwd: '/work',
+    output_path: '/tmp/out.txt',
+    status: 'completed',
+    exit_code: 0,
+    elapsed_ms: 1200,
+    output_file_truncated: false,
+    ...overrides,
+  }
+}
+
 describe('shell composition', () => {
   test('preview to focused command preserves geometry at all supported sizes', () => {
     const selector = createModelWindow(undefined, 'model')
@@ -35,9 +50,15 @@ describe('shell composition', () => {
       const input = snapshot(columns, rows)
       const preview = buildShellFrame({ ...input, preview: { kind: 'selector', state: selector } })
       const focused = buildShellFrame({ ...input, overlay: { kind: 'selector', state: selector }, commandFocused: true, prompt: { ...input.prompt, active: false } })
-      expect(preview.lines.length).toBe(focused.lines.length)
-      expect(preview.transientRows).toBe(focused.transientRows)
+      expect(preview.lines).toEqual(input.contentLines)
+      expect(focused.lines).toEqual(input.contentLines)
+      expect(preview.overlay?.bottomDocked).toBe(true)
+      expect(focused.overlay?.bottomDocked).toBe(true)
+      expect(preview.overlay?.lines.length).toBe(focused.overlay?.lines.length)
+      expect(preview.transientRows).toBe(0)
+      expect(focused.transientRows).toBe(0)
       expect(focused.bottomAnchor).toBe(false)
+      expect(focused.pinToViewportBottom).toBe(false)
       expect(focused.bottomAnchorStart).toBeUndefined()
     }
   })
@@ -56,8 +77,11 @@ describe('shell composition', () => {
         buildShellFrame({ ...input, preview: { kind: 'selector', state: loaded } }),
         buildShellFrame({ ...input, overlay: { kind: 'selector', state: { ...loaded, listFocused: true } }, commandFocused: true }),
       ]
-      const cursor = (frame: typeof frames[number]) => frame.lines.findLastIndex(line => line.includes(CURSOR_MARKER))
-      expect(new Set(frames.map(frame => frame.lines.length)).size).toBe(1)
+      const overlayLines = (frame: typeof frames[number]) => frame.overlay?.lines ?? []
+      const cursor = (frame: typeof frames[number]) => overlayLines(frame).findLastIndex(line => line.includes(CURSOR_MARKER))
+      expect(frames.every(frame => frame.overlay?.bottomDocked === true)).toBe(true)
+      expect(new Set(frames.map(frame => overlayLines(frame).length)).size).toBe(1)
+      expect(cursor(frames[0]!)).toBeGreaterThanOrEqual(0)
       expect(frames.map(cursor)).toEqual(frames.map(() => cursor(frames[0]!)))
     }
   })
@@ -70,12 +94,14 @@ describe('shell composition', () => {
     }
     const before = structuredClone(input)
     const preview = buildShellFrame({ ...input, preview: { kind: 'selector', state: createResumeWindow([]) } })
-    expect(preview.lines.join('\n')).not.toContain('private')
-    expect(buildShellFrame(input).lines.join('\n')).toContain('private')
+    expect(preview.overlay?.lines.join('\n')).not.toContain('private')
+    const restored = buildShellFrame(input)
+    expect(restored.overlay?.bottomDocked).toBe(true)
+    expect(restored.overlay?.lines.join('\n')).toContain('private')
     expect(input).toEqual(before)
   })
 
-  test('queue and ask replace only editor, keeping status and footer', () => {
+  test('queue and ask dock at viewport bottom, replacing only editor while keeping status and footer', () => {
     const input = snapshot()
     const queue = createQueueSelectorState([])
     const ask = createAskState([{ header: 'Q', question: 'Choose?', options: [{ label: 'yes', description: '' }] }])
@@ -84,8 +110,12 @@ describe('shell composition', () => {
       [{ kind: 'ask-user', state: ask }, buildAskRegionLines(ask, 80)],
     ] as const) {
       const frame = buildShellFrame({ ...input, overlay })
-      expect(frame.lines).toEqual(['history', 'status', ...lines, ...blocksToLines(buildPromptFooterBlocks(input.prompt))])
-      expect(frame.transientRows).toBe(lines.length)
+      expect(frame.lines).toEqual(['history'])
+      expect(frame.overlay).toEqual({
+        lines: ['status', ...lines, ...blocksToLines(buildPromptFooterBlocks(input.prompt))],
+        bottomDocked: true,
+      })
+      expect(frame.transientRows).toBe(0)
     }
   })
 
@@ -94,9 +124,11 @@ describe('shell composition', () => {
     input.prompt.backgroundProcessCount = 1
     input.prompt.backgroundPanelDownAvailable = true
     const open = buildShellFrame({ ...input, overlay: { kind: 'selector', state: createBackgroundPanelState([]) } })
-    expect(stripAnsi(open.lines.join('\n'))).not.toContain('to manage')
-    expect(stripAnsi(open.lines.join('\n'))).toContain('1 task(s) · /tasks')
+    expect(open.overlay?.bottomDocked).toBe(true)
+    expect(stripAnsi(open.overlay?.lines.join('\n') ?? '')).not.toContain('to manage')
+    expect(stripAnsi(open.overlay?.lines.join('\n') ?? '')).toContain('1 task(s) · /tasks')
     const closed = buildShellFrame(input)
+    expect(closed.pinToViewportBottom).toBe(true)
     expect(closed.lines.join('\n')).toContain('↓ to manage')
     expect(closed.lines.join('\n')).not.toContain('ctrl+t')
   })
@@ -108,6 +140,8 @@ describe('shell composition', () => {
     expect(help.lines).toEqual(normal.lines)
     expect(help.overlay?.lines.length).toBeGreaterThan(0)
     expect(normal.overlay).toBeUndefined()
+    expect(normal.pinToViewportBottom).toBe(true)
+    expect(normal.bottomAnchorStart).toBe(input.contentLines.length)
     expect(normal.transientRows).toBe(0)
   })
 
@@ -171,10 +205,14 @@ describe('shell composition', () => {
     try {
       await render()
       const initial = screen.viewport()
+      // Footer sits flush above the single trailing margin row at viewport bottom.
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
       frame = buildShellFrame({ ...input, preview: { kind: 'selector', state: selector } })
       await render()
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
       frame = buildShellFrame({ ...input, overlay: { kind: 'selector', state: selector }, commandFocused: true, prompt: { ...input.prompt, active: false } })
       await render()
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
       frame = buildShellFrame(input)
       await render()
       expect(screen.viewport()).toEqual(initial)
@@ -185,12 +223,10 @@ describe('shell composition', () => {
     }
   })
 
-  test('composer follows content after a full-height frame, then moves down and back with commands', async () => {
+  test('composer stays pinned at the viewport bottom across tall live shrinks and docked command windows', async () => {
     const screen = new ScreenHarness(100, 50)
     const renderer = new TermRenderer({ stdout: screen.stdout })
     const input = snapshot(100, 50)
-    // A tall live region once reached the bottom. Its height must not become
-    // permanent blank padding after it shrinks.
     let frame = buildShellFrame({
       ...input,
       preEditorBlocks: [{ lines: Array.from({ length: 42 }, () => ({ spans: [{ text: 'working' }] })) }],
@@ -205,23 +241,141 @@ describe('shell composition', () => {
     const editorRow = () => screen.viewport().findIndex(line => line.includes('draft-marker'))
     try {
       await render()
+      const initialFooterRow = screen.lastNonBlankRow()
+      expect(initialFooterRow).toBe(screen.rows - 2)
+
       input.prompt = { ...input.prompt, lines: ['draft-marker'], cursorCol: 12 }
       frame = buildShellFrame(input)
       await render()
-      const initialRow = editorRow()
-      const expectedRow = frame.lines.findIndex(line => line.includes('draft-marker'))
-      expect(initialRow).toBe(expectedRow)
-      expect(initialRow).toBeGreaterThanOrEqual(0)
+      const pinnedRow = editorRow()
+      expect(pinnedRow).toBeGreaterThan(screen.rows - 10)
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+      expect(screen.rowOf('history')).toBe(0)
+
       for (const selector of [createModelWindow(undefined, 'model'), createResumeWindow([])]) {
         frame = buildShellFrame({ ...input, preview: { kind: 'selector', state: selector } })
         await render()
-        expect(editorRow()).toBeGreaterThan(initialRow)
-        // Clearing the command closes the preview immediately: no Esc and no
-        // retained gap above the composer.
+        expect(editorRow()).toBe(pinnedRow)
+        expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+        // Clearing the command closes the docked preview immediately with zero jump.
         frame = buildShellFrame(input)
         await render()
-        expect(editorRow()).toBe(initialRow)
+        expect(editorRow()).toBe(pinnedRow)
+        expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
       }
+    } finally {
+      renderer.destroy()
+      await screen.settle()
+      screen.terminal.dispose()
+    }
+  })
+
+  test('short resumed session and /tasks panel stay docked at viewport bottom with no void beneath status bar', async () => {
+    const screen = new ScreenHarness(100, 48)
+    const renderer = new TermRenderer({ stdout: screen.stdout })
+    const input = snapshot(100, 48)
+    input.contentLines = [
+      '* Now amend and push.',
+      '⌘ bash git push origin main',
+      '  • still running · moved to background · 10.1s',
+    ]
+    input.prompt.backgroundProcessCount = 1
+    let frame = buildShellFrame(input)
+    renderer.init()
+    renderer.setRenderCallback(() => frame)
+    const render = async () => {
+      renderer.requestRender()
+      await Bun.sleep(25)
+      await screen.settle()
+    }
+    try {
+      await render()
+      const normalViewport = screen.viewport()
+      expect(screen.rowOf('* Now amend and push.')).toBe(0)
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+
+      // Opening /tasks docks flush to the bottom without creating a gap beneath the status line.
+      const tasks = createBackgroundPanelState([
+        taskProc({ task_id: 'task-1', command: 'git push origin main', status: 'running', exit_code: null }),
+        taskProc({ task_id: 'task-2', command: 'make check-cli', status: 'completed', exit_code: 0 }),
+      ])
+      frame = buildShellFrame({ ...input, overlay: { kind: 'selector', state: tasks } })
+      await render()
+      expect(screen.rowOf('* Now amend and push.')).toBe(0)
+      expect(screen.rowOf('Tasks')).toBeGreaterThan(10)
+      expect(screen.rowOf('Keyboard:')).toBe(screen.rows - 4)
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+      expect(screen.terminal.buffer.active.baseY).toBe(0)
+
+      // Closing /tasks restores the exact normal viewport without shifting anything.
+      frame = buildShellFrame(input)
+      await render()
+      expect(screen.viewport()).toEqual(normalViewport)
+    } finally {
+      renderer.destroy()
+      await screen.settle()
+      screen.terminal.dispose()
+    }
+  })
+
+  test('docked overlays and slash completion over long history never scroll history or leave a gap on close', async () => {
+    const screen = new ScreenHarness(80, 24)
+    const renderer = new TermRenderer({ stdout: screen.stdout })
+    const input = snapshot(80, 24)
+    input.contentLines = Array.from({ length: 50 }, (_, i) => `history ${i}`)
+    input.committedRows = input.contentLines.length
+    input.prompt = { ...input.prompt, lines: ['draft-anchor'], cursorCol: 12 }
+    let frame = buildShellFrame(input)
+    renderer.init()
+    renderer.setRenderCallback(() => frame)
+    const render = async () => {
+      renderer.requestRender()
+      await Bun.sleep(25)
+      await screen.settle()
+    }
+    try {
+      await render()
+      const before = screen.viewport()
+      const beforeBaseY = screen.terminal.buffer.active.baseY
+      const pinnedDraftRow = screen.rowOf('draft-anchor')
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+
+      // 1. Slash completion docks over the bottom without scrolling history.
+      frame = buildShellFrame({
+        ...input,
+        prompt: {
+          ...input.prompt,
+          lines: ['/'],
+          cursorCol: 1,
+          completion: {
+            items: Array.from({ length: 8 }, (_, i) => ({ label: `/cmd-${i}`, value: `/cmd-${i}` })),
+            selectedIndex: 0,
+            replaceStart: 0,
+            replaceEnd: 1,
+          },
+        },
+      })
+      await render()
+      expect(screen.terminal.buffer.active.baseY).toBe(beforeBaseY)
+      expect(screen.rowOf('/cmd-0')).toBeGreaterThanOrEqual(0)
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+
+      // 2. Switching to /tasks docks over the bottom without scrolling history.
+      const tasks = createBackgroundPanelState(
+        Array.from({ length: 12 }, (_, i) => taskProc({ task_id: `t-${i}`, command: `task ${i}` })),
+      )
+      frame = buildShellFrame({ ...input, overlay: { kind: 'selector', state: tasks } })
+      await render()
+      expect(screen.terminal.buffer.active.baseY).toBe(beforeBaseY)
+      expect(screen.rowOf('Tasks')).toBeGreaterThanOrEqual(0)
+      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+
+      // 3. Closing restores the exact prior viewport with zero gap above or below the composer.
+      frame = buildShellFrame(input)
+      await render()
+      expect(screen.terminal.buffer.active.baseY).toBe(beforeBaseY)
+      expect(screen.rowOf('draft-anchor')).toBe(pinnedDraftRow)
+      expect(screen.viewport()).toEqual(before)
     } finally {
       renderer.destroy()
       await screen.settle()

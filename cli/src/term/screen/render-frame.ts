@@ -3,6 +3,9 @@ export interface RenderOverlay {
   lines: string[]
   /** Paint across the full physical viewport without modal margins or centering. */
   fullScreen?: boolean
+  /** Paint flush to the bottom edge of the current physical viewport without
+   *  scrolling underlying history into scrollback. */
+  bottomDocked?: boolean
 }
 
 export interface RenderFrame {
@@ -18,6 +21,11 @@ export interface RenderFrame {
   /** Preserve the trailing edge only after durable content naturally reaches
    * the viewport bottom; this never initially pins a short conversation. */
   bottomAnchor?: boolean
+  /** Keep the live region (starting at `bottomAnchorStart`) pinned to the
+   *  bottom edge of the physical viewport on short frames and after live-region
+   *  shrinkage, absorbing spare rows as blank space right above the live region
+   *  without clearing or duplicating native scrollback. */
+  pinToViewportBottom?: boolean
   /** Boundary between committed content and the repaintable live region.
    * Anchored shrinkage is absorbed here rather than above all history. */
   bottomAnchorStart?: number
