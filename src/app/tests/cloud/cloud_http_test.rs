@@ -192,12 +192,6 @@ async fn cloud_http_shares_pool_without_caching_auth_or_server_selection() -> Te
         Json(json!({"shares": []})).into_response(),
         shared_session(),
         shared_session(),
-        Json(json!({
-            "schema_version": 1, "kind": "task", "evot_version": "test",
-            "title": "Digest", "created_at": 1,
-            "data": {"name": "Digest", "cron": "0 9 * * *", "instruction": "Summarise."}
-        }))
-        .into_response(),
         empty_index(),
     ])
     .await?;
@@ -224,19 +218,17 @@ async fn cloud_http_shares_pool_without_caching_auth_or_server_selection() -> Te
             "/mine",
         )
         .await?;
-        evot::surface::automation::fetch_task_share(&rotated_auth, SHARE_ID).await?;
         sync::remote_index(&rotated_auth).await?;
         Ok::<_, evot::base::error::EvotError>(())
     })
     .await??;
 
-    let requests = server.assert_reused(6).await?;
+    let requests = server.assert_reused(5).await?;
     let expected_auth = [
         Some("Bearer first"),
         Some("Bearer rotated"),
         None,
         Some("Bearer rotated"),
-        None,
         Some("Bearer rotated"),
     ];
     for (request, expected) in requests.iter().zip(expected_auth) {

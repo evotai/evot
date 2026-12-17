@@ -13,7 +13,6 @@ import { createAdSlotState } from '../viewmodel/ad-slot.js'
 import { createActiveItemsNavState, type ActiveItemsNavState } from '../app/background/active-items.js'
 import { liveProgressFrom, type LiveProgressTracker, type StepItem } from '../app/progress/step-tray.js'
 import type { AskUserAnswer } from '../../features/host-tools.js'
-import type { TaskModelSelection } from '../../features/task/model-picker.js'
 import type { ServiceHost } from '../../features/remote/service-host.js'
 import type { ConfigInfo, ForkedAgent, QueryStream, SessionMeta } from '../../native/index.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
@@ -38,7 +37,7 @@ import type { PreviewViewport } from '../../ui/preview-scroll.js'
 import type { SelectorState } from '../../ui/selector.js'
 
 export type CommandWindowPreview =
-  | { kind: 'selector'; trigger: 'model' | 'resume' | 'skill' | 'task' | 'sandbox' | 'share'; sourceText: string; generation: number; state: SelectorState }
+  | { kind: 'selector'; trigger: 'model' | 'resume' | 'skill' | 'sandbox' | 'share'; sourceText: string; generation: number; state: SelectorState }
   | { kind: 'help'; trigger: 'help'; sourceText: string; generation: number }
 
 /**
@@ -136,10 +135,9 @@ export interface ReplState {
   explicitResumeSelectorGeneration: number
   // Assigned after configInfo below, which decides the premium intake filter.
   adSlot: AdSlotState
-  // Promise-based bridge for ask-user overlays (host tools and task actions).
+  // Promise-based bridge for ask-user overlays (host tools).
   // Resolves with the collected answers, or null when the user cancels/skips.
   pendingAsk: ((answers: AskUserAnswer[] | null) => void) | null
-  pendingTaskModel: ((selection: TaskModelSelection | null) => void) | null
   streamMachine: StreamMachineState | null
   /** Installed skill inventory shared by completion, dispatch and the skill window. */
   skillEntries: SkillEntry[]
@@ -153,8 +151,6 @@ export interface ReplState {
   committedBannerRows: number | null
   committedHistoryRows: number
   committedPrefixMayReshape: boolean
-  /** Unmount callback of the `/task` preview, while one is showing. */
-  unmountTaskPreview: (() => void) | null
   unmountSandboxPreview: (() => void) | null
   liveContentMaxHeight: number
   liveContentWidth: number
@@ -292,14 +288,12 @@ export function createReplState(model: string, cwd: string): ReplState {
     explicitResumeSelectorGeneration: 0,
     adSlot: createAdSlotState([]),
     pendingAsk: null,
-    pendingTaskModel: null,
     streamMachine: null,
     skillEntries: [],
     expanded: false,
     committedBannerRows: null,
     committedHistoryRows: 0,
     committedPrefixMayReshape: false,
-    unmountTaskPreview: null,
     unmountSandboxPreview: null,
     liveContentMaxHeight: 0,
     liveContentWidth: 0,

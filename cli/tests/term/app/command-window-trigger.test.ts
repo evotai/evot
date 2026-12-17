@@ -13,7 +13,6 @@ describe('command window trigger', () => {
     expect(resolveCommandWindowTrigger('/mo')).toBe('model')
     expect(resolveCommandWindowTrigger('/sk')).toBe('skill')
     expect(resolveCommandWindowTrigger('/he')).toBe('help')
-    expect(resolveCommandWindowTrigger('/ta')).toBe('task')
   })
 
   test('/share uses inline arguments rather than opening a command window', () => {
@@ -29,7 +28,6 @@ describe('command window trigger', () => {
     expect(resolveCommandWindowTrigger('/model')).toBe('model')
     expect(resolveCommandWindowTrigger('/skill')).toBe('skill')
     expect(resolveCommandWindowTrigger('/help')).toBe('help')
-    expect(resolveCommandWindowTrigger('/task')).toBe('task')
     expect(resolveCommandWindowTrigger('/sandbox')).toBe('sandbox')
     expect(resolveCommandWindowTrigger('/sandbox gpu box')).toBeNull()
     expect(resolveCommandWindowTrigger('/sessions')).toBe('resume')
@@ -64,9 +62,6 @@ describe('command window trigger', () => {
     expect(resolveCommandWindowTrigger('/resume renderer')).toBeNull()
     expect(resolveCommandWindowTrigger('/model ')).toBeNull()
     expect(resolveCommandWindowTrigger('/model gpt')).toBeNull()
-    // `/task <prompt>` creates a task; only the bare command previews the list.
-    expect(resolveCommandWindowTrigger('/task ')).toBeNull()
-    expect(resolveCommandWindowTrigger('/task summarize hn')).toBeNull()
     expect(resolveCommandWindowTrigger('explain /resume')).toBeNull()
   })
 

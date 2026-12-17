@@ -8,14 +8,12 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Json;
 use axum::Router;
-use base64::Engine as _;
 use parking_lot::RwLock;
 
 use crate::agent::Agent;
 use crate::base::error::EvotError;
 use crate::base::error::Result;
 use crate::conf::Config;
-use crate::conf::FeishuSettings;
 use crate::conf::ModelSettings;
 
 pub struct Server {
@@ -46,7 +44,7 @@ impl Server {
             .await
             .map_err(|e| EvotError::Run(format!("failed to bind {addr}: {e}")))?;
 
-        let router = self.listener_router(listener.local_addr()?).await?;
+        let router = self.listener_router(listener.local_addr()?)?;
         axum::serve(listener, router)
             .await
             .map_err(|e| EvotError::Run(format!("server error: {e}")))?;
@@ -54,8 +52,8 @@ impl Server {
         Ok(())
     }
 
-    /// Only this authenticated router may be mounted on a TCP listener.
-    pub async fn listener_router(self: Arc<Self>, addr: std::net::SocketAddr) -> Result<Router> {
+    /// Only this loopback-guarded router may be mounted on a TCP listener.
+    pub fn listener_router(self: Arc<Self>, addr: std::net::SocketAddr) -> Result<Router> {
         if !(addr.ip() == std::net::Ipv4Addr::LOCALHOST
             || addr.ip() == std::net::Ipv6Addr::LOCALHOST)
         {
@@ -63,27 +61,10 @@ impl Server {
                 "The settings console requires a loopback listener".into(),
             ));
         }
-        let password = uuid::Uuid::new_v4().simple().to_string();
-        let router = self.authenticated_router(addr, &password);
-        let family = if addr.is_ipv6() { "v6-" } else { "" };
-        let path = crate::base::paths::state_root_dir()?
-            .join(format!("console-{family}{}.token", addr.port()));
-        crate::base::blocking::blocking_io("console credential", move |_| {
-            crate::base::atomic_file::write_private_atomic(&path, password.as_bytes())
-        })
-        .await?;
-        Ok(router)
+        Ok(self.local_router(addr))
     }
 
-    pub fn authenticated_router(
-        self: Arc<Self>,
-        addr: std::net::SocketAddr,
-        password: &str,
-    ) -> Router {
-        let credential = format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(format!("evot:{password}"))
-        );
+    pub fn local_router(self: Arc<Self>, addr: std::net::SocketAddr) -> Router {
         let authority = addr.to_string();
         let local = format!("localhost:{}", addr.port());
         let guard = move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -99,24 +80,10 @@ impl Server {
                 || headers
                     .get("sec-fetch-site")
                     .is_some_and(|v| v == "cross-site");
-            let authenticated = headers
-                .get(header::AUTHORIZATION)
-                .is_some_and(|v| v.as_bytes() == credential.as_bytes());
-            let settings_page = matches!(req.uri().path(), "/models" | "/feishu");
+            let settings_page = req.uri().path() == "/models";
             async move {
                 if forbidden {
                     return StatusCode::FORBIDDEN.into_response();
-                }
-                if !authenticated {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        [(
-                            header::WWW_AUTHENTICATE,
-                            "Basic realm=\"evot local console\"",
-                        )],
-                        "Use username evot and the password from ~/.evotai/console-<port>.token",
-                    )
-                        .into_response();
                 }
                 let mut response = next.run(req).await;
                 let h = response.headers_mut();
@@ -141,29 +108,17 @@ impl Server {
 
     fn router(self: Arc<Self>) -> Router {
         let dashboard = crate::surface::gateway::dashboard::dashboard_router(self.agent.clone());
-        let channel_setup = super::channel_setup::router(self.config.clone());
         Router::new()
             .route(
                 "/api/models",
                 get(|State(server): State<Arc<Server>>| async move { server.get_models() }).post(
-                    |State(server): State<Arc<Server>>,
-                     Json(req): Json<ModelSettings>| async move {
+                    |State(server): State<Arc<Server>>, Json(req): Json<ModelSettings>| async move {
                         server.update_models(req)
-                    },
-                ),
-            )
-            .route(
-                "/api/channels/feishu",
-                get(|State(server): State<Arc<Server>>| async move { server.get_feishu() }).post(
-                    |State(server): State<Arc<Server>>,
-                     Json(req): Json<FeishuSettings>| async move {
-                        server.update_feishu(req)
                     },
                 ),
             )
             .with_state(self)
             .merge(super::assets::router())
             .merge(dashboard)
-            .merge(channel_setup)
     }
 }

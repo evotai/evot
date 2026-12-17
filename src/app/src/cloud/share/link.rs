@@ -1,10 +1,9 @@
 //! Recognise a share link without trusting it.
 //!
-//! `/task <something>` and `/share <something>` have to tell a link from
-//! other arguments, and neither must turn evot into a fetcher of arbitrary
-//! URLs. So only the path is read — `/share/t/<id>` for tasks, `/share/<token>`
-//! for sessions, on any host — and the content is then fetched from this
-//! client's own server, never from the host the user pasted.
+//! `/share <something>` has to tell a link from other arguments without turning
+//! evot into a fetcher of arbitrary URLs. So only the path is read —
+//! `/share/<token>` or `/team/<token>` on any host — and the content is then
+//! fetched from this client's own server, never from the host the user pasted.
 
 /// Server ids are `token_urlsafe(16)`: 22 URL-safe base64 characters.
 const ID_LEN: usize = 22;
@@ -16,16 +15,6 @@ fn is_share_id(candidate: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// The share id inside `input`, when `input` is a task share link or id.
-///
-/// Accepts `https://host/share/t/<id>`, with or without a scheme, trailing
-/// slash, `/task.json`, query or fragment; and `<id>` alone. Anything else —
-/// a session share, a prompt, a prompt that happens to mention a URL — is
-/// `None`, and `/task` treats it as a request.
-pub fn parse_task_share_id(input: &str) -> Option<String> {
-    parse_share_id(input, "/share/t/", "/task.json", true)
-}
-
 /// The kind of synced session link determines the server's access policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionShareLink {
@@ -34,27 +23,19 @@ pub enum SessionShareLink {
 }
 
 /// Parse a session share page. Fragments and viewer deep-link parameters are
-/// ignored; the original host is never used to fetch content. Bare tokens and
-/// task snapshot links are deliberately not session import links.
+/// ignored; the original host is never used to fetch content. Bare tokens are
+/// deliberately not session import links.
 pub fn parse_session_share_link(input: &str) -> Option<SessionShareLink> {
-    if let Some(token) = parse_share_id(input, "/share/", "/session.json", false) {
+    if let Some(token) = parse_share_id(input, "/share/", "/session.json") {
         return Some(SessionShareLink::Public(token));
     }
-    parse_share_id(input, "/team/", "/session.json", false).map(SessionShareLink::Team)
+    parse_share_id(input, "/team/", "/session.json").map(SessionShareLink::Team)
 }
 
-fn parse_share_id(
-    input: &str,
-    prefix: &str,
-    json_suffix: &str,
-    allow_bare: bool,
-) -> Option<String> {
+fn parse_share_id(input: &str, prefix: &str, json_suffix: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
         return None;
-    }
-    if allow_bare && is_share_id(trimmed) {
-        return Some(trimmed.to_string());
     }
     let without_scheme = trimmed
         .split_once("://")

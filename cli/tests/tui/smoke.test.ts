@@ -2043,16 +2043,14 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       expect(rows.filter(row => row.status?.hosting)).toHaveLength(1)
       expect(rows.find(row => row.status?.hosting)?.terminal).not.toBe(original!.terminal)
       expect((await fetch(address)).status).toBe(200)
-      expect((await fetch(`http://127.0.0.1:${port}/api/channels/feishu`)).status).toBe(401)
-      const auth = `Basic ${Buffer.from(`evot:${readFileSync(join(home, `console-${port}.token`), 'utf8')}`).toString('base64')}`
-      const snapshot = await (await fetch(`http://127.0.0.1:${port}/api/channels/feishu`, { headers: { Authorization: auth } })).json()
+      const snapshot = await (await fetch(`http://127.0.0.1:${port}/api/models`)).json()
       expect(snapshot.env_file_path).toBe(config)
       finish.resolve(); await a.waitFor('Original turn survived.')
 
       // An incomplete request body pins a real native handler. Handoff must
       // refuse rather than abort that request or give away just Remote.
       const request = httpRequest(`http://127.0.0.1:${port}/api/models`, {
-        method:'POST', headers:{'Content-Type':'application/json', Authorization: auth},
+        method:'POST', headers:{'Content-Type':'application/json'},
       })
       request.on('error', () => {}) // We deliberately discard this invalid request below.
       request.write('{')

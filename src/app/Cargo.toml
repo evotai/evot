@@ -18,7 +18,6 @@ futures.workspace = true
 fs2 = "=0.4.3"
 indexmap.workspace = true
 parking_lot.workspace = true
-prost = "0.13"
 rand = "=0.8.5"
 regex = "1"
 reqwest.workspace = true
@@ -34,7 +33,6 @@ sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 toml.workspace = true
 tower-http.workspace = true

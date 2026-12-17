@@ -5,7 +5,6 @@ import { browseWindow } from '../../src/ui/browse-window.js'
 import { createAppSelectorState } from '../../src/ui/selector-identity.js'
 import { createResumeWindow } from '../../src/term/app/selector/selector-windows.js'
 import { handleSelectorControl } from '../../src/term/app/selector/selector-control.js'
-import { handleTaskKey } from '../../src/features/task/control.js'
 import { buildSelectorRegionLines } from '../../src/term/viewmodel/selector.js'
 import { buildBrowseRow } from '../../src/term/viewmodel/selector-row.js'
 import { selectorColumns, selectorHints, selectorSearch } from '../../src/term/viewmodel/selector-chrome.js'
@@ -106,7 +105,7 @@ describe('shared browse surface', () => {
   })
 
   test('every focus remains visible, all lines fit, and window height stays stable', () => {
-    const state = browseWindow(createAppSelectorState('task', 'Tasks', items), true)
+    const state = browseWindow(createAppSelectorState('sandbox', 'Sandboxes', items), true)
     for (const width of [40, 60, 90, 120, 180]) {
       const height = render(state, width).length
       for (let focusIndex = 0; focusIndex < items.length; focusIndex++) {
@@ -151,12 +150,12 @@ describe('shared browse surface', () => {
     expect(stringWidth(stripAnsi(text.replace(CURSOR_MARKER, '')))).toBeLessThanOrEqual(30)
   })
 
-  test('tasks, sessions and shares use the same search ownership and escape contract', () => {
-    for (const owner of ['task', 'resume', 'shares'] as const) {
+  test('sessions and shares use the same search ownership and escape contract', () => {
+    for (const owner of ['resume', 'shares'] as const) {
       let state = owner === 'resume' ? createResumeWindow(items, undefined, true)
         : browseWindow(createAppSelectorState(owner, owner, items), true)
-      const apply = (event: Parameters<typeof handleTaskKey>[1]) => {
-        const action = owner === 'task' ? handleTaskKey(state, event) : handleSelectorControl(state, event)
+      const apply = (event: Parameters<typeof handleSelectorControl>[1]) => {
+        const action = handleSelectorControl(state, event)
         if (action.kind === 'update') state = action.state
         return action
       }

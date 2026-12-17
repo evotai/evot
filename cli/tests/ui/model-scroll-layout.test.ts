@@ -4,8 +4,6 @@ import stringWidth from 'string-width'
 import { createSelectorState } from '../../src/ui/selector.js'
 import type { SelectorItem } from '../../src/ui/selector.js'
 import { buildSelectorRegionLines } from '../../src/term/viewmodel/selector.js'
-import { createTaskModelWindow } from '../../src/features/task/model-picker.js'
-import { selectorDown } from '../../src/ui/selector.js'
 
 const items: SelectorItem[] = [
   { label: 'Policy', header: true, focusable: false },
@@ -18,15 +16,6 @@ const items: SelectorItem[] = [
     })),
   ]).flat(),
 ]
-
-test('task model picker retains its own heading while navigating', () => {
-  const state = createTaskModelWindow(undefined, 'test-model')
-  for (const current of [state, selectorDown(state)]) {
-    const rendered = buildSelectorRegionLines(current, 120, 40, true).map(stripAnsi).join('\n')
-    expect(rendered).toContain('Choose for this task')
-    expect(rendered).not.toContain('Run /login')
-  }
-})
 
 for (const width of [80, 160]) {
   test(`model scroll keeps gauge column, search and footer geometry at width ${width}`, () => {

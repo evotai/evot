@@ -232,7 +232,7 @@ test('rewrites at the start or on a previous line replace all text through the e
 })
 
 test('known slash commands use registered usage and cycle argument suggestions without executing', async () => {
-  for (const command of ['/btw', '/resume', '/sessions', '/task']) {
+  for (const command of ['/btw', '/resume', '/sessions', '/schedule']) {
     const h = harness(command)
     expect(h.input.handle({ type: 'tab' })).toBe(true)
     expect(h.requests[0]!.hints?.command?.name).toBe(command)

@@ -49,7 +49,7 @@ export async function discoverDashboard(port: number, envFile?: string): Promise
     const snapshot = await inspectConsole(address)
     if (canonicalPath(snapshot.env_file_path) !== canonicalPath(envFile)) return null
     return {
-      port, address, channels: snapshot.feishu ? ['feishu'] : [],
+      port, address, channels: [],
       envFile: snapshot.env_file_path, startedAt: Date.now(), owned: false,
     }
   } catch {

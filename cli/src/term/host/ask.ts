@@ -1,6 +1,4 @@
 import type { AskUserAnswer, AskUserParams } from '../../features/host-tools.js'
-import { type TaskModelPickerRequest, type TaskModelSelection, createTaskModelWindow } from '../../features/task/model-picker.js'
-import type { Agent } from '../../native/index.js'
 import type { OutputLine } from '../../render/output.js'
 import type { SessionHook } from '../../session/hook.js'
 import { prefixedAskLines } from '../app/run/ask-user.js'
@@ -12,13 +10,10 @@ import type { KeyEvent } from '../../ui/keys.js'
 
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface AskDeps {
-  readonly agent: Agent
   readonly freezeTerminalTitle: (suffix?: string | undefined) => void
-  readonly refreshConfigInfo: () => void
   readonly renderer: TermRenderer
   readonly scrollback: ScrollbackController
   readonly sessionHook: SessionHook
-  readonly syncCloudNow: (force?: boolean) => Promise<void>
   readonly unfreezeTerminalTitle: () => void
 }
 
@@ -27,46 +22,11 @@ export interface AskController {
   handleAskKey(event: KeyEvent): void
   answerRequest(id: string, answers: string[]): boolean
   readonly presentAskQuestions: (questions: AskQuestion[], resumeState?: "idle" | "working", transient?: boolean, owner?: symbol | undefined) => Promise<AskUserAnswer[] | null>
-  readonly presentTaskModelPicker: (request: TaskModelPickerRequest) => Promise<TaskModelSelection | null>
   resolvePendingAsk(): void
-  resolvePendingTaskModel(selection?: TaskModelSelection | null): void
 }
 
-/** The ask-user overlay: promise bridges for host tools, its keys, and the task-model picker. */
+/** The ask-user overlay: promise bridges for host tools and its keyboard handling. */
 export function createAskController(st: ReplState, deps: AskDeps): AskController {
-  function resolvePendingTaskModel(selection: TaskModelSelection | null = null) {
-    if (!st.pendingTaskModel) return
-    const resolve = st.pendingTaskModel
-    st.pendingTaskModel = null
-    deps.sessionHook.state('working')
-    deps.unfreezeTerminalTitle()
-    resolve(selection)
-  }
-
-  function presentTaskModelPicker(
-    request: TaskModelPickerRequest,
-  ): Promise<TaskModelSelection | null> {
-    resolvePendingTaskModel()
-    // Match /model: open immediately from the latest local config, then let a
-    // cloud sync refresh the catalog in place without blocking interaction.
-    deps.refreshConfigInfo()
-    deps.sessionHook.state('blocked')
-    st.overlay = {
-      kind: 'selector',
-      state: createTaskModelWindow(
-        st.configInfo,
-        deps.agent.model,
-        request.preferredSpec,
-        request.preferredThinkingLevel,
-        request.note,
-      ),
-    }
-    deps.freezeTerminalTitle('?')
-    deps.renderer.requestRender()
-    void deps.syncCloudNow(true)
-    return new Promise(resolve => { st.pendingTaskModel = resolve })
-  }
-
   /** Resolve any awaiting ask-user overlay as cancelled. Safe to call
    *  on every teardown path (interrupt, cancel, overlay close, re-present) so a
    *  suspended host-tool dispatch never strands the run loop. */
@@ -173,5 +133,5 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
     }
   }
 
-  return { answerRequest, collectAskUserAnswers, handleAskKey, presentAskQuestions, presentTaskModelPicker, resolvePendingAsk, resolvePendingTaskModel }
+  return { answerRequest, collectAskUserAnswers, handleAskKey, presentAskQuestions, resolvePendingAsk }
 }

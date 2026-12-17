@@ -1,7 +1,6 @@
 import { tabAction } from '../app/composer/input-action.js'
 import type { SuggestController } from './suggest.js'
 import type { PendingImages } from '../app/composer/pending-images.js'
-import type { TaskSession } from '../../features/task/session.js'
 import { isBackgroundPanelShortcut } from '../app/background/background-panel.js'
 import { blurActiveItems, decideActiveItemsKey, reconcileActiveItemsNav } from '../app/background/active-items.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
@@ -63,7 +62,6 @@ export interface KeysDeps {
   readonly submit: SubmitController
   readonly suggestionInput: { handle(event: { type: string; }): boolean; }
   readonly suggestions: PromptSuggestion
-  readonly taskSession: TaskSession
   readonly terminal: import('./terminal.js').TerminalController
   readonly withDraftImages: (submit: () => void) => void
 }
@@ -400,18 +398,12 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         const closesCommandWindow = st.focusedCommandWindowGeneration !== null
           && st.overlay.kind === 'selector'
           && isCommandSelector(st.overlay.state)
-        // Ask and task-model overlays froze the tab title on a '?'. Every way
-        // of leaving them must release it, or the glyph outlives the prompt and
-        // no later overlay or run can repaint the title.
+        // Ask overlays froze the tab title on a '?'. Every way of leaving them
+        // must release it, or the glyph outlives the prompt and no later
+        // overlay or run can repaint the title.
         if (st.overlay.kind === 'ask-user') {
           deps.asks.resolvePendingAsk()
           deps.idle.unfreezeTerminalTitle()
-        }
-        if (st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.taskModel) {
-          deps.asks.resolvePendingTaskModel()
-        }
-        if (st.overlay.kind === 'selector' && st.overlay.state.owner === SELECTOR_OWNER.task) {
-          deps.taskSession.invalidate()
         }
         deps.sessionCtl.invalidateExplicitResumeSelector()
         st.overlay = { kind: 'none' }

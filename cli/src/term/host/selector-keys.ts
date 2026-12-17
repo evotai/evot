@@ -1,14 +1,10 @@
 import type { SandboxList } from '../../features/sandbox/list.js'
-import { formatModelOptionLabel, selectModelOption } from '../../features/models/options.js'
-import type { TaskSession } from '../../features/task/session.js'
-import { TASK_RUNTIME_DEFAULT_MODEL } from '../../features/task/types.js'
 import type { Agent, SessionMeta } from '../../native/index.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
 import type { createQueueEdit } from '../app/queue/queue-edit.js'
 import { handleSelectorControl } from '../app/selector/selector-control.js'
 import type { ResumeSessionCache } from '../app/session/resume-cache.js'
 import { saveSessionRename } from '../app/session/session-rename.js'
-import type { AskController } from './ask.js'
 import type { CloudController } from './cloud.js'
 import type { CommandWindowController } from './command-window.js'
 import type { ComposerController } from './composer.js'
@@ -25,7 +21,6 @@ import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface SelectorKeysDeps {
   readonly agent: Agent
-  readonly asks: AskController
   readonly cloudCtl: CloudController
   readonly cloudSessions: CloudSessionSync
   readonly commandWindow: CommandWindowController
@@ -38,7 +33,6 @@ export interface SelectorKeysDeps {
   readonly resumeCache: ResumeSessionCache
   readonly scrollback: ScrollbackController
   readonly sessionCtl: SessionController
-  readonly taskSession: TaskSession
 }
 
 export interface SelectorKeysController {
@@ -51,10 +45,6 @@ export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDe
     if (st.overlay.kind !== 'selector') return
     if (st.overlay.state.owner === SELECTOR_OWNER.sandbox) {
       void deps.sandboxList.key(event)
-      return
-    }
-    if (st.overlay.state.owner === SELECTOR_OWNER.task) {
-      void deps.taskSession.handleKey(event)
       return
     }
     const action = handleSelectorControl(st.overlay.state, event, deps.renderer.termCols, deps.renderer.termRows,
@@ -93,24 +83,6 @@ export function createSelectorKeysController(st: ReplState, deps: SelectorKeysDe
         deps.sessionCtl.resumeSession({ session_id: action.sessionId } as SessionMeta).then(() => deps.renderer.requestRender())
         deps.renderer.requestRender()
         return
-      case 'select-task-model': {
-        const selected = action.spec === TASK_RUNTIME_DEFAULT_MODEL
-          ? undefined
-          : selectModelOption(st.configInfo, action.spec)
-        st.overlay = { kind: 'none' }
-        deps.asks.resolvePendingTaskModel({
-          spec: action.spec,
-          ...(action.thinkingLevel !== undefined ? { thinkingLevel: action.thinkingLevel } : {}),
-          ...(selected ? {
-            model: selected.model,
-            label: formatModelOptionLabel(selected),
-            group: selected.group_label ?? selected.provider,
-            defaultThinkingLevel: selected.thinking_level ?? '',
-          } : {}),
-        })
-        deps.renderer.requestRender()
-        return
-      }
       case 'pin-default-model':
         void deps.cloudCtl.pinDefaultModel(action.spec)
         return

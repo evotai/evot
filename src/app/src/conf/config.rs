@@ -13,7 +13,6 @@ use serde::Serialize;
 use crate::base::error::EvotError;
 use crate::base::error::Result;
 use crate::base::paths;
-use crate::conf::channels::FeishuChannelConfig;
 
 // ---------------------------------------------------------------------------
 // Protocol — determines which LLM provider implementation to use
@@ -765,6 +764,4 @@ pub fn default_config() -> Result<Config> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ChannelsConfig {
-    pub feishu: Option<FeishuChannelConfig>,
-}
+pub struct ChannelsConfig {}

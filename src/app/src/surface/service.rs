@@ -8,7 +8,7 @@ use crate::base::error::Result;
 use crate::conf::Config;
 
 /// Spawn every long-lived background task a running evot instance needs:
-/// inbound channels (feishu, telegram, ...) plus the scheduled-task dispatcher.
+/// inbound channels.
 ///
 /// Both the standalone server and the CLI's embedded server go through here, so
 /// runtime wiring cannot drift between the two entry points.
@@ -17,10 +17,7 @@ pub fn spawn_runtime_tasks(
     agent: Arc<Agent>,
     cancel: CancellationToken,
 ) -> Vec<JoinHandle<()>> {
-    vec![
-        super::gateway::supervisor::spawn(conf, agent.clone(), cancel.clone()),
-        crate::surface::automation::dispatcher::spawn(conf, agent, cancel),
-    ]
+    vec![super::gateway::supervisor::spawn(conf, agent, cancel)]
 }
 
 pub async fn start(conf: Config) -> Result<()> {

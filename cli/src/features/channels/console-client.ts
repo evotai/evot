@@ -1,9 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-
 /** Shared HTTP boundary for a local evot console. Credentials are entered in
- * the browser, never sent through this client's discovery/setup requests. */
+ * the browser, never sent through this client's discovery requests. */
 export async function consoleJson(address: string, path: string, body?: unknown): Promise<{ status: number; data: unknown }> {
   const url = new URL(path, address)
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
@@ -18,13 +14,6 @@ export async function consoleJson(address: string, path: string, body?: unknown)
     process.env[name] = entries.join(',')
   }
   const headers = new Headers()
-  // A missing file is normal for older consoles; a protected server never
-  // accepts the anonymous request. Never forward this credential on redirect.
-  try {
-    const password = await readFile(join(homedir(), '.evotai', `console-${url.hostname === '[::1]' ? 'v6-' : ''}${url.port || '80'}.token`), 'utf8')
-    if (!/^[a-f0-9]{32}$/.test(password)) throw Error('Invalid local console credential')
-    headers.set('authorization', `Basic ${Buffer.from(`evot:${password}`).toString('base64')}`)
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   if (body !== undefined) headers.set('content-type', 'application/json')
   const response = await fetch(url, {
     headers,
@@ -38,16 +27,14 @@ export async function consoleJson(address: string, path: string, body?: unknown)
 
 export interface ConsoleSnapshot {
   env_file_path: string
-  feishu: null | { app_id: string; app_secret_set?: boolean; default_chat_id?: string }
 }
 
 export async function inspectConsole(address: string): Promise<ConsoleSnapshot> {
-  const { status, data } = await consoleJson(address, '/api/channels/feishu')
+  const { status, data } = await consoleJson(address, '/api/models')
   if (status !== 200) throw new Error('The settings port is occupied but no evot console is available there.')
-  const snapshot = data as ConsoleSnapshot
-  if (typeof snapshot?.env_file_path !== 'string'
-    || !(snapshot.feishu === null || typeof snapshot.feishu?.app_id === 'string')) {
+  const snapshot = data as { env_file_path?: unknown; providers?: unknown }
+  if (typeof snapshot?.env_file_path !== 'string' || !Array.isArray(snapshot.providers)) {
     throw new Error('The settings port is occupied by a different service.')
   }
-  return snapshot
+  return { env_file_path: snapshot.env_file_path }
 }

@@ -4,8 +4,7 @@ import { hasNoModels, nextModelOption, noModelsNotice } from '../../features/mod
 import { createCommandOutput } from '../widgets/command-output.js'
 import type { SandboxList } from '../../features/sandbox/list.js'
 import type { AskController } from './ask.js'
-import type { TaskSession } from '../../features/task/session.js'
-import { type Agent, taskShareId } from '../../native/index.js'
+import type { Agent } from '../../native/index.js'
 import { buildPrivacyCard, type OutputLine } from '../../render/output.js'
 import { parsePrivacyStop } from '../../render/privacy-notice.js'
 import { type CloudSessionSync, describeShareResult, mergeRemoteSessions, shareAccess } from '../../session/cloud-sessions.js'
@@ -87,7 +86,6 @@ export interface SlashDeps {
   readonly sessionHook: SessionHook
   readonly suggestionContext: SuggestionContext
   readonly suggestions: PromptSuggestion
-  readonly taskSession: TaskSession
   readonly btw?: BtwController
 }
 
@@ -116,7 +114,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
     deps.suggestionContext.clear()
     deps.privacyFeed.forget(st.sessionId)
     deps.suggestions.cancel()
-    deps.taskSession.cancelFlow()
     deps.runCtl.abandonRun()
     deps.queueLifecycle.pause()
     deps.sessionHook.endSession('new_session')
@@ -323,20 +320,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         deps.scrollback.commitSystem('sys-btw', '  Usage: /btw <question> (runs a read-only side query without interrupting the active run)', 'system', true)
       } else {
         void deps.btw?.ask(args)
-      }
-    } else if (name === '/task') {
-      if (args === 'cancel') {
-        deps.scrollback.commitSystem('sys-task-cancel', deps.taskSession.cancelFlow()
-          ? '  Task edit cancelled · nothing was saved'
-          : '  No task edit in progress')
-      } else if (!args || args === 'list') {
-        deps.taskSession.open()
-      } else if (taskShareId(args) !== null) {
-        // A pasted share link is an import, not a request to interpret.
-        deps.scrollback.commitUserMessage(text.trim())
-        void deps.taskSession.import(args.trim())
-      } else {
-        deps.taskSession.create(text.trim(), args)
       }
     } else if (name === '/sandbox') {
       if (args === 'list') {

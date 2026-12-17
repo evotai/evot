@@ -17,15 +17,6 @@ pub(super) fn router() -> Router {
                 )))
             }),
         )
-        .route(
-            "/feishu",
-            get(|| async {
-                Html(include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/assets/console/ui/feishu.html"
-                )))
-            }),
-        )
         .route("/", get(|| async { Redirect::to("/models") }))
         .route(
             "/settings",
@@ -81,13 +72,6 @@ pub(super) fn router() -> Router {
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/assets/console/ui/models.js"
-            )),
-        ),
-        (
-            "/ui/feishu.js",
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/assets/console/ui/feishu.js"
             )),
         ),
     ] {

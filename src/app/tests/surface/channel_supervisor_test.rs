@@ -138,26 +138,3 @@ async fn dropping_supervisor_cancels_children() -> TestResult {
     tokio::time::timeout(Duration::from_secs(1), child.cancelled()).await?;
     Ok(())
 }
-
-#[test]
-fn feishu_transport_revision_includes_secret_rotation_not_delivery_defaults() {
-    use evot::conf::channels::FeishuChannelConfig;
-    use evot::surface::gateway::channels::feishu::registration::revision;
-    let config = FeishuChannelConfig {
-        app_id: "test_app".into(),
-        app_secret: "test_secret".into(),
-        mention_only: true,
-        allow_from: vec![],
-        default_chat_id: String::new(),
-    };
-    let original = revision(&config);
-    let mut changed = config.clone();
-    changed.app_secret = "rotated_test_secret".into();
-    assert_ne!(revision(&changed), original);
-    changed = config.clone();
-    changed.allow_from.push("sender".into());
-    assert_ne!(revision(&changed), original);
-    changed = config;
-    changed.default_chat_id = "oc_default".into();
-    assert_eq!(revision(&changed), original);
-}

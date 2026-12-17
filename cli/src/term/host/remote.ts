@@ -409,7 +409,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     try { return profile().scope } catch { return null }
   }
   function windowStatus(): Pick<SessionBadge, 'phase' | 'runState'> {
-    if ((st.pendingAsk && st.overlay.kind === 'ask-user') || st.pendingTaskModel) return { phase: 'input' }
+    if (st.pendingAsk && st.overlay.kind === 'ask-user') return { phase: 'input' }
     // Use the TUI's own run classification, without loading a transcript, spinner
     // label, task title or tool arguments for any of the windows in the list.
     const { kind } = resolveRunInteraction(deps.runCtl.runInteractionInput())
@@ -545,7 +545,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     st.remoteParkTimer.unref?.()
   }
   function locallyIdle() {
-    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.pendingAsk && !st.pendingTaskModel
+    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.pendingAsk
       && !st.pendingQueue.entries.length && !st.pendingQueue.blocked && !st.queueDispatchId && !st.pendingEnqueue && !st.queueEditState
       && !deps.pendingImages.awaiting && !deps.pendingImages.size && !st.pendingModelHandoff
   }
