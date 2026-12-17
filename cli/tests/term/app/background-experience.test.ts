@@ -68,5 +68,5 @@ test('command clipping respects grapheme width and background details retain ful
   expect(clipDisplayText('👨‍👩‍👧‍👦 hello', 3)).toBe('👨‍👩‍👧‍👦…')
   const state = createBackgroundOutputState({ task_id: 't', command, cwd: '/tmp', output_path: '/tmp/out', status: 'running', elapsed_ms: 10, exit_code: null, output_file_truncated: false, stopped_by_user: false }, 'output')
   expect(formatLiveOutputView(state).join('\n')).toContain(command)
-  expect(state.body).toContain('Command')
+  expect(state.body[0]).toContain(`Command: ${command}`)
 })

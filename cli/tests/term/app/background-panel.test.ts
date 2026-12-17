@@ -2,6 +2,9 @@ import { describe, test, expect } from 'bun:test'
 import {
   BACKGROUND_PANEL_TITLE,
   PANEL_EMPTY_MESSAGE,
+  TASK_DETAIL_TITLE,
+  TASK_GROUP_AGENT,
+  TASK_GROUP_USER,
   backgroundPanelHints,
   createBackgroundOutputState,
   createBackgroundPanelState,
@@ -9,19 +12,20 @@ import {
   focusedPanelTarget,
   formatCommandLabel,
   formatElapsed,
+  formatTaskStatus,
   sanitizeTerminalOutput,
   formatPanelItems,
-  formatPanelSubtitle,
   formatStatusDetail,
   isBackgroundPanelShortcut,
   refreshBackgroundPanelState,
   shouldDownOpenPanel,
   awaitedTaskIds,
   formatPanelActivity,
+  taskStatusTone,
   WAITING_MARK,
 } from '../../../src/term/app/background/background-panel.js'
 import type { UIToolCall } from '../../../src/render/message-types.js'
-import { selectorDown } from '../../../src/ui/selector.js'
+import { selectorDown, selectorPage, selectorUp } from '../../../src/ui/selector.js'
 import type { BackgroundProcess } from '../../../src/native/index.js'
 
 function proc(overrides: Partial<BackgroundProcess> = {}): BackgroundProcess {
@@ -81,154 +85,132 @@ describe('formatCommandLabel', () => {
   })
 })
 
-describe('formatStatusDetail', () => {
-  test('a running task shows only its clock', () => {
-    expect(formatStatusDetail(proc())).toBe('running · 2s')
+describe('formatTaskStatus & taskStatusTone (agy parity)', () => {
+  test('matches agy CLI status wording and tones across task states', () => {
+    expect(formatTaskStatus(proc())).toBe('running')
+    expect(taskStatusTone(proc())).toBe('running')
+
+    // Shell commands ALWAYS show (exit N) in green on completion (exact agy parity).
+    expect(formatTaskStatus(proc({ status: 'completed', exit_code: 0 }))).toBe('completed (exit 0)')
+    expect(taskStatusTone(proc({ status: 'completed', exit_code: 0 }))).toBe('completed')
+
+    expect(formatTaskStatus(proc({ status: 'completed', exit_code: 101 }))).toBe('completed (exit 101)')
+    expect(taskStatusTone(proc({ status: 'completed', exit_code: 101 }))).toBe('completed')
+
+    expect(formatTaskStatus(proc({ status: 'failed', exit_code: 7 }))).toBe('completed (exit 7)')
+    expect(taskStatusTone(proc({ status: 'failed', exit_code: 7 }))).toBe('completed')
+
+    // Only execution/spawn errors without a normal exit code render red `failed`.
+    expect(formatTaskStatus(proc({ status: 'failed', exit_code: null }))).toBe('failed')
+    expect(taskStatusTone(proc({ status: 'failed', exit_code: null }))).toBe('failed')
+
+    // Timers and crons never display an exit code.
+    expect(formatTaskStatus(proc({ kind: 'timer', command: '6m timer', status: 'completed', exit_code: null }))).toBe('completed')
+    expect(taskStatusTone(proc({ kind: 'timer', command: '6m timer', status: 'completed', exit_code: null }))).toBe('completed')
+
+    expect(formatTaskStatus(proc({ status: 'killed' }))).toBe('cancelled')
+    expect(formatTaskStatus(proc({ status: 'killed', stopped_by_user: true }))).toBe('cancelled')
+    expect(taskStatusTone(proc({ status: 'killed' }))).toBe('cancelled')
+
+    expect(formatStatusDetail(proc())).toBe('running')
   })
 
-  test('a clean exit reports the code and elapsed time', () => {
-    expect(formatStatusDetail(proc({ status: 'completed', exit_code: 0 })))
-      .toBe('exit 0 · 2s')
-  })
-
-  test('a failure is named, not just numbered', () => {
-    expect(formatStatusDetail(proc({ status: 'failed', exit_code: 7 })))
-      .toBe('failed · exit 7 · 2s')
-  })
-
-  test('a model-initiated stop reads as stopped rather than killed', () => {
-    expect(formatStatusDetail(proc({ status: 'killed' }))).toBe('stopped · 2s')
-  })
-
-  test('a user cancellation is named as such, matching the task cards', () => {
-    // The panel and the tool cards must not spell the same outcome two ways.
-    expect(formatStatusDetail(proc({ status: 'killed', stopped_by_user: true })))
-      .toBe('cancelled by user · 2s')
-  })
-})
-
-describe('formatPanelSubtitle', () => {
-  test('an empty list has no subtitle, since the body states the empty case', () => {
-    // Saying it twice, two rows apart, reads as two separate statements.
-    expect(formatPanelSubtitle([])).toBeUndefined()
-  })
-
-  test('live tasks are counted as running', () => {
-    expect(formatPanelSubtitle([proc(), proc({ task_id: 'b' })])).toBe('2 running')
-    expect(formatPanelSubtitle([proc()])).toBe('1 running')
-  })
-
-  test('mixed lists report both running and recent counts', () => {
-    const subtitle = formatPanelSubtitle([
-      proc(),
-      proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'c', status: 'failed', exit_code: 1 }),
-    ])
-    expect(subtitle).toBe('1 running · 2 recent')
-  })
-
-  test('a list with only finished work reports the recent count', () => {
-    expect(formatPanelSubtitle([proc({ status: 'completed', exit_code: 0 })]))
-      .toBe('1 recent')
+  test('preserves live schedule countdowns and shell daemon / waiting states', () => {
+    const now = 1_700_000_000_000
+    expect(formatTaskStatus(proc({ is_daemon: true }), now)).toBe('daemon')
+    expect(formatTaskStatus(proc({ waiting_for_input: 'Continue?' }), now)).toBe('waiting for input')
+    expect(taskStatusTone(proc({ waiting_for_input: 'Continue?' }))).toBe('warn')
+    expect(formatTaskStatus(proc({ kind: 'timer', next_fire_at_ms: now + 90_000 }), now)).toBe('running · in 1m 30s')
+    expect(formatTaskStatus(proc({ kind: 'cron', is_daemon: true, next_fire_at_ms: now + 125_000 }), now)).toBe('daemon · next in 2m 5s')
   })
 })
 
 describe('formatPanelItems', () => {
-  test('rows carry the command, a status column and the task id', () => {
-    const items = formatPanelItems([proc({ command: 'bun run dev' })])
-    expect(items).toHaveLength(1)
-    expect(items[0]!.label).toBe('bun run dev')
-    // A command title already is the command: no second column repeats it.
-    expect(items[0]!.detail).toBeUndefined()
-    expect(items[0]!.status).toEqual({ text: 'running · 2s', tone: 'muted' })
-    expect(items[0]!.id).toBe('028deb34-db80-401f-8c65-7b13f92efb36')
+  test('groups tasks into User Backgrounded and Agent Backgrounded, newest first', () => {
+    const items = formatPanelItems([
+      proc({ task_id: 'a-old', origin: 'agent', started_at_ms: 1_700_000_001_000, command: 'agent old' }),
+      proc({ task_id: 'u-old', origin: 'user', started_at_ms: 1_700_000_002_000, command: 'user old' }),
+      proc({ task_id: 'a-new', origin: 'agent', started_at_ms: 1_700_000_005_000, command: 'agent new', status: 'completed', exit_code: 0 }),
+      proc({ task_id: 'u-new', origin: 'user', started_at_ms: 1_700_000_004_000, command: 'user new' }),
+    ])
+    expect(items.filter(item => item.header).map(item => item.label)).toEqual([TASK_GROUP_USER, TASK_GROUP_AGENT])
+    expect(items.filter(item => !item.header).map(item => item.id)).toEqual(['u-new', 'u-old', 'a-new', 'a-old'])
   })
 
-  test('the full command stays searchable even when the row is truncated', () => {
+  test('emits only non-empty group headers and populates structured taskRow fields', () => {
+    const items = formatPanelItems([proc({ command: 'bun run dev', origin: 'agent' })])
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ label: TASK_GROUP_AGENT, header: true, focusable: false })
+    expect(items[1]!.id).toBe('028deb34-db80-401f-8c65-7b13f92efb36')
+    expect(items[1]!.taskRow).toMatchObject({
+      command: 'bun run dev',
+      statusText: 'running',
+      statusTone: 'running',
+      running: true,
+      origin: 'agent',
+    })
+  })
+
+  test('aligns missing clocks to 10 spaces when any row has a timestamp', () => {
+    const items = formatPanelItems([
+      proc({ task_id: 'with-clock', started_at_ms: new Date(2026, 3, 17, 14, 32, 5).getTime() }),
+      proc({ task_id: 'no-clock' }),
+    ])
+    const rows = items.filter(item => !item.header)
+    expect(rows[0]!.taskRow?.clock).toBe('[14:32:05]')
+    expect(rows[1]!.taskRow?.clock).toBe('          ')
+  })
+
+  test('dismissed ids are excluded from the listing', () => {
+    const items = formatPanelItems(
+      [proc({ task_id: 'a' }), proc({ task_id: 'b' })],
+      [],
+      new Set(['a']),
+    )
+    expect(items.filter(item => !item.header).map(item => item.id)).toEqual(['b'])
+  })
+
+  test('the full command stays searchable even when the row label is clipped', () => {
     const long = `bun run dev ${'arg '.repeat(40)}--hot`
     const items = formatPanelItems([proc({ command: long })])
-    expect(items[0]!.label).not.toContain('--hot')
-    expect(items[0]!.searchText).toContain('--hot')
+    const row = items.find(item => !item.header)!
+    expect(row.label).not.toContain('--hot')
+    expect(row.searchText).toContain('--hot')
+    expect(row.taskRow?.command).toContain('--hot')
   })
 
   test('foreground tasks are listed too, since the panel is the whole picture', () => {
-    // The footer count excludes them to avoid double-reporting a visible tool
-    // card, but hiding them from the panel would make the list look wrong.
     const items = formatPanelItems([proc({ status: 'running_foreground' })])
-    expect(items).toHaveLength(1)
+    expect(items.filter(item => !item.header)).toHaveLength(1)
   })
 
-  test('a single group carries no heading', () => {
-    // With only running shells on screen, a "Shells" label restates the title.
-    const items = formatPanelItems([proc(), proc({ task_id: 'b' })])
-    expect(items.some(item => item.header)).toBe(false)
-  })
-
-  test('a mixed list groups running tasks ahead of recent finished tasks', () => {
-    const items = formatPanelItems([
-      proc({ task_id: 'a' }),
-      proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'c', status: 'failed', exit_code: 1 }),
-      proc({ task_id: 'd', status: 'killed' }),
-      proc({ task_id: 'e', status: 'running_foreground' }),
-    ])
-    expect(items.filter(item => item.header).map(item => item.label)).toEqual(['Running', 'Recent'])
-    expect(items.filter(item => !item.header).map(item => item.id)).toEqual(['a', 'e', 'b', 'c', 'd'])
-  })
-
-  test('terminal statuses alone render under a Recent heading', () => {
-    const items = formatPanelItems([
-      proc({ task_id: 'a', status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'b', status: 'failed', exit_code: 1 }),
-      proc({ task_id: 'c', status: 'killed' }),
-    ])
-    expect(items[0]?.header).toBe(true)
-    expect(items[0]?.label).toBe('Recent')
-    expect(items.filter(item => !item.header).map(item => item.id)).toEqual(['a', 'b', 'c'])
-  })
-
-  test('live work always appears before recent finished work regardless of input order', () => {
-    const items = formatPanelItems([
-      proc({ task_id: 'done', status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'live' }),
-    ])
-    const ids = items.filter(item => !item.header).map(item => item.id)
-    expect(ids).toEqual(['live', 'done'])
-  })
-
-  test('a running row advertises stop, a finished row does not', () => {
+  test('both live and finished rows carry the static agy Tasks hint set', () => {
     const items = formatPanelItems([
       proc({ task_id: 'a' }),
       proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
     ])
     const hintFor = (id: string) =>
       (items.find(item => item.id === id)?.hints ?? []).map(hint => hint.action)
-    expect(hintFor('a')).toContain('stop')
-    expect(hintFor('b')).not.toContain('stop')
+    expect(hintFor('a')).toEqual(['Navigate', 'Page', 'View output', 'Kill Task', 'Remove Task From List'])
+    expect(hintFor('b')).toEqual(['Navigate', 'Page', 'View output', 'Kill Task', 'Remove Task From List'])
   })
 })
 
 describe('backgroundPanelHints', () => {
-  test('an empty panel offers only close', () => {
-    // Nothing to select, view or stop, so every other key would be a dead end.
-    expect(backgroundPanelHints(null, 0).map(hint => hint.action)).toEqual(['close'])
+  test('an empty panel offers only Cancel', () => {
+    expect(backgroundPanelHints(null, 0).map(hint => hint.action)).toEqual(['Cancel'])
   })
 
-  test('a focused running task offers select, view and stop', () => {
+  test('a focused task offers exact agy TasksModel.KeyboardHints actions', () => {
     expect(backgroundPanelHints({ id: 'a', live: true }, 1).map(hint => hint.action))
-      .toEqual(['select', 'view output', 'stop', 'close'])
-  })
-
-  test('a finished task keeps view but drops stop', () => {
+      .toEqual(['Navigate', 'Page', 'View output', 'Kill Task', 'Remove Task From List'])
     expect(backgroundPanelHints({ id: 'a', live: false }, 0).map(hint => hint.action))
-      .toEqual(['select', 'view output', 'close'])
+      .toEqual(['Navigate', 'Page', 'View output', 'Kill Task', 'Remove Task From List'])
   })
 
-  test('stop all appears only once it differs from stop', () => {
-    const one = backgroundPanelHints({ id: 'a', live: true }, 1).map(hint => hint.action)
-    const two = backgroundPanelHints({ id: 'a', live: true }, 2).map(hint => hint.action)
-    expect(one).not.toContain('stop all')
-    expect(two).toContain('stop all')
+  test('a live schedule task adds Run now alongside agy hints', () => {
+    expect(backgroundPanelHints({ id: 't', live: true, kind: 'timer' }, 1).map(hint => hint.action))
+      .toEqual(['Navigate', 'Page', 'View output', 'Run now', 'Kill Task', 'Remove Task From List'])
   })
 })
 
@@ -242,80 +224,79 @@ describe('shouldDownOpenPanel', () => {
   })
 
   test('↓ does nothing when no background work is running', () => {
-    // The prompt is not advertising the gesture, so it must not fire.
     expect(shouldDownOpenPanel({ editorEmpty: true, running: 0 })).toBe(false)
   })
 })
 
-describe('createBackgroundPanelState', () => {
-  test('opens on the panel title with a count subtitle', () => {
-    const state = createBackgroundPanelState([proc()])
+describe('createBackgroundPanelState & navigation', () => {
+  test('opens on the Tasks title, skips leading group header, and enables circular navigation', () => {
+    const state = createBackgroundPanelState([proc({ task_id: 'a' }), proc({ task_id: 'b' })])
     expect(state.title).toBe(BACKGROUND_PANEL_TITLE)
-    expect(state.subtitle).toBe('1 running')
-    expect(state.focusIndex).toBe(0)
+    expect(state.focusIndex).toBe(1) // index 0 is Agent Backgrounded header
+    expect(state.circularNavigation).toBe(true)
+    expect(state.noFilter).toBe(true)
+
+    // Circular wrap around skipping headers.
+    const second = selectorDown(state)
+    expect(second.items[second.focusIndex]?.id).toBe('b')
+    const wrappedDown = selectorDown(second)
+    expect(wrappedDown.items[wrappedDown.focusIndex]?.id).toBe('a')
+    const wrappedUp = selectorUp(wrappedDown)
+    expect(wrappedUp.items[wrappedUp.focusIndex]?.id).toBe('b')
   })
 
-  test('an empty list still opens, so the panel can report having nothing', () => {
+  test('selectorPage jumps across groups while skipping section headers', () => {
+    const tasks = Array.from({ length: 6 }, (_, i) => proc({
+      task_id: `t-${i}`,
+      origin: i < 3 ? 'user' : 'agent',
+      started_at_ms: 1_700_000_000_000 + (10 - i) * 1000,
+    }))
+    const state = createBackgroundPanelState(tasks)
+    expect(state.items[state.focusIndex]?.id).toBe('t-0')
+    const pagedDown = selectorPage(state, 1, 3)
+    expect(pagedDown.items[pagedDown.focusIndex]?.id).toBe('t-3')
+    const pagedEnd = selectorPage(pagedDown, 1, 10)
+    expect(pagedEnd.items[pagedEnd.focusIndex]?.id).toBe('t-5')
+    const pagedTop = selectorPage(pagedEnd, -1, 10)
+    expect(pagedTop.items[pagedTop.focusIndex]?.id).toBe('t-0')
+  })
+
+  test('an empty list opens cleanly with agy empty message', () => {
     const state = createBackgroundPanelState([])
     expect(state.items).toHaveLength(0)
     expect(state.emptyMessage).toBe(PANEL_EMPTY_MESSAGE)
-    expect(state.subtitle).toBeUndefined()
-  })
-
-  test('the panel opts out of filtering, keeping bare letters for actions', () => {
-    expect(createBackgroundPanelState([proc()]).noFilter).toBe(true)
+    expect(state.emptyMessage).toBe('No background tasks.')
   })
 })
 
 describe('refreshBackgroundPanelState', () => {
   test('focus follows the task id rather than the row index', () => {
-    const first = proc({ task_id: 'a', command: 'first' })
-    const second = proc({ task_id: 'b', command: 'second' })
+    const first = proc({ task_id: 'a', command: 'first', started_at_ms: 2000 })
+    const second = proc({ task_id: 'b', command: 'second', started_at_ms: 1000 })
     const opened = selectorDown(createBackgroundPanelState([first, second]))
-    expect(opened.focusIndex).toBe(1)
+    expect(opened.items[opened.focusIndex]!.id).toBe('b')
 
-    // The first task disappears: focus must stay on 'b', now at index 0.
     const refreshed = refreshBackgroundPanelState(opened, [second])
-    expect(refreshed.focusIndex).toBe(0)
     expect(refreshed.items[refreshed.focusIndex]!.id).toBe('b')
   })
 
-  test('the last live task finishing moves it into Recent rather than wiping the panel', () => {
-    const opened = createBackgroundPanelState([proc({ task_id: 'a' })])
-    const refreshed = refreshBackgroundPanelState(
-      opened,
-      [proc({ task_id: 'a', status: 'completed', exit_code: 0 })],
-    )
-    expect(refreshed.subtitle).toBe('1 recent')
-    expect(refreshed.items[refreshed.focusIndex]?.id).toBe('a')
-  })
-
-  test('losing the focused task clamps onto a surviving row', () => {
-    const opened = selectorDown(createBackgroundPanelState([
-      proc({ task_id: 'a' }),
-      proc({ task_id: 'b' }),
-    ]))
-    const refreshed = refreshBackgroundPanelState(opened, [proc({ task_id: 'a' })])
-    expect(refreshed.focusIndex).toBe(0)
-  })
-
-  test('a finishing task before focus moves to Recent without changing the selected id', () => {
-    const a = proc({ task_id: 'a' })
-    const b = proc({ task_id: 'b' })
+  test('a finishing task stays in its origin group with updated status and preserves focus', () => {
+    const a = proc({ task_id: 'a', started_at_ms: 2000 })
+    const b = proc({ task_id: 'b', started_at_ms: 1000 })
     const opened = selectorDown(createBackgroundPanelState([a, b]))
-    const refreshed = refreshBackgroundPanelState(opened, [{ ...a, status: 'completed' }, b])
-    expect(refreshed.items.filter(item => !item.header).map(item => item.id)).toEqual(['b', 'a'])
-    expect(refreshed.items[refreshed.focusIndex]?.id).toBe('b')
-    expect(refreshed.subtitle).toBe('1 running · 1 recent')
-  })
-
-  test('a focused task finishing stays focused in Recent so the user does not lose their selection', () => {
-    const a = proc({ task_id: 'a' })
-    const b = proc({ task_id: 'b' })
-    const opened = selectorDown(createBackgroundPanelState([a, b]))
-    const refreshed = refreshBackgroundPanelState(opened, [a, { ...b, status: 'failed' }])
+    const refreshed = refreshBackgroundPanelState(opened, [{ ...a, status: 'completed', exit_code: 0 }, b])
     expect(refreshed.items.filter(item => !item.header).map(item => item.id)).toEqual(['a', 'b'])
     expect(refreshed.items[refreshed.focusIndex]?.id).toBe('b')
+    expect(refreshed.items.find(item => item.id === 'a')?.taskRow?.statusText).toBe('completed (exit 0)')
+  })
+
+  test('losing the focused task clamps onto a surviving focusable row, never a header', () => {
+    const opened = selectorDown(createBackgroundPanelState([
+      proc({ task_id: 'a', started_at_ms: 2000 }),
+      proc({ task_id: 'b', started_at_ms: 1000 }),
+    ]))
+    const refreshed = refreshBackgroundPanelState(opened, [proc({ task_id: 'a', started_at_ms: 2000 })])
+    expect(refreshed.items[refreshed.focusIndex]?.id).toBe('a')
   })
 
   test('an emptied list leaves focus in range', () => {
@@ -344,7 +325,7 @@ describe('focusedPanelTarget', () => {
       .toEqual({ id: 'a', live: true, kind: 'shell' })
   })
 
-  test('a finished task is inspectable but not a live stop target', () => {
+  test('a finished task is inspectable and removable but not a live kill target', () => {
     const done = proc({ task_id: 'a', status: 'completed', exit_code: 0 })
     const state = createBackgroundPanelState([done])
     expect(focusedPanelTarget(state, [done])).toEqual({ id: 'a', live: false, kind: 'shell' })
@@ -355,7 +336,7 @@ describe('focusedPanelTarget', () => {
   })
 })
 
-describe('decideBackgroundPanelAction', () => {
+describe('decideBackgroundPanelAction (agy keybinding parity)', () => {
   const live = { id: 'a', live: true }
   const done = { id: 'a', live: false }
 
@@ -368,42 +349,65 @@ describe('decideBackgroundPanelAction', () => {
       .toEqual({ kind: 'view', taskId: 'a' })
   })
 
-  test('x stops a live task', () => {
-    expect(decideBackgroundPanelAction({ type: 'char', char: 'x' }, live))
-      .toEqual({ kind: 'stop', taskId: 'a' })
-  })
-
-  test('x on a finished task does nothing rather than erroring', () => {
-    // Its process is already gone, so there is nothing to signal.
-    expect(decideBackgroundPanelAction({ type: 'char', char: 'x' }, done))
+  test('k kills a live task and is a no-op on a finished task', () => {
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'k' }, live))
+      .toEqual({ kind: 'kill', taskId: 'a' })
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'k' }, done))
       .toEqual({ kind: 'none' })
   })
 
+  test('x removes any focused task (live or finished)', () => {
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'x' }, live))
+      .toEqual({ kind: 'remove', taskId: 'a' })
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'x' }, done))
+      .toEqual({ kind: 'remove', taskId: 'a' })
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'x' }, null))
+      .toEqual({ kind: 'none' })
+  })
+
+  test('left/right and page-up/page-down page the list', () => {
+    expect(decideBackgroundPanelAction({ type: 'left' }, live)).toEqual({ kind: 'page', direction: -1 })
+    expect(decideBackgroundPanelAction({ type: 'page-up' }, live)).toEqual({ kind: 'page', direction: -1 })
+    expect(decideBackgroundPanelAction({ type: 'right' }, live)).toEqual({ kind: 'page', direction: 1 })
+    expect(decideBackgroundPanelAction({ type: 'page-down' }, live)).toEqual({ kind: 'page', direction: 1 })
+  })
+
   test('shift+X stops everything in both terminal encodings', () => {
-    // Kitty reports a lowercased shift-char; legacy terminals send bare 'X'.
     expect(decideBackgroundPanelAction({ type: 'shift-char', char: 'x' }, live))
       .toEqual({ kind: 'stop-all' })
     expect(decideBackgroundPanelAction({ type: 'char', char: 'X' }, live))
       .toEqual({ kind: 'stop-all' })
   })
 
-  test('stop-all works with nothing focused, so an empty panel is harmless', () => {
-    expect(decideBackgroundPanelAction({ type: 'char', char: 'X' }, null))
-      .toEqual({ kind: 'stop-all' })
-  })
-
-  test('enter with nothing focused is inert', () => {
-    expect(decideBackgroundPanelAction({ type: 'enter' }, null)).toEqual({ kind: 'none' })
-  })
-
-  test('navigation keys are left to the shared selector logic', () => {
+  test('up/down navigation is left to the shared selector logic', () => {
     expect(decideBackgroundPanelAction({ type: 'up' }, live)).toEqual({ kind: 'none' })
     expect(decideBackgroundPanelAction({ type: 'down' }, live)).toEqual({ kind: 'none' })
   })
 
-  test('other letters do not trigger destructive actions', () => {
-    expect(decideBackgroundPanelAction({ type: 'char', char: 'k' }, live))
+  test('unrelated letters do not trigger actions', () => {
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'd' }, live))
       .toEqual({ kind: 'none' })
+  })
+})
+
+describe('createBackgroundOutputState (Task Details parity)', () => {
+  test('builds aligned Command, Status, Type, Started metadata and Output section', () => {
+    const state = createBackgroundOutputState(
+      proc({ origin: 'user', command: 'cargo test', started_at_ms: new Date(2026, 3, 17, 10, 30, 5).getTime() }),
+      '',
+      false,
+    )
+    expect(TASK_DETAIL_TITLE).toBe('Task Details')
+    expect(state.typeLabel).toBe('User')
+    expect(state.metaLines).toEqual([
+      'Command: cargo test',
+      'Status:  ● running',
+      'Type:    User',
+      'Started: 2026-04-17 10:30:05',
+    ])
+    expect(state.body).toContain('Output')
+    expect(state.body).toContain('(no output)')
+    expect(state.hints.map(h => h.action)).toEqual(['Scroll', 'Page', 'Kill Task', 'Go Back'])
   })
 })
 
@@ -417,45 +421,19 @@ describe('sanitizeTerminalOutput', () => {
   })
 })
 
+describe('awaited marker in /tasks', () => {
+  test('the awaited task carries the waiting marker in its status and follows refresh', () => {
+    const a = proc({ task_id: 'a', started_at_ms: 2000 })
+    const b = proc({ task_id: 'b', started_at_ms: 1000 })
+    const items = formatPanelItems([a, b], ['b'])
+    const rows = items.filter(item => !item.header)
+    expect(rows[0]!.taskRow?.statusText).toBe('running')
+    expect(rows[1]!.taskRow?.statusText).toBe(`running  ${WAITING_MARK}`)
 
-describe('task names and the waiting marker', () => {
-  test('a described task is titled by its description, the command follows dimmed', () => {
-    const [item] = formatPanelItems([proc({
-      command: 'cd /tmp && cargo fmt --all && cargo clippy -p databend-storages-common-cache',
-      description: 'clippy storages-common-cache',
-    })])
-    expect(item!.label).toBe('clippy storages-common-cache')
-    expect(item!.detail).toBe('cargo fmt --all && cargo clippy -p databend-storages-common-cache')
-  })
-
-  test('an undescribed task skips its setup to the command that runs', () => {
-    const [cd, assigned] = formatPanelItems([
-      proc({ task_id: 'a', command: 'cd /tmp && cargo clippy -p cache' }),
-      proc({ task_id: 'b', command: `S="-o BatchMode=yes -i $HOME/.ssh/id"; ssh $S db0 './run.sh'` }),
-    ])
-    expect(cd!.label).toBe('cargo clippy -p cache')
-    // A cd into the task's own cwd adds nothing.
-    expect(cd!.detail).toBeUndefined()
-    expect(assigned!.label).toBe(`ssh $S db0 './run.sh'`)
-  })
-
-  test('a cd into another directory is shown beside the title', () => {
-    const [item] = formatPanelItems([proc({ cwd: '/work/repo', command: 'cd /srv/bench && ./run.sh' })])
-    expect(item!.label).toBe('./run.sh')
-    expect(item!.detail).toBe('in /srv/bench')
-  })
-
-  test('the awaited task carries the waiting marker in its status', () => {
-    const items = formatPanelItems([proc({ task_id: 'a' }), proc({ task_id: 'b' })], ['b'])
-    expect(items[0]!.status).toEqual({ text: 'running · 2s', tone: 'muted' })
-    expect(items[1]!.status).toEqual({ text: `running · 2s  ${WAITING_MARK}`, tone: 'active' })
-  })
-
-  test('the marker follows a refresh', () => {
-    const state = createBackgroundPanelState([proc({ task_id: 'a' })])
-    expect(state.items[0]!.status?.text).not.toContain(WAITING_MARK)
-    const next = refreshBackgroundPanelState(state, [proc({ task_id: 'a' })], ['a'])
-    expect(next.items[0]!.status?.text).toContain(WAITING_MARK)
+    const state = createBackgroundPanelState([a])
+    expect(state.items[1]!.taskRow?.statusText).not.toContain(WAITING_MARK)
+    const next = refreshBackgroundPanelState(state, [a], ['a'])
+    expect(next.items[1]!.taskRow?.statusText).toContain(WAITING_MARK)
   })
 })
 

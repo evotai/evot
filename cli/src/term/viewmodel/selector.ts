@@ -1,9 +1,14 @@
-import { backgroundOutputViewport, backgroundOutputWarnings, backgroundStatusMark, formatOutputPosition, NO_OUTPUT_YET, type BackgroundOutputState } from '../app/background/background-panel.js'
+import {
+  backgroundListBudget,
+  backgroundOutputViewport,
+  backgroundOutputWarnings,
+  DETAIL_DIVIDER_TOKEN,
+  formatOutputPosition,
+  NO_OUTPUT_YET,
+  TASK_DETAIL_TITLE,
+  type BackgroundOutputState,
+} from '../app/background/background-panel.js'
 import { buildSessionRenameLines } from './session-rename.js'
-import { buildOutputBlocks } from './output.js'
-import { cardHeadline, cardStatus, type OutputLine } from '../../render/output.js'
-import { shortTaskId } from '../../render/task-label.js'
-import { clipDisplayText } from '../../ui/format.js'
 import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
 import { wrapTextWithAnsi } from '../../ui/wrap.js'
 import { line, block, plain, dim, bold, colored, blocksToLines, styledLineToAnsi, type ViewBlock, type StyledSpan, type StyledLine } from './types.js'
@@ -15,10 +20,10 @@ import { scrollPreview } from './scroll-preview.js'
 import { confirmationHint } from './confirmation-hint.js'
 import { previewGeometry } from '../../ui/preview-scroll.js'
 import { splitPaneHints } from '../../ui/split-pane.js'
-import { buildBackgroundRow, buildRowWarning, buildSelectorHeader, buildSelectorRow } from './selector-row.js'
+import { buildBackgroundRow, buildRowWarning, buildSelectorHeader, buildSelectorRow, taskStatusSpan } from './selector-row.js'
 import { buildEffortCell, effortLabel, effortLevelHex, planEffortLayout } from './model-effort.js'
 import { buildBrowseSelectorLines } from './browse-selector.js'
-import { selectorColumns, selectorHints, selectorTitle, selectorSearch } from './selector-chrome.js'
+import { keyboardHintsBar, selectorColumns, selectorHints, selectorTitle, selectorSearch } from './selector-chrome.js'
 
 /** Render a selector in pi's editorContainer position, never as a modal. */
 export function buildSelectorRegionLines(
@@ -41,82 +46,156 @@ export function buildSelectorRegionLines(
     return ['', border, ...buildSkillSelectorLines(state, width, rows, active), border]
   }
   if (state.presentation === 'background-list') {
-    const budget = Math.max(1, Math.floor(rows) - 10)
-    const start = Math.min(state.scrollOffset, state.focusIndex)
-    const selected = state.items[state.focusIndex]
-    const visible: StyledLine[] = []
-    // Walk back from focus to fill the viewport, accounting for activity rows.
-    let first = state.focusIndex
-    let cost = 0
-    for (let i = Math.min(state.focusIndex, state.items.length - 1); i >= start; i--) {
-      const item = state.items[i]!
-      const height = item.activity ? 2 : 1
-      if (cost + height > budget && cost > 0) break
-      first = i
-      cost += height
-    }
-    for (let i = first; i < state.items.length && visible.length < budget; i++) {
-      const item = state.items[i]!
-      visible.push(item.header
-        ? buildSelectorHeader(item.label, item.headerCount)
-        : buildBackgroundRow(item, { highlighted: i === state.focusIndex, query: '' }, width))
-      if (item.activity && visible.length < budget) visible.push(line(dim(`    ↳ ${clipDisplayText(item.activity, Math.max(1, width - 6))}`)))
-    }
-    return ['', border,
-      styledLineToAnsi(selectorTitle(state.title, state.subtitle ?? `${state.items.length}`, width)),
-      ...(visible.length ? visible : [line(dim(state.emptyMessage ?? 'No tasks'))]).map(styledLineToAnsi),
-      ...selectorHints(selected?.hints ?? state.hints ?? [], width).map(styledLineToAnsi), border,
-    ].map(text => wrapTextWithAnsi(text, width)[0] ?? '')
+    const body = buildBackgroundListLines(state, width, rows)
+    return ['', border, ...body.map(styledLineToAnsi), '']
+      .map(text => wrapTextWithAnsi(text, width)[0] ?? '')
   }
   return ['', border, ...blocksToLines(buildSelectorBlocks(state, width, active, rows)), border]
 }
 
 /**
- * The live output view of one background task, in the editor region.
- *
- * Bounded detail: pinned header, a fixed-height body window, one position
- * line, one hint line. The body window is sized from the terminal, not from
- * the scroll position, so paging through earlier output never resizes the
- * overlay or moves the composer beneath it.
+ * Render the `/tasks` panel content matching agy CLI's `TasksModel.View`:
+ *   - Clean `Tasks` title
+ *   - `  No background tasks.` when empty
+ *   - `User Backgrounded` and `Agent Backgrounded` groups separated by a blank line
+ *   - Single-line rows (`> ● [HH:MM:SS] <command>   <status>`)
+ *   - Pagination indicator `  [start-end of total items]` on overflow
+ *   - Keyboard hints footer
+ */
+function buildBackgroundListLines(state: SelectorState, width: number, rows: number): StyledLine[] {
+  const selected = state.items[state.focusIndex]
+  const hints = selected?.hints ?? state.hints ?? []
+  const lines: StyledLine[] = [line(bold(truncateToWidth(state.title, width)))]
+
+  if (state.items.length === 0) {
+    lines.push(line(dim(`  ${state.emptyMessage ?? 'No background tasks.'}`)))
+    lines.push(line(plain('')))
+    lines.push(...keyboardHintsBar(hints, width))
+    return lines
+  }
+
+  // Flatten items + inter-group blank separators so windowing accounts for every row.
+  type FlatRow = { styled: StyledLine; itemIndex: number; taskOrdinal?: number }
+  const flat: FlatRow[] = []
+  let taskCount = 0
+  let focusFlatIndex = 0
+  let scrollFlatIndex = 0
+  let seenAny = false
+  for (let i = 0; i < state.items.length; i++) {
+    const item = state.items[i]!
+    if (item.header) {
+      if (seenAny) flat.push({ styled: line(plain('')), itemIndex: i })
+      if (i === state.scrollOffset) scrollFlatIndex = flat.length
+      flat.push({ styled: buildSelectorHeader(item.label, item.headerCount), itemIndex: i })
+      seenAny = true
+      continue
+    }
+    taskCount++
+    if (i === state.scrollOffset) scrollFlatIndex = flat.length
+    if (i === state.focusIndex) focusFlatIndex = flat.length
+    flat.push({
+      styled: buildBackgroundRow(item, { highlighted: i === state.focusIndex, query: '' }, width),
+      itemIndex: i,
+      taskOrdinal: taskCount,
+    })
+    seenAny = true
+  }
+
+  const budget = backgroundListBudget(rows)
+  const overflowing = flat.length > budget
+  const windowHeight = overflowing ? Math.max(1, budget - 1) : budget
+  let start = Math.max(0, Math.min(scrollFlatIndex, Math.max(0, flat.length - windowHeight)))
+  if (focusFlatIndex < start) start = focusFlatIndex
+  else if (focusFlatIndex >= start + windowHeight) start = focusFlatIndex - windowHeight + 1
+  // Include a leading group header directly above the first task in a group.
+  if (start > 0 && flat[start - 1]?.taskOrdinal === undefined && flat[start - 1]?.styled.spans.some(s => s.text.trim())) {
+    const isLeadingHeader = start === 1 || flat[start - 2]?.styled.spans.every(s => !s.text.trim())
+    if (isLeadingHeader && focusFlatIndex < start - 1 + windowHeight) start -= 1
+  }
+  const end = Math.min(flat.length, start + windowHeight)
+  const slice = flat.slice(start, end)
+  for (const row of slice) lines.push(row.styled)
+
+  const visibleOrdinals = slice.map(row => row.taskOrdinal).filter((n): n is number => n !== undefined)
+  if (visibleOrdinals.length > 0 && visibleOrdinals.length < taskCount) {
+    lines.push(line(dim(`  [${visibleOrdinals[0]}-${visibleOrdinals[visibleOrdinals.length - 1]} of ${taskCount} items]`)))
+  }
+
+  lines.push(line(plain('')))
+  lines.push(...keyboardHintsBar(hints, width))
+  return lines
+}
+
+const META_LABEL_PATTERN = /^(Command|Status|Type|Started|Fires|Cancel|Cron|Next|Runs):(\s*)(.*)$/
+
+function renderTaskDetailBodyLine(
+  text: string,
+  state: BackgroundOutputState,
+  indent: string,
+  width: number,
+  isSectionHeading: boolean,
+): StyledLine {
+  if (text === DETAIL_DIVIDER_TOKEN) {
+    return line(dim(`${indent}${'─'.repeat(Math.max(1, width - indent.length))}`))
+  }
+  if (isSectionHeading) {
+    return line(bold(`${indent}${text}`))
+  }
+  if (text.trim() === NO_OUTPUT_YET) {
+    return line(dim(`${indent}${NO_OUTPUT_YET}`))
+  }
+  const meta = META_LABEL_PATTERN.exec(text)
+  if (meta) {
+    const label = `${meta[1]}:${meta[2]}`
+    const value = meta[3] ?? ''
+    if (meta[1] === 'Status') {
+      return line(dim(`${indent}${label}`), taskStatusSpan(value, state.statusTone))
+    }
+    return line(dim(`${indent}${label}`), plain(value))
+  }
+  return line(plain(`${indent}${text}`))
+}
+
+/**
+ * The live Task Details view of one background task, matching agy CLI's
+ * `TaskDetailModel` (`task_detail.go`):
+ *   - Bold `Task Details` header (carries live `● <status>` when scrolled down)
+ *   - Aligned 9-char metadata (`Command:`, `Status:  ● ...`, `Type:`, `Started:`)
+ *   - Full-width dim `─` divider + bold `Output` (or `Wakeup prompt`)
+ *   - Scrollable output lines or dim `(no output)`
+ *   - Fixed-height viewport so scrolling never shifts the composer beneath it
  */
 export function buildBackgroundOutputRegionLines(state: BackgroundOutputState, columns: number, rows = 24): string[] {
   const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80
   const border = styledLineToAnsi(line(dim('─'.repeat(width))))
-  // List rows summarize commands; detail views show the full command in the
-  // scrollable body exactly once. Keep task identity pinned instead.
-  const mark = backgroundStatusMark(state.status)
-  const tail = ` · ${state.statusDetail}`
-  const status: OutputLine = mark === '●' || mark === '✓' || mark === '✗'
-    ? cardStatus('background-status', mark, tail)
-    : { id: 'background-status', kind: 'tool', text: `  ${mark}${tail}` }
-  const headline = state.kind === 'timer'
-    ? cardHeadline('background-title', '◷', `Scheduled timer · ${shortTaskId(state.taskId)}`)
-    : state.kind === 'cron'
-      ? cardHeadline('background-title', '◷', `Scheduled cron · ${shortTaskId(state.taskId)}`)
-      : cardHeadline('background-title', '⌘', `Background task · ${shortTaskId(state.taskId)}`)
-  const header = [
-    ...buildOutputBlocks([
-      headline,
-      status,
-    ], { columns: width }).flatMap(block => block.lines).map(styledLineToAnsi),
-    ...state.metaLines.map(text => styledLineToAnsi(line(dim(clipDisplayText(`  ${text}`, width))))),
-    ...backgroundOutputWarnings(state).map(text => styledLineToAnsi(line(colored(clipDisplayText(text, width), 'yellow')))),
-  ]
   const viewport = backgroundOutputViewport(state, width, rows)
   const indent = width > 2 ? '  ' : ''
-  const visible = viewport.body.slice(viewport.start, viewport.end)
+
+  const titleLine = viewport.start > 0
+    ? line(bold(TASK_DETAIL_TITLE), plain('  '), taskStatusSpan(`● ${state.statusDetail}`, state.statusTone))
+    : line(bold(TASK_DETAIL_TITLE))
+
+  const header = [
+    styledLineToAnsi(titleLine),
+    ...backgroundOutputWarnings(state).map(text => styledLineToAnsi(line(colored(truncateToWidth(text, width), 'yellow')))),
+  ]
+
+  const dividerIndex = viewport.body.indexOf(DETAIL_DIVIDER_TOKEN)
+  const sectionHeadingIndex = dividerIndex >= 0 ? dividerIndex + 1 : -1
+
+  const visible = viewport.body.slice(viewport.start, viewport.end).map((text, offset) => {
+    const absIndex = viewport.start + offset
+    return styledLineToAnsi(renderTaskDetailBodyLine(text, state, indent, width, absIndex === sectionHeadingIndex))
+  })
+
   const lines = [
     ...header,
-    ...visible.map(text => {
-      if (text.trim() === NO_OUTPUT_YET) {
-        return styledLineToAnsi(line(dim('  ↳ No stdout/stderr received yet')))
-      }
-      return styledLineToAnsi(line(plain(`${indent}${text}`)))
-    }),
+    ...visible,
     styledLineToAnsi(line(dim(formatOutputPosition(viewport)))),
-    ...selectorHints(state.hints, width).map(styledLineToAnsi),
+    '',
+    ...keyboardHintsBar(state.hints, width).map(styledLineToAnsi),
   ].map(text => wrapTextWithAnsi(text, width)[0] ?? '')
-  return ['', border, ...lines, border]
+  return ['', border, ...lines, '']
 }
 
 /** Mirrors pi's ModelSelectorComponent hierarchy and line geometry. */
@@ -310,6 +389,10 @@ export function buildSelectorBlocks(
   active = true,
   rows = 24,
 ): ViewBlock[] {
+  if (state.presentation === 'background-list') {
+    const width = Math.max(1, finiteSize(columns, 80) - 1)
+    return [block(buildBackgroundListLines(state, width, rows), 1)]
+  }
   const selectable = (items: SelectorItem[]) => items.filter(i => !i.header).length
   const countLabel = `${selectable(state.items)}${state.query ? ` of ${selectable(state.allItems)}` : ''}`
   const lines: StyledLine[] = [

@@ -12,7 +12,7 @@ import type { RemotePresence } from '../../features/remote/presence.js'
 import { confirmationHint } from './confirmation-hint.js'
 import { line, block, plain, dim, colored, type ViewBlock, type StyledLine, type StyledSpan } from './types.js'
 import { finiteSize, spansWidth, truncateTailToWidth, truncateToWidth } from './width.js'
-import { backgroundChipLabel, BACKGROUND_PANEL_HINT_CHORD } from '../app/background/background-panel.js'
+import { backgroundChipLabel, BACKGROUND_PANEL_HINT_CHORD, tasksBadgeLabel } from '../app/background/background-panel.js'
 import { createActiveItemsNavState, type ActiveItem, type ActiveItemsNavState } from '../app/background/active-items.js'
 import { buildActiveItemsBlocks } from './active-items.js'
 import { FORK_GLYPH, formatForkTrail } from './fork-trail.js'
@@ -191,6 +191,15 @@ function buildBackgroundChip(
 }
 
 
+function tasksStatus(count: number, mode: 'full' | 'short' | false, columns: number): StyledSpan[] {
+  if (count <= 0 || !mode) return []
+  const label = tasksBadgeLabel(count)
+  const suffix = ' · /tasks'
+  const room = columns - 3
+  if (mode === 'full' && stringWidth(label + suffix) <= room) return [runtime(label), dim(suffix)]
+  return stringWidth(label) <= room ? [runtime(label)] : []
+}
+
 function remoteStatus(presence: RemotePresence | undefined, columns: number): StyledSpan[] {
   if (!presence) return []
   const { phone, tablet, desktop, unknown } = presence
@@ -232,6 +241,7 @@ function buildFooter(input: PromptFooterVM, columns: number, modeShownAbove: boo
 type FooterContextDetail = 'full' | 'compact' | 'hidden'
 
 interface FooterLayout {
+  tasks: 'full' | 'short' | false
   dashboard: 'full' | 'port' | false
   context: FooterContextDetail
   branch: boolean
@@ -242,14 +252,15 @@ interface FooterLayout {
 
 /** Widest first: the first entry that fits wins, so detail sheds in this order. */
 const FOOTER_LAYOUTS: FooterLayout[] = [
-  { dashboard: 'full', context: 'full', branch: true, thinking: true, model: true, truncateCwd: false },
-  { dashboard: 'port', context: 'full', branch: true, thinking: true, model: true, truncateCwd: false },
-  { dashboard: 'port', context: 'compact', branch: true, thinking: true, model: true, truncateCwd: false },
-  { dashboard: 'port', context: 'compact', branch: false, thinking: true, model: true, truncateCwd: true },
-  { dashboard: 'port', context: 'hidden', branch: false, thinking: true, model: true, truncateCwd: true },
-  { dashboard: 'port', context: 'hidden', branch: false, thinking: false, model: true, truncateCwd: true },
-  { dashboard: 'port', context: 'hidden', branch: false, thinking: false, model: false, truncateCwd: true },
-  { dashboard: false, context: 'hidden', branch: false, thinking: false, model: false, truncateCwd: true },
+  { tasks: 'full', dashboard: 'full', context: 'full', branch: true, thinking: true, model: true, truncateCwd: false },
+  { tasks: 'full', dashboard: 'port', context: 'full', branch: true, thinking: true, model: true, truncateCwd: false },
+  { tasks: 'full', dashboard: 'port', context: 'compact', branch: true, thinking: true, model: true, truncateCwd: false },
+  { tasks: 'full', dashboard: 'port', context: 'compact', branch: false, thinking: true, model: true, truncateCwd: true },
+  { tasks: 'short', dashboard: 'port', context: 'hidden', branch: false, thinking: true, model: true, truncateCwd: true },
+  { tasks: 'short', dashboard: 'port', context: 'hidden', branch: false, thinking: false, model: true, truncateCwd: true },
+  { tasks: 'short', dashboard: 'port', context: 'hidden', branch: false, thinking: false, model: false, truncateCwd: true },
+  { tasks: 'short', dashboard: false, context: 'hidden', branch: false, thinking: false, model: false, truncateCwd: true },
+  { tasks: false, dashboard: false, context: 'hidden', branch: false, thinking: false, model: false, truncateCwd: true },
 ]
 
 interface FooterCandidate {
@@ -278,7 +289,8 @@ function buildFooterCandidate(
       dashboard.push({ text, dim: true, link: input.dashboardUrl })
     }
   }
-  const rightGroups = [dashboard, remote].filter(group => group.length > 0)
+  const tasks = tasksStatus(input.backgroundProcessCount, layout.tasks, columns)
+  const rightGroups = [tasks, dashboard, remote].filter(group => group.length > 0)
   const right = rightGroups.flatMap((group, index) => index === 0 ? group : [dim(' │ '), ...group])
 
   const buildLeft = (location: string): StyledSpan[] => {

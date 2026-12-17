@@ -64,7 +64,7 @@ export interface RemoteCommand {
   /** Shortest unambiguous TUI prefix for this spelling. */
   prefix: string
   /** When present, run the phone-native equivalent rather than a terminal overlay. */
-  shortcut?: 'sessions' | 'new' | 'model' | 'help'
+  shortcut?: 'sessions' | 'new' | 'model' | 'help' | 'tasks'
 }
 export interface RemoteSlashHints {
   catalog: readonly SlashHint[]
@@ -159,14 +159,17 @@ export interface RemoteBtw {
 export interface RemoteBackgroundTask {
   id: string
   kind?: 'shell' | 'timer' | 'cron'
+  origin?: 'user' | 'agent'
   live?: boolean
   isDaemon?: boolean
   waitingForInput?: string
   startedAtMs?: number
+  startedAt?: string
   clock?: string
   title: string
   detail?: string
   status?: string
+  statusTone?: 'running' | 'completed' | 'failed' | 'cancelled' | 'warn'
   tone?: 'active' | 'warn' | 'muted'
   activity?: string
 }
@@ -175,7 +178,21 @@ export interface RemoteBackground {
   subtitle?: string
   runningCount?: number
   tasks: RemoteBackgroundTask[]
-  output?: { id: string; kind?: 'shell' | 'timer' | 'cron'; live?: boolean; meta?: string[]; text: string }
+  output?: {
+    id: string
+    kind?: 'shell' | 'timer' | 'cron'
+    origin?: 'user' | 'agent'
+    typeLabel?: 'User' | 'Agent'
+    command?: string
+    status?: string
+    statusTone?: 'running' | 'completed' | 'failed' | 'cancelled' | 'warn'
+    startedAt?: string
+    live?: boolean
+    sectionTitle?: 'Output' | 'Wakeup prompt'
+    meta?: string[]
+    outputText?: string
+    text: string
+  }
 }
 /** A photo from the phone, already scaled down there; the engine resizes further if needed. */
 export interface RemoteImage { mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'; data: string }
@@ -188,6 +205,7 @@ export type RemoteAction = { generation: number } & (
   | { kind: 'stop'; askId?: string }
   | { kind: 'stop-background'; target: string }
   | { kind: 'stop-task'; taskId: string }
+  | { kind: 'remove-task'; taskId: string }
   | { kind: 'trigger-task'; taskId: string }
   | { kind: 'dismiss-btw' }
   | { kind: 'send-task-input'; taskId: string; input: string; closeStdin?: boolean }
@@ -252,6 +270,8 @@ export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (kind === 'stop-background' && 'target' in value && typeof value.target === 'string' && /^[0-9a-f]{64}$/.test(value.target))
     return { kind, generation, target: value.target }
   if (kind === 'stop-task' && 'taskId' in value && validTaskId(value.taskId))
+    return { kind, generation, taskId: value.taskId }
+  if (kind === 'remove-task' && 'taskId' in value && validTaskId(value.taskId))
     return { kind, generation, taskId: value.taskId }
   if (kind === 'trigger-task' && 'taskId' in value && validTaskId(value.taskId))
     return { kind, generation, taskId: value.taskId }

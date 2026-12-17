@@ -81,6 +81,7 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
 
   function syncBackgroundNow(): void {
     deps.backgroundTerminals.refresh(false)
+    void deps.backgroundTerminals.syncHistory?.()
     syncBackgroundWaitFlag()
   }
 

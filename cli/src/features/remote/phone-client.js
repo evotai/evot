@@ -182,6 +182,10 @@ const background = backgroundPanel(
     if (!view) return;
     void action({ kind: 'trigger-task', taskId });
   },
+  (taskId) => {
+    if (!view) return;
+    void action({ kind: 'remove-task', taskId });
+  },
 );
 function clearDraft() { clearDraftAssist(); $('draft').value = ''; photos.clear(); resize(); }
 function draftEmpty() { return !messageField.value && !tab.composing; }
@@ -886,6 +890,7 @@ async function action(payload, done, failed, command = false, dispatch = message
       'pull-draft': ['Pulling back pending message…', 'Pulled back · not sent.'],
       'stop-background': ['Stopping background tasks…', 'Stop requested.'],
       'stop-task': ['Stopping task…', 'Stop requested.'],
+      'remove-task': ['Removing task…', 'Task removed.'],
       'trigger-task': ['Triggering schedule…', 'Triggered now.'],
       'send-task-input': ['Sending input…', 'Input sent.'],
       'tool-view': ['Updating details…', 'Details updated.'],
@@ -1136,6 +1141,11 @@ function runShortcut({kind, args}, text) {
   if (kind === 'help') {
     setDraft('');
     showHelp(args);
+  }
+  if (kind === 'tasks') {
+    if (args) { notice('Usage: /tasks'); return; }
+    setDraft('');
+    background.openList();
   }
   if (kind === 'model' && args) {
     if (args === 'n' && !view.models.next) { notice('No next model in this window.'); return; }

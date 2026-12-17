@@ -26,10 +26,12 @@ export function phoneLocalCommand(text, hints) {
   const name = hints ? currentCommand(token, hints)?.name : token;
   return remoteLocalCommand(name) ? name : null;
 }
-/** The phone control a command token maps to (`sessions`, `new`, `model`, `help`), if any. */
+const HINT_SHORTCUTS = { '/tasks': 'tasks' };
+/** The phone control a command token maps to (`sessions`, `new`, `model`, `help`, `tasks`), if any. */
 export function shortcutKind(token, commands, hints) {
   const key = token.toLowerCase();
   const canonical = hints && currentCommand(key, hints)?.name;
+  if (canonical && Object.hasOwn(HINT_SHORTCUTS, canonical)) return HINT_SHORTCUTS[canonical];
   const command = hints ? commands?.find(c => c.name === canonical) : legacyCommand(key, commands);
   return command?.shortcut ?? null;
 }

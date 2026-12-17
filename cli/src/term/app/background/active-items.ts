@@ -8,7 +8,8 @@ import type { BackgroundProcess } from '../../../native/contracts/results.js'
 import type { KeyEvent } from '../../../ui/keys.js'
 import { formatElapsed } from '../../../ui/format.js'
 import { taskTitle } from '../../../render/task-label.js'
-import { QUIET_NOTICE_MS, sanitizeTerminalOutput } from './background-panel.js'
+import { formatCountdown, QUIET_NOTICE_MS, sanitizeTerminalOutput } from './background-panel.js'
+export { formatCountdown }
 
 export type ActiveItemKind = 'shell' | 'timer' | 'cron'
 
@@ -61,17 +62,6 @@ export function cronRemainingMs(process: BackgroundProcess, nowMs = Date.now()):
     return Math.max(0, process.next_fire_at_ms - nowMs)
   }
   return null
-}
-
-/** Concise countdown formatting (e.g. `42s`, `7m 42s`, `1h 5m`). */
-export function formatCountdown(ms: number): string {
-  const totalSecs = Math.max(0, Math.ceil(ms / 1000))
-  if (totalSecs < 60) return `${totalSecs}s`
-  const hours = Math.floor(totalSecs / 3600)
-  const minutes = Math.floor((totalSecs % 3600) / 60)
-  const seconds = totalSecs % 60
-  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
 }
 
 /** Safety margin past a countdown boundary so timer jitter never wakes 1ms early. */
@@ -378,7 +368,7 @@ export function decideActiveItemsKey(
       ? { kind: 'run-now', taskId: current.id }
       : { kind: 'none' }
   }
-  if (event.type === 'char' && event.char === 'x') {
+  if (event.type === 'char' && (event.char === 'x' || event.char === 'k')) {
     return current ? { kind: 'stop', taskId: current.id } : { kind: 'none' }
   }
   return { kind: 'none' }

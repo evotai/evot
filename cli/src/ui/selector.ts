@@ -6,6 +6,24 @@ export const PREVIEW_SECTION_PREFIX = '# '
  *  draws it in the alert colour instead of the section's normal contrast. */
 export const PREVIEW_ALERT_PREFIX = '! '
 
+export type TaskStatusTone = 'running' | 'completed' | 'failed' | 'cancelled' | 'warn'
+
+/** Structured single-line task row data for the `/tasks` panel (agy parity). */
+export interface TaskRowPresentation {
+  /** `[HH:MM:SS]` wall-clock start, 10 spaces for column alignment, or empty. */
+  clock: string
+  /** Single-line sanitized command text (truncated by the row renderer to fit). */
+  command: string
+  /** Concise right-aligned status label (`running`, `completed`, `failed (exit 1)`, …). */
+  statusText: string
+  /** Semantic tone shared by the `●` dot and status text. */
+  statusTone: TaskStatusTone
+  /** Whether the task is still executing. */
+  running: boolean
+  /** Group origin (`user` vs `agent`). */
+  origin: 'user' | 'agent'
+}
+
 export interface SelectorItem {
   /** In-flight domain action; disables action hints without parsing display copy. */
   pendingAction?: boolean
@@ -65,6 +83,8 @@ export interface SelectorItem {
   /** Adjustable tier this row carries alongside its identity (model effort).
    *  Absent means the row has no such axis, so ←/→ are never offered on it. */
   effort?: SelectorEffort
+  /** Structured task row layout for `presentation === 'background-list'`. */
+  taskRow?: TaskRowPresentation
 }
 
 /**
@@ -149,6 +169,8 @@ export interface SelectorState {
   labelLines?: number
   /** Wraps up/down navigation between the first and last focusable items. */
   circularNavigation?: boolean
+  /** Visible row window for scroll tracking (defaults to `SELECTOR_VIEWPORT`). */
+  viewportSize?: number
   /** Session id armed for deletion, awaiting a confirming second keypress.
    *  Keyed by id rather than index so an async list refresh or reorder cannot
    *  redirect the confirmation onto a different session. */
@@ -182,11 +204,12 @@ export interface SelectorState {
 export const SELECTOR_VIEWPORT = 10
 
 /** Slide the window minimally so `focus` is visible: no jumps, no recentering. */
-function ensureVisible(offset: number, focus: number, total: number): number {
-  const maxOffset = Math.max(0, total - SELECTOR_VIEWPORT)
+function ensureVisible(offset: number, focus: number, total: number, viewport = SELECTOR_VIEWPORT): number {
+  const windowSize = Math.max(1, Math.floor(viewport))
+  const maxOffset = Math.max(0, total - windowSize)
   let next = Math.min(Math.max(offset, 0), maxOffset)
   if (focus < next) next = focus
-  else if (focus >= next + SELECTOR_VIEWPORT) next = focus - SELECTOR_VIEWPORT + 1
+  else if (focus >= next + windowSize) next = focus - windowSize + 1
   return Math.min(next, maxOffset)
 }
 
@@ -236,7 +259,7 @@ export function selectorFocusList(state: SelectorState): SelectorState {
     ...state,
     listFocused: true,
     focusIndex,
-    scrollOffset: ensureVisible(state.scrollOffset, focusIndex, state.items.length),
+    scrollOffset: ensureVisible(state.scrollOffset, focusIndex, state.items.length, state.viewportSize),
   }
 }
 
@@ -244,10 +267,11 @@ export function selectorFocusList(state: SelectorState): SelectorState {
 export function selectorFocusOn(state: SelectorState, predicate: (item: SelectorItem) => boolean): SelectorState {
   const idx = state.items.findIndex(i => i.focusable !== false && predicate(i))
   if (idx < 0) return state
-  return { ...state, focusIndex: idx, scrollOffset: ensureVisible(state.scrollOffset, idx, state.items.length) }
+  return { ...state, focusIndex: idx, scrollOffset: ensureVisible(state.scrollOffset, idx, state.items.length, state.viewportSize) }
 }
 
 export function selectorUp(state: SelectorState): SelectorState {
+  const viewport = state.viewportSize ?? SELECTOR_VIEWPORT
   let next = state.focusIndex - 1
   while (next >= 0 && state.items[next]?.focusable === false) next--
   if (next < 0) {
@@ -257,17 +281,18 @@ export function selectorUp(state: SelectorState): SelectorState {
     return {
       ...state,
       focusIndex: next,
-      scrollOffset: ensureVisible(Math.max(0, state.items.length - SELECTOR_VIEWPORT), next, state.items.length),
+      scrollOffset: ensureVisible(Math.max(0, state.items.length - viewport), next, state.items.length, viewport),
     }
   }
   // When only headers remain above, slide the window to the very top so the
   // leading group divider scrolls into view with its first model.
   const anyFocusableAbove = state.items.slice(0, next).some(i => i.focusable !== false)
   const target = anyFocusableAbove ? next : 0
-  return { ...state, focusIndex: next, scrollOffset: ensureVisible(state.scrollOffset, target, state.items.length) }
+  return { ...state, focusIndex: next, scrollOffset: ensureVisible(state.scrollOffset, target, state.items.length, viewport) }
 }
 
 export function selectorDown(state: SelectorState): SelectorState {
+  const viewport = state.viewportSize ?? SELECTOR_VIEWPORT
   let next = state.focusIndex + 1
   while (next < state.items.length && state.items[next]?.focusable === false) next++
   if (next >= state.items.length) {
@@ -276,9 +301,33 @@ export function selectorDown(state: SelectorState): SelectorState {
     if (state.items[next]?.focusable === false) return state
     // Include a leading group header when wrapping back to its first model.
     const target = state.items.slice(0, next).some(i => i.focusable !== false) ? next : 0
-    return { ...state, focusIndex: next, scrollOffset: ensureVisible(0, target, state.items.length) }
+    return { ...state, focusIndex: next, scrollOffset: ensureVisible(0, target, state.items.length, viewport) }
   }
-  return { ...state, focusIndex: next, scrollOffset: ensureVisible(state.scrollOffset, next, state.items.length) }
+  return { ...state, focusIndex: next, scrollOffset: ensureVisible(state.scrollOffset, next, state.items.length, viewport) }
+}
+
+/**
+ * Jump focus by `pageSize` focusable items in `direction` (`-1` page up, `+1` page down),
+ * skipping non-focusable section headers and clamping cleanly at both ends.
+ */
+export function selectorPage(state: SelectorState, direction: -1 | 1, pageSize = SELECTOR_VIEWPORT): SelectorState {
+  const focusable: number[] = []
+  for (let i = 0; i < state.items.length; i++) {
+    if (state.items[i]?.focusable !== false) focusable.push(i)
+  }
+  if (focusable.length === 0) return state
+  const currentPos = Math.max(0, focusable.indexOf(state.focusIndex))
+  const step = Math.max(1, Math.floor(pageSize))
+  const nextPos = Math.max(0, Math.min(focusable.length - 1, currentPos + direction * step))
+  const next = focusable[nextPos]!
+  if (next === state.focusIndex) return state
+  const anyFocusableAbove = state.items.slice(0, next).some(i => i.focusable !== false)
+  const scrollTarget = anyFocusableAbove ? next : 0
+  return {
+    ...state,
+    focusIndex: next,
+    scrollOffset: Math.max(0, Math.min(scrollTarget, Math.max(0, state.items.length - 1))),
+  }
 }
 
 export function selectorSelect(state: SelectorState): SelectorItem | null {

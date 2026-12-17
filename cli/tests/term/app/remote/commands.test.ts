@@ -46,6 +46,7 @@ test('Remote and TUI agree on hints and edits for Remote-runnable commands, hidi
   const bare = sharedChoices('/', 1, hints).items.map(item => item.label)
   expect(bare).toContain('/btw')
   expect(bare).toContain('/schedule')
+  expect(bare).toContain('/tasks')
   expect(bare).toContain('/sandbox')
   expect(bare).not.toContain('/remote')
   expect(bare).not.toContain('/login')
@@ -87,6 +88,8 @@ test('phone shortcuts open native surfaces, while prose and skills remain agent 
     expect(phoneShortcut(text!, commands)).toEqual({ kind, args })
     expect(phoneShortcut(text!, commands, hints)).toEqual({ kind, args })
   }
+  expect(phoneShortcut('/tasks', commands, hints)).toEqual({ kind: 'tasks', args: '' })
+  expect(phoneShortcut('/ta', commands, hints)).toEqual({ kind: 'tasks', args: '' })
   for (const text of ['/resume find yesterday’s change', '/ha', '/remote approve 12345678', '/s', '/share public', '/rest', 'hi']) {
     expect(phoneShortcut(text, commands)).toBeNull()
     expect(phoneShortcut(text, commands, hints)).toBeNull()

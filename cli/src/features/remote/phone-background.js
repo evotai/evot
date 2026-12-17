@@ -1,20 +1,29 @@
 // The phone only chooses which TUI view to inspect. The owning terminal
 // resolves the task, formats status/output and restricts it to its session.
 const MAX_STRIP_ROWS = 5;
+const EMPTY_MESSAGE = 'No background tasks.';
 
-export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTriggerTask) {
+export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTriggerTask, onRemoveTask) {
   const el = (id) => document.getElementById(id),
     panel = el('bgPanel'), statusButton = el('bgStatus'),
     strip = el('bgStrip'),
     output = el('bgOutput'), subtitle = el('bgSubtitle'), outputActivity = el('bgOutputActivity'),
     metaEl = el('bgMeta'), triggerTaskBtn = el('triggerTask'), stopTaskBtn = el('stopTask'),
-    promptBanner = el('bgPromptBanner'),
+    removeTaskBtn = el('removeTask'), promptBanner = el('bgPromptBanner'),
     inputForm = el('bgInputForm'), stdinField = el('bgStdin'), eofBtn = el('bgSendEof'),
     list = el('bgTasks'), allTasks = el('allTasks');
-  let selected = null, background = null, connected = false, loading = false, shownTask = null;
+  let selected = null, background = null, connected = false, loading = false, shownTask = null, allowEmptyOpen = false;
 
   const isLive = (task) => task.live !== false;
   const isSchedule = (task) => task?.kind === 'timer' || task?.kind === 'cron';
+  const taskTone = (task) => {
+    if (task.statusTone) return task.statusTone;
+    if (isLive(task)) return task.waitingForInput ? 'warn' : 'running';
+    const st = (task.status ?? '').toLowerCase();
+    if (st.includes('fail') || st.includes('timed out')) return 'failed';
+    if (st.includes('cancel') || st.includes('stop')) return 'cancelled';
+    return 'completed';
+  };
 
   function setConnected(yes) {
     if (connected === yes) return;
@@ -35,9 +44,21 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
   function open() {
     const tasks = background?.tasks;
     if (!tasks?.length) return false;
+    allowEmptyOpen = false;
     const live = tasks.filter(isLive);
     if (tasks.length === 1 && live.length === 1) select(tasks[0].id);
     else select('list');
+    return true;
+  }
+
+  /** Always opens the `Tasks` drawer (matching `/tasks` in agy CLI & TUI even when empty). */
+  function openList() {
+    allowEmptyOpen = true;
+    selected = 'list';
+    loading = false;
+    paint();
+    if (!panel.open) panel.showModal();
+    void refresh();
     return true;
   }
 
@@ -53,6 +74,16 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
     stopTaskBtn.onclick = () => {
       const task = background?.tasks?.find(t => t.id === selected);
       if (task && isLive(task) && onStopTask) onStopTask(task.id);
+    };
+  }
+  if (removeTaskBtn) {
+    removeTaskBtn.onclick = () => {
+      const task = background?.tasks?.find(t => t.id === selected);
+      if (!task || !onRemoveTask) return;
+      allowEmptyOpen = true;
+      selected = 'list';
+      onRemoveTask(task.id);
+      paint();
     };
   }
   if (inputForm && stdinField) {
@@ -83,6 +114,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
   function clearSelection() {
     selected = shownTask = null;
     loading = false;
+    allowEmptyOpen = false;
     output.textContent = '';
     if (metaEl) {
       metaEl.hidden = true;
@@ -96,6 +128,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
     if (stdinField) stdinField.value = '';
     if (triggerTaskBtn) triggerTaskBtn.hidden = true;
     if (stopTaskBtn) stopTaskBtn.hidden = true;
+    if (removeTaskBtn) removeTaskBtn.hidden = true;
   }
 
   function renderStrip(bg) {
@@ -151,7 +184,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
       more.type = 'button';
       more.className = 'bg-strip-more';
       more.textContent = `↓ ${overflow} more · View all tasks`;
-      more.onclick = () => select('list');
+      more.onclick = () => openList();
       nodes.push(more);
     }
     if (strip.replaceChildren) strip.replaceChildren(...nodes);
@@ -163,24 +196,23 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
     const tasks = bg?.tasks ?? [];
     const liveCount = bg?.runningCount ?? tasks.filter(isLive).length;
     const totalCount = tasks.length;
-    statusButton.hidden = !totalCount;
-    const label = liveCount > 0
-      ? `${liveCount} ${liveCount === 1 ? 'task' : 'tasks'}`
-      : totalCount > 0
-        ? `${totalCount} recent`
-        : '';
+    statusButton.hidden = !liveCount;
+    const label = liveCount > 0 ? `${liveCount} task(s)` : '';
     if (statusButton.textContent !== label) {
       statusButton.textContent = label;
       statusButton.ariaLabel = liveCount > 0
         ? `Open background tasks: ${label} running`
-        : totalCount > 0
-          ? `Open background tasks: ${label}`
-          : '';
+        : '';
     }
     renderStrip(bg);
     if (!totalCount) {
-      clearSelection();
-      if (panel.open) panel.close();
+      if (panel.open && allowEmptyOpen && bg !== null) {
+        selected = 'list';
+        paint();
+      } else {
+        clearSelection();
+        if (panel.open) panel.close();
+      }
     } else if (panel.open) {
       paint();
     }
@@ -191,10 +223,18 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
     button.type = 'button';
     button.dataset.id = task.id;
     button.dataset.kind = task.kind ?? 'shell';
+    button.dataset.origin = task.origin === 'user' ? 'user' : 'agent';
     button.dataset.live = isLive(task) ? 'true' : 'false';
     if (task.isDaemon) button.dataset.daemon = 'true';
     if (task.waitingForInput) button.dataset.waiting = 'true';
     button.onclick = () => select(task.id);
+
+    const tone = taskTone(task);
+    const dot = document.createElement('span');
+    dot.className = 'bg-row-dot';
+    dot.dataset.tone = tone;
+    dot.setAttribute('aria-hidden', 'true');
+    dot.textContent = '●';
 
     const strong = document.createElement('strong');
     const titleText = task.clock && !(task.title || '').includes(task.clock)
@@ -202,46 +242,36 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
       : (task.title || 'Background task');
     strong.textContent = titleText;
 
-    let marker;
-    if (isLive(task)) {
-      marker = document.createElement('evot-activity');
-      marker.toggleAttribute('data-running', connected);
-      marker.setAttribute('aria-hidden', 'true');
-    } else {
-      marker = document.createElement('span');
-      marker.className = 'bg-row-mark';
-      marker.setAttribute('aria-hidden', 'true');
-      const st = (task.status ?? '').toLowerCase();
-      marker.textContent = st.includes('fail') ? '✗' : st.includes('stop') || st.includes('cancel') ? '■' : '✓';
-    }
-
     const small = document.createElement('small');
-    small.textContent = [task.status, task.activity, task.detail].filter(Boolean).join(' · ');
+    small.className = 'bg-row-status';
+    small.dataset.tone = tone;
+    small.textContent = task.status || (isLive(task) ? 'running' : 'completed');
 
-    button.append(strong, marker, small);
+    button.append(dot, strong, small);
     return button;
   }
 
   function paint() {
-    const tasks = background.tasks;
+    const tasks = background?.tasks ?? [];
     const task = tasks.find(t => t.id === selected);
     if (!task) selected = 'list';
-    const data = task && !loading && background.output?.id === task.id ? background.output : null;
+    const data = task && !loading && background?.output?.id === task.id ? background.output : null;
     const liveTask = task ? isLive(task) : false;
-    el('bgTitle').textContent = task
-      ? (task.kind === 'timer' ? 'Scheduled timer' : task.kind === 'cron' ? 'Scheduled cron' : task.isDaemon ? 'Daemon task' : 'Background task')
-      : 'Tasks';
+    el('bgTitle').textContent = task ? 'Task Details' : 'Tasks';
     outputActivity.hidden = !task || !liveTask;
     outputActivity.toggleAttribute('data-running', connected && liveTask);
-    const description = task ? [task.title, task.status].filter(Boolean).join(' · ') : background.subtitle ?? '';
+    const description = task ? [task.title, task.status].filter(Boolean).join(' · ') : '';
     if (subtitle.textContent !== description) subtitle.textContent = description;
-    allTasks.hidden = !task || tasks.length < 2;
+    allTasks.hidden = !task;
     if (triggerTaskBtn) {
       triggerTaskBtn.hidden = !task || !liveTask || !isSchedule(task) || !onTriggerTask;
     }
     if (stopTaskBtn) {
       stopTaskBtn.hidden = !task || !liveTask || !onStopTask;
-      stopTaskBtn.textContent = task?.kind === 'cron' ? 'Cancel cron' : task?.kind === 'timer' ? 'Cancel timer' : 'Stop';
+      stopTaskBtn.textContent = 'Kill Task';
+    }
+    if (removeTaskBtn) {
+      removeTaskBtn.hidden = !task || !onRemoveTask;
     }
     if (promptBanner) {
       const prompt = task && liveTask ? task.waitingForInput : null;
@@ -254,34 +284,50 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
       inputForm.toggleAttribute?.('data-waiting', !!(canSend && task.waitingForInput));
     }
     if (metaEl) {
-      const meta = task && data?.meta?.length ? data.meta : [];
+      const meta = task && data?.meta?.length
+        ? data.meta
+        : task
+          ? [
+              `Command: ${task.title || ''}`,
+              `Status:  ● ${task.status || (liveTask ? 'running' : 'completed')}`,
+              `Type:    ${task.origin === 'user' ? 'User' : 'Agent'}`,
+              ...(task.startedAt ? [`Started: ${task.startedAt}`] : []),
+            ]
+          : [];
       metaEl.hidden = meta.length === 0;
-      metaEl.textContent = meta.join(' · ');
+      metaEl.textContent = meta.join('\n');
     }
     output.hidden = !task;
     list.hidden = !!task;
     if (task) {
       const follow = shownTask !== task.id || output.scrollHeight - output.scrollTop - output.clientHeight < 32;
       shownTask = task.id;
-      const text = data?.text ?? (loading ? connected ? 'Loading task output…' : 'Reconnecting to load task output…' : 'No task output available yet.');
+      const text = data
+        ? (data.outputText ?? data.text ?? '(no output)')
+        : (loading ? connected ? 'Loading task output…' : 'Reconnecting to load task output…' : 'No task output available yet.');
       if (output.textContent !== text) output.textContent = text;
       if (follow) output.scrollTop = output.scrollHeight;
     } else {
       shownTask = null;
-      const liveTasks = tasks.filter(isLive);
-      const recentTasks = tasks.filter(t => !isLive(t));
       const nodes = [];
-      const addHeader = (label, count) => {
-        const heading = document.createElement('div');
-        heading.className = 'bg-group-head';
-        heading.textContent = `${label} (${count})`;
-        nodes.push(heading);
-      };
-      if (liveTasks.length > 0 && recentTasks.length > 0) addHeader('Running', liveTasks.length);
-      for (const item of liveTasks) nodes.push(createTaskButton(item));
-      if (recentTasks.length > 0) {
-        addHeader('Recent', recentTasks.length);
-        for (const item of recentTasks) nodes.push(createTaskButton(item));
+      if (tasks.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'bg-empty';
+        empty.textContent = EMPTY_MESSAGE;
+        nodes.push(empty);
+      } else {
+        const userTasks = tasks.filter(t => t.origin === 'user');
+        const agentTasks = tasks.filter(t => t.origin !== 'user');
+        const addGroup = (label, groupTasks) => {
+          if (!groupTasks.length) return;
+          const heading = document.createElement('div');
+          heading.className = 'bg-group-head';
+          heading.textContent = label;
+          nodes.push(heading);
+          for (const item of groupTasks) nodes.push(createTaskButton(item));
+        };
+        addGroup('User Backgrounded', userTasks);
+        addGroup('Agent Backgrounded', agentTasks);
       }
       if (list.replaceChildren) {
         list.replaceChildren(...nodes);
@@ -293,7 +339,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTr
   }
 
   return {
-    render, setConnected, open,
+    render, setConnected, open, openList,
     get selected() {
       return panel.open ? selected : null;
     },

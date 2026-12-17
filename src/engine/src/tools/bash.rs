@@ -545,6 +545,7 @@ fn background_result(
             "is_daemon": snapshot.is_daemon,
             "notification_timeout_seconds": snapshot.notification_timeout.map(|d| d.as_secs()),
             "output_path": snapshot.output_path,
+            "started_at_ms": snapshot.started_at_ms,
         }),
         retention: Retention::Normal,
     })
@@ -720,6 +721,9 @@ fn format_terminal_result(snapshot: ProcessSnapshot) -> Result<ToolResult, ToolE
     Ok(ToolResult {
         content: vec![Content::Text { text: output }],
         details: serde_json::json!({
+            "task_id": snapshot.task_id,
+            "started_at_ms": snapshot.started_at_ms,
+            "elapsed_ms": snapshot.elapsed.as_millis() as u64,
             "exit_code": exit_code,
             "success": exit_code == 0,
             "full_output_path": full_output_path,

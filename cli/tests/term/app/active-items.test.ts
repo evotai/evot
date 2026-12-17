@@ -201,7 +201,7 @@ describe('prompt + active items strip + timer detail rendering', () => {
     expect(activeItemsRowCount([], createActiveItemsNavState(), 30)).toBe(0)
   })
 
-  test('inline strip shows task status and closing rule without a duplicate footer badge', () => {
+  test('inline strip shows task status, closing rule, and agy right-aligned status line badge', () => {
     const items = buildActiveItems([timerProc(), proc()])
     const lines = blocksToLines(buildPromptBlocks(promptInput({
       backgroundProcessCount: 2,
@@ -214,7 +214,8 @@ describe('prompt + active items strip + timer detail rendering', () => {
     // Tray sits between composer bottom rule and its own closing full-width rule.
     const ruleRows = lines.filter(line => /^─{40,}$/.test(line))
     expect(ruleRows.length).toBeGreaterThanOrEqual(3)
-    expect(lines.join('\n')).not.toContain('/tasks')
+    // Status line displays agy's `%d task(s) · /tasks` badge on the right.
+    expect(lines.join('\n')).toContain('2 task(s) · /tasks')
   })
 
   test('running commands breathe smoothly without changing the label, status or layout', () => {
@@ -292,15 +293,15 @@ describe('prompt + active items strip + timer detail rendering', () => {
     expect(plain).toContain('x cancel')
   })
 
-  test('timer detail view displays schedule metadata, cancel condition, and wakeup prompt', () => {
+  test('timer detail view displays Task Details metadata, cancel condition, and wakeup prompt', () => {
     const state = createBackgroundOutputState(timerProc(), '', true)
     const lines = buildBackgroundOutputRegionLines(state, 96, 24).map(stripAnsi).join('\n')
-    expect(lines).toContain('Scheduled timer · tmr-9a41')
-    expect(lines).toContain('7m 42s remaining')
+    expect(lines).toContain('Task Details')
+    expect(lines).toContain('in 7m 42s')
     expect(lines).toContain('any background task completion')
     expect(lines).toContain('Wakeup prompt')
     expect(lines).toContain('Check progress on bohu-xlarge')
-    expect(lines).toContain('x cancel timer')
+    expect(lines).toContain('k Kill Task')
   })
 
   test('renders daemon badge and waiting-for-input prompt status in active items', () => {

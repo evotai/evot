@@ -2,6 +2,7 @@ import stringWidth from 'string-width'
 import { getTheme } from '../../ui/theme/index.js'
 import type { Hint } from '../../ui/key-hints.js'
 import { formatChord, HINT_SEPARATOR } from '../../ui/key-hints.js'
+import { formatKeyboardHintKey } from '../app/background/background-panel.js'
 import { CURSOR_MARKER } from '../screen/render-frame.js'
 import { confirmationHint } from './confirmation-hint.js'
 import { bold, dim, line, plain, type StyledLine, type StyledSpan } from './types.js'
@@ -42,6 +43,35 @@ export function selectorHints(hints: Hint[], width: number): StyledLine[] {
       spans = []
     }
     spans.push(...(spans.length ? gap : []), ...truncateSpansToWidth(entry, width))
+  }
+  if (spans.length) result.push(line(...spans))
+  return result
+}
+
+/**
+ * Render agy CLI's `Column.renderKeyboardHints` bar:
+ * `Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List`
+ */
+export function keyboardHintsBar(hints: readonly Hint[], width: number): StyledLine[] {
+  if (hints.length === 0) return []
+  const result: StyledLine[] = []
+  let spans: StyledSpan[] = [bold('Keyboard: ')]
+  let itemsOnLine = 0
+  for (const hint of hints) {
+    const key = formatKeyboardHintKey(hint.keys)
+    const entry: StyledSpan[] = hint.confirmationPending
+      ? [confirmationHint(`${key} ${hint.action}`, true)]
+      : [plain(key), dim(` ${hint.action}`)]
+    const gap = itemsOnLine > 0 ? [plain('  ')] : []
+    if (itemsOnLine > 0 && spansWidth([...spans, ...gap, ...entry]) > width) {
+      result.push(line(...spans))
+      spans = [plain('  ')]
+      itemsOnLine = 0
+    }
+    const nextGap = itemsOnLine > 0 ? [plain('  ')] : []
+    const room = Math.max(1, width - spansWidth(spans) - spansWidth(nextGap))
+    spans.push(...nextGap, ...truncateSpansToWidth(entry, room))
+    itemsOnLine++
   }
   if (spans.length) result.push(line(...spans))
   return result
