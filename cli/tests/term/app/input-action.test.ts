@@ -8,7 +8,7 @@ const options = { busy: true, editing: false, skills, inventory: { models: [], s
 test.each([
   ['next task', 'queue'], ['Review ./missing', 'local'], ['Review ./missing ', 'queue'],
   ['Review @missing', 'local'], ['/x-r', 'local'], ['/x-review', 'local'],
-  ['/x-review inspect changes', 'queue'], ['/compact ', 'none'], ['/unknown-command', 'local'],
+  ['/x-review inspect changes', 'queue'], ['/schedule every hour check CI', 'queue'], ['/compact ', 'none'], ['/unknown-command', 'local'],
   ['/model unknown', 'arguments'], ['', 'assist'], [' ', 'assist'],
 ] as const)('Tab has one predictable meaning for %j', (text, kind) => {
   const action = tabAction(insertText(createEditorState(), text), options)

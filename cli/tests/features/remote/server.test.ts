@@ -6,16 +6,16 @@ import { DeviceStore, deviceId } from '../../../src/features/remote/devices.js'
 import { DeviceAccess } from '../../../src/features/remote/pairing.js'
 import { listenRemote } from '../../../src/features/remote/server.js'
 import { pendingDevice, testDevice } from '../../helpers/remote-device.js'
-import { parseRemoteAction, type RemoteSnapshot } from '../../../src/features/remote/protocol.js'
+import { parseRemoteAction, parseRemoteSuggest, type RemoteSnapshot } from '../../../src/features/remote/protocol.js'
 
 test('remote task actions are semantic intents with a generation, not arbitrary key events', () => {
   const target = 'f'.repeat(64)
   const draftId = crypto.randomUUID()
-  for (const cmd of [{kind:'queue', text:'later', draftId}, {kind:'suggest'}, {kind:'cycle-effort',revision:'r'}, {kind:'pull-draft', draftId}, {kind:'steer', text:'hi', draftId}, {kind:'stop', askId:'a'}, {kind:'cancel-ask', id:'ask-a'}, {kind:'interrupt-ask', id:'ask-b'}, {kind:'stop-background', target}, {kind:'stop-task', taskId:'task-123'}]) {
+  for (const cmd of [{kind:'queue', text:'later', draftId}, {kind:'suggest'}, {kind:'cycle-effort',revision:'r'}, {kind:'pull-draft', draftId}, {kind:'steer', text:'hi', draftId}, {kind:'stop', askId:'a'}, {kind:'cancel-ask', id:'ask-a'}, {kind:'interrupt-ask', id:'ask-b'}, {kind:'stop-background', target}, {kind:'stop-task', taskId:'task-123'}, {kind:'trigger-task', taskId:'task-123'}]) {
     expect(parseRemoteAction({...cmd, generation:7})).toEqual({...cmd, generation:7})
     expect(parseRemoteAction(cmd)).toBeNull()
   }
-  for (const cmd of [{kind:'cancel-ask'}, {kind:'cancel-ask', id:''}, {kind:'stop-background'}, {kind:'stop-background', target:'all'}, {kind:'stop-task'}, {kind:'stop-task', taskId:''}, {kind:'stop-task', taskId:'../bad'}, {kind:'pull-draft'}, {kind:'cycle-effort'}, {kind:'steer', text:'hi', draftId:9}, {kind:'background-shell'}, {kind:'release-wait'}, {kind:'keypress', key:'Ctrl+B'}])
+  for (const cmd of [{kind:'cancel-ask'}, {kind:'cancel-ask', id:''}, {kind:'stop-background'}, {kind:'stop-background', target:'all'}, {kind:'stop-task'}, {kind:'stop-task', taskId:''}, {kind:'stop-task', taskId:'../bad'}, {kind:'trigger-task'}, {kind:'trigger-task', taskId:''}, {kind:'trigger-task', taskId:'../bad'}, {kind:'pull-draft'}, {kind:'cycle-effort'}, {kind:'steer', text:'hi', draftId:9}, {kind:'background-shell'}, {kind:'release-wait'}, {kind:'keypress', key:'Ctrl+B'}])
     expect(parseRemoteAction({...cmd, generation:7})).toBeNull()
 })
 
@@ -108,6 +108,9 @@ test('only loopback, same-origin, locally approved devices can use the gateway; 
       act() {
         count++
       },
+      async suggest(draft: string, cursor: number) {
+        return { candidates: [`${draft.slice(0, cursor)}every hour check CI`], status: 'none' }
+      },
     },
     access,
   )
@@ -138,6 +141,14 @@ test('only loopback, same-origin, locally approved devices can use the gateway; 
     expect((await post('/action', { kind: 'stop', generation: 1 }, auth, 'https://example.org')).status).toBe(403)
     expect((await post('/action', { kind: 'stop', generation: 1 }, auth)).status).toBe(204)
     expect(count).toBe(1)
+    expect((await post('/suggest', { draft: '/schedule ', cursor: 10 })).status).toBe(401)
+    expect((await post('/suggest', { draft: '/schedule ', cursor: 99 }, auth)).status).toBe(400)
+    const suggested = await post('/suggest', { draft: '/schedule ', cursor: 10 }, auth)
+    expect(suggested.status).toBe(200)
+    expect(await suggested.json()).toEqual({ candidates: ['/schedule every hour check CI'], status: 'none' })
+    expect(parseRemoteSuggest({ draft: '/schedule ', cursor: 10 })).toEqual({ draft: '/schedule ', cursor: 10 })
+    expect(parseRemoteSuggest({ draft: 'bad\x1b[0m', cursor: 3 })).toBeNull()
+    expect(parseRemoteSuggest({ draft: 'ok', cursor: 5 })).toBeNull()
     expect(access.revoke(deviceId(pending.key))).toBe(true)
     expect((await post('/action', { kind: 'stop', generation: 1 }, auth)).status).toBe(401)
     expect((await fetch(l.address + '/sessions', { headers: { authorization: auth } })).status).toBe(401)

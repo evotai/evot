@@ -5,7 +5,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { confirmRelay, relayPermits } from './relay-permit.js'
 import { gatewaySocket, privateSocketDirectory, reapDeadSocket } from './socket-directory.js'
-import { parseRemoteAction, RemoteConflict, REMOTE_IMAGE_LIMITS, type RemoteHost } from './protocol.js'
+import { parseRemoteAction, parseRemoteSuggest, RemoteConflict, REMOTE_IMAGE_LIMITS, type RemoteHost } from './protocol.js'
 import { parsePeerSessionAction, type PeerSessionHandler } from './peer-session.js'
 import { parseRestartRequest, type WindowControl } from '../restart/protocol.js'
 export { profileKey, privateSocketDirectory, reapDeadSocket } from './socket-directory.js'
@@ -123,7 +123,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         membership.pairing(code, device)
         return new Response(null, { status: 204 })
       }
-      if (path !== '/badge' && path !== '/state' && path !== '/action' && path !== '/changes' && path !== '/message') return new Response(null, { status: 404 })
+      if (path !== '/badge' && path !== '/state' && path !== '/action' && path !== '/changes' && path !== '/message' && path !== '/suggest') return new Response(null, { status: 404 })
       const inherited = scope === undefined && requested && validTerminal(ticket) && matches(requested, true)
         && await confirmRelay(gatewaySocket(dir, requested), ticket, id, path)
       const allowed = () => matches(requested, !!inherited)
@@ -147,6 +147,12 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         if (!allowed()) return new Response(null, { status: 403 })
         return markdown === null ? new Response(null, { status: 404 }) : Response.json({ markdown })
       }
+      if (req.method === 'POST' && path === '/suggest' && host.suggest) {
+        const parsed = parseRemoteSuggest(await req.json().catch(() => null))
+        if (!parsed) return new Response(null, { status: 400 })
+        const result = await host.suggest(parsed.draft, parsed.cursor, req.signal)
+        return allowed() ? Response.json(result) : new Response(null, { status: 403 })
+      }
       if (req.method === 'GET' && path === '/state')
         return Response.json(host.snapshot(req.headers.get('x-evot-background') ?? undefined))
       if (req.method === 'POST' && path === '/action') {
@@ -163,10 +169,10 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         status: e instanceof RemoteConflict ? 409 : 503,
       }),
   })
-  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message', body?: unknown, background?: string, turn?: string, message?: number) {
+  async function request(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message' | '/suggest', body?: unknown, background?: string, turn?: string, message?: number) {
     return requestInScope(terminal, path, routerScope || scope || '', body, background, turn, message)
   }
-  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string, turn?: string, message?: number) {
+  async function requestInScope(terminal: string, path: '/badge' | '/state' | '/changes' | '/action' | '/message' | '/suggest' | '/pairing' | '/park' | '/close-window', requestedScope: string, body?: unknown, background?: string, turn?: string, message?: number) {
     if (!validTerminal(terminal)) throw new RemoteConflict('Invalid terminal.')
     const ticket = routerScope ? permits.issue(terminal, path) : null
     try {
@@ -181,7 +187,7 @@ export function registerTerminal(home: string, host: RemoteHost, badge: () => Se
         },
         method: body ? 'POST' : 'GET',
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(path === '/changes' ? 15000 : 1800),
+        signal: AbortSignal.timeout(path === '/changes' || path === '/suggest' ? 15000 : 1800),
       })
     } catch {
       throw new RemoteConflict('Terminal is no longer available. Select a session again.')

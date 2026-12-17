@@ -7,7 +7,7 @@ import type { DeviceAccess } from './pairing.js'
 import { remoteDeviceKind } from './presence.js'
 import type { CloudGate } from './cloud-connect.js'
 import { validKey } from './devices.js'
-import { parseRemoteAction, parseRemoteImage, RemoteConflict, REMOTE_IMAGE_LIMITS, validTaskId, type RemoteHost } from './protocol.js'
+import { parseRemoteAction, parseRemoteImage, parseRemoteSuggest, RemoteConflict, REMOTE_IMAGE_LIMITS, validTaskId, type RemoteHost } from './protocol.js'
 import { PHOTO_EXPIRED, PhotoStash } from './photo-stash.js'
 
 export const ACTION_BODY_LIMIT = REMOTE_IMAGE_LIMITS.base64Total + 64 * 1024
@@ -67,7 +67,7 @@ export function listenRemote(
         ...headers, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':reviewPage.csp,
       } })
       const enrollment = ['/device/challenge', '/device/prove', '/device/poll'].includes(path)
-      if (!enrollment && !['/state', '/action', '/photos', '/changes/snapshot', '/message', '/prompts', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
+      if (!enrollment && !['/state', '/action', '/suggest', '/photos', '/changes/snapshot', '/message', '/prompts', '/sessions', '/sessions/delete', '/sessions/close', '/folders', '/open'].includes(path)) return fail(404, 'Not found')
       const auth = req.headers.get('authorization'),
         authorized = () => !closed && (!options.active || options.active()) && access.authorized(auth)
       const unauthorized = () => fail(401, 'Pair again on the computer.')
@@ -76,7 +76,25 @@ export function listenRemote(
       if (target !== null && (!workspace || !validTerminal(target))) return fail(400, 'Invalid target terminal.')
       const other = workspace && target && target !== workspace.bus.id ? target : null
       const shared = () => !workspace || !!other || workspace.bus.shared
-      if ((path === '/state' || path === '/action') && !shared()) return fail(409, 'Terminal no longer shared.')
+      if ((path === '/state' || path === '/action' || path === '/suggest') && !shared()) return fail(409, 'Terminal no longer shared.')
+      if (path === '/suggest') {
+        if (req.method !== 'POST') return fail(405, 'Method not allowed')
+        const parsed = parseRemoteSuggest(await req.json().catch(() => null))
+        if (!parsed) return fail(400, 'Invalid suggestion request.')
+        let result: unknown = null
+        if (other) {
+          const response = await workspace!.bus.request(other, '/suggest', parsed)
+          if (response.ok) result = await response.json()
+          else if (response.status === 404) return fail(404, 'Update the selected evot window for draft suggestions.')
+          else return fail(response.status === 403 ? 409 : response.status, 'Window no longer available.')
+        } else {
+          if (!host.suggest) return fail(404, 'Draft suggestions unavailable.')
+          result = await host.suggest(parsed.draft, parsed.cursor, req.signal)
+        }
+        if (!authorized()) return unauthorized()
+        if (!shared()) return fail(409, 'Terminal no longer shared.')
+        return Response.json(result, { headers })
+      }
       if (path === '/prompts') {
         if (req.method !== 'GET') return fail(405,'Method not allowed')
         const session = url.searchParams.get('session'), raw = url.searchParams.get('before')

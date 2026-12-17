@@ -3,7 +3,7 @@ import { commandSpellings, type SlashHint } from '../../../features/composer/sla
 import { promptInput } from '../../../commands/skill/invocation.js'
 import type { SkillEntry } from '../../../commands/skill/scan.js'
 import { RemoteConflict, type RemoteCommand } from '../../../features/remote/protocol.js'
-import { remoteCommandPolicy } from '../../../features/remote/local-commands.js'
+import { remoteCommandPolicy, remoteCommandRunSafe, remoteLocalCommand, remotePromptCommand } from '../../../features/remote/local-commands.js'
 import { isSessionIdPrefix, normalizeResumeQuery } from '../../../session/resume-query.js'
 
 const shortcuts = new Map<string, RemoteCommand['shortcut']>([
@@ -12,12 +12,15 @@ const shortcuts = new Map<string, RemoteCommand['shortcut']>([
 const catalogs = new WeakMap<readonly SkillEntry[], RemoteCommand[]>()
 const hintCatalogs = new WeakMap<readonly SkillEntry[], SlashHint[]>()
 
-/** Whitelist display fields; never serialize a skill directory or a handler's state. */
+/** Whitelist display fields for commands runnable from Remote; never expose
+ * TUI-only commands, skill directories, or handler state. */
 export function phoneCommandHints(skills: readonly SkillEntry[]): SlashHint[] {
   const cached = hintCatalogs.get(skills)
   if (cached) return cached
-  const hints = commandInventory(skills).map(({ name, aliases, description, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }) =>
-    ({ name, aliases, description, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }))
+  const hints = commandInventory(skills)
+    .filter(c => c.handler === 'skill' || shortcuts.has(c.name) || !!remoteLocalCommand(c.name) || remotePromptCommand(c.name))
+    .map(({ name, aliases, description, usage, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }) =>
+      ({ name, aliases, description, usage, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }))
   hintCatalogs.set(skills, hints)
   return hints
 }
@@ -62,7 +65,7 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
   const policy = cmd.kind === 'resolved' ? remoteCommandPolicy(cmd.name) : null
   if (cmd.kind === 'resolved' && policy) {
     const { kind } = policy
-    if (steer && !policy.runSafe) throw new RemoteConflict(`Wait for the current run to finish before running ${cmd.name}.`)
+    if (steer && !remoteCommandRunSafe(cmd.name, cmd.args)) throw new RemoteConflict(`Wait for the current run to finish before running ${cmd.name}.`)
     if (photos) throw new RemoteConflict(`${cmd.name} takes text only. Remove the photos.`)
     const accepted = policy.args === 'any'
       || (policy.args === 'none' ? !cmd.args : !cmd.args || policy.args.includes(cmd.args))
@@ -75,7 +78,7 @@ export function phoneSubmission(text: string, skills: readonly SkillEntry[], ste
       }
       case 'sandbox':
         // The bare TUI command opens a keyboard selector. The phone needs its output, not the overlay.
-        if (!cmd.args || cmd.args.toLowerCase() === 'list') return {kind:'slash',text:'/sandbox list',foreground:true}
+        if (!cmd.args || cmd.args.toLowerCase() === 'list') return {kind:'slash',text:'/sandbox list',foreground:!steer}
         break
       case 'version':
         return { kind }

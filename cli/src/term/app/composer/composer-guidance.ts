@@ -34,9 +34,7 @@ export function resolveComposerGuidance(input: {
     allowSuggestion: mode !== 'log' && ['idle', 'waiting-background', 'waiting-task'].includes(state),
     allowedCommands: mode === 'normal' ? [] : ['/done'],
   }
-  if (state === 'waiting-background' && mode === 'normal') {
-    guidance.allowedCommands.push('/tasks')
-  } else if (state === 'compacting') {
+  if (state === 'compacting') {
     guidance.placeholder = 'Compacting context · input queues for after compaction'
     guidance.shortPlaceholder = 'Compacting · input queues'
   } else if (state === 'local-operation') {

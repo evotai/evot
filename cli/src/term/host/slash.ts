@@ -140,7 +140,7 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
 
   async function shareSession(mode: string) {
     const sid = st.sessionId
-    const show = (text: string) => deps.scrollback.commitSystem('sys-share', `  ${text}`)
+    const show = (text: string) => deps.scrollback.commitSystem('sys-share', `  ${text}`, 'system', true)
     if (mode !== 'team' && mode !== 'private' && mode !== 'off') {
       show('Usage: /share team (live team link) · /share private (only you) · /share off (remove cloud copy)')
       return
@@ -171,13 +171,15 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
         if (shareAccess(result.cloud) !== mode) throw new Error(`Server did not confirm ${mode} access.`)
         if (mode === 'private') return show('Private sync enabled · only you can access the cloud session.')
         if (!result.cloud.team_url) return show('Team access enabled · run /share team again to retrieve the link.')
-        deps.scrollback.commitLocalNotice('sys-share-link', `  ${describeShareResult(result, mode)}`)
+        const linkText = `  ${describeShareResult(result, mode)}`
+        deps.scrollback.commitLocalNotice('sys-share-link', linkText)
+        st.conversationTail?.commitCommand([{ id: 'sys-share-link', kind: 'system', text: linkText }])
       })
     } catch (error) {
       const message = errorText(error)
       const stop = parsePrivacyStop(message)
       if (stop) deps.scrollback.commitLines(buildPrivacyCard(stop.kind === 'blocked' ? { ...stop, target: 'share' } : stop))
-      else deps.scrollback.commitSystem('sys-share-error', renderErrorNotice(`Share failed: ${message}`), 'error')
+      else deps.scrollback.commitSystem('sys-share-error', renderErrorNotice(`Share failed: ${message}`), 'error', true)
     } finally {
       st.foregroundCommand = null
       st.isLoading = false
@@ -312,9 +314,6 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
       await deps.remoteCtl.command(args)
     } else if (name === '/share') {
       await shareSession(args)
-    } else if (name === '/tasks') {
-      st.activeItemsNav = createActiveItemsNavState()
-      deps.backgroundTerminals.openTasksPanel()
     } else if (name === '/btw') {
       if (!args) {
         deps.scrollback.commitSystem('sys-btw', '  Usage: /btw <question> (runs a read-only side query without interrupting the active run)', 'system', true)

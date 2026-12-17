@@ -416,6 +416,9 @@ html.remote-shell .remote-page .reason-card .reason-full.text-content * { color:
 #bgSubtitle { margin:2px 0 10px; padding-inline:6px; color:var(--muted); font-size:12.5px; overflow-wrap:anywhere; }
 .bg-drawer-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
 .bg-drawer-actions:not(:has(button:not([hidden]))) { display:none; }
+.bg-drawer-end { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.bg-run-btn { min-height:34px; padding:0 12px; border:1px solid color-mix(in srgb,var(--accent) 35%,transparent); border-radius:9px; background:var(--accent-soft); color:var(--accent); font:500 12.5px inherit; cursor:pointer; }
+.bg-run-btn:is(:hover,:active,:focus-visible) { background:color-mix(in srgb,var(--accent) 22%,transparent); }
 .bg-stop-btn { min-height:34px; padding:0 12px; border:1px solid color-mix(in srgb,var(--red) 30%,transparent); border-radius:9px; background:color-mix(in srgb,var(--red) 10%,transparent); color:var(--red); font:500 12.5px inherit; cursor:pointer; }
 .bg-stop-btn:is(:hover,:active,:focus-visible) { background:color-mix(in srgb,var(--red) 18%,transparent); }
 .bg-meta { margin:0 0 8px; padding:6px 10px; border:1px solid var(--border-subtle); border-radius:10px; background:var(--surface-subtle); color:var(--muted); font:12px/1.4 ui-monospace,monospace; overflow-wrap:anywhere; }

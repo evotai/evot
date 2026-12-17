@@ -35,8 +35,8 @@ test('legacy menus use the selected host’s runnable catalog, never skill paths
   expect(commandChoices('/ha', phoneCommands([])).items).toEqual([]) // different window
 })
 
-test('Remote and TUI agree on hints and edits, including hidden commands', () => {
-  for (const text of ['/', '/s', '/env l', '/rest', '/remote dev', '/qui', '/ha', '/ha c', '/harden <t', '/opt/path']) {
+test('Remote and TUI agree on hints and edits for Remote-runnable commands, hiding TUI-only entries', () => {
+  for (const text of ['/s', '/sc', '/sa', '/b', '/bt', '/sch', '/schedule ', '/env l', '/rest', '/ha', '/ha c', '/harden <t', '/opt/path']) {
     const result = sharedChoices(text, text.length, hints)
     const tui = completeSlashCommand(text, skills)
     expect(result.hint, text).toBe(getGhostHint(text, text.length, { forked: false }, skills))
@@ -45,8 +45,18 @@ test('Remote and TUI agree on hints and edits, including hidden commands', () =>
   }
   const bare = sharedChoices('/', 1, hints).items.map(item => item.label)
   expect(bare).toContain('/btw')
+  expect(bare).toContain('/schedule')
+  expect(bare).toContain('/sandbox')
+  expect(bare).not.toContain('/remote')
+  expect(bare).not.toContain('/login')
+  expect(bare).not.toContain('/logout')
   expect(bare).not.toContain('/restart')
   expect(bare).not.toContain('/share')
+  expect(sharedChoices('/s', 2, hints).items.map(item => item.label)).toContain('/schedule')
+  expect(sharedChoices('/s', 2, hints).items.map(item => item.label)).toContain('/sandbox')
+  expect(sharedChoices('/sc', 3, hints).items.map(item => item.label)).toEqual(['/schedule'])
+  expect(sharedChoices('/sa', 3, hints).items.map(item => item.label)).toEqual(['/sandbox'])
+  expect(sharedChoices('/b', 2, hints).items.map(item => item.label)).toEqual(['/btw'])
   expect(sharedChoices('/ha', 3, { ...hints, catalog: phoneCommandHints([]) }).items).toEqual([])
   expect(JSON.stringify(hints.catalog)).not.toMatch(/\/private\/fixture|unregistered/)
 })
@@ -87,8 +97,12 @@ test('phone shortcuts open native surfaces, while prose and skills remain agent 
 test('host rechecks each submission using TUI expansion; unlisted actions cannot bypass admission', () => {
   for (const steer of [false, true]) for (const photos of [false, true]) {
     expect(phoneSubmission('/ha xx', skills, steer, photos)).toEqual({kind:'prompt',text:promptInput('/ha xx', skills)})
+    const scheduled = phoneSubmission('/schedule every hour check CI', skills, steer, photos)
+    expect(scheduled.kind).toBe('prompt')
+    expect(scheduled.kind === 'prompt' ? scheduled.text : '').toContain('every hour check CI')
+    expect(phoneSubmission('/sc', skills, steer, photos).kind).toBe('prompt')
     expect(phoneSubmission('/opt/project', skills, steer, photos)).toEqual({kind:'prompt',text:'/opt/project'})
-    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/env get --reveal X', '/env get X --REVEAL', '/env get X --reveal=1', '/login', '/logout', '/exit', '/quit', '/task', '/task daily check', '/s', '/unknown'])
+    for (const cmd of ['/remote approve 12345678', '/env get X --reveal', '/env get --reveal X', '/env get X --REVEAL', '/env get X --reveal=1', '/login', '/logout', '/exit', '/quit', '/s', '/unknown'])
       expect(() => phoneSubmission(cmd, skills, steer, photos)).toThrow()
   }
   expect(() => phoneSubmission('/harden xx', [], false, false)).toThrow('Unknown')
@@ -100,25 +114,39 @@ test('host rechecks each submission using TUI expansion; unlisted actions cannot
 test('Remote supports utility slash commands while keeping TUI-only boundaries', () => {
   expect(phoneLocalCommand('/VERS', hints)).toBe('/version')
   expect(phoneSubmission('/version', skills, false, false)).toEqual({kind:'version'})
+  expect(phoneSubmission('/version', skills, true, false)).toEqual({kind:'version'})
   expect(() => phoneSubmission('/version --anything', skills, false, false)).toThrow('Usage: /version')
   expect(() => phoneSubmission('/version', skills, false, true)).toThrow('text only')
-  expect(() => phoneSubmission('/version', skills, true, false)).toThrow('finish')
 
-  const allowed: [string, string, string, boolean][] = [
+  // Run-safe read-only local commands work both idle and while streaming (1:1 with TUI `runSafe`).
+  const runSafeAllowed: [string, string, string, boolean][] = [
     ['/log', '/log', '/log', false],
+    ['/sandbox', '/sandbox', '/sandbox list', true],
+    ['/SANDBOX LIST', '/sandbox', '/sandbox list', true],
+  ]
+  for (const [input, name, canonical, foregroundWhenIdle] of runSafeAllowed) {
+    expect(phoneLocalCommand(input, hints), input).toBe(name)
+    expect(phoneSubmission(input, skills, false, false), input).toEqual({ kind: 'slash', text: canonical, foreground: foregroundWhenIdle })
+    expect(phoneSubmission(input, skills, true, false), input).toEqual({ kind: 'slash', text: canonical, foreground: false })
+    expect(() => phoneSubmission(input, skills, false, true), input).toThrow('text only')
+  }
+
+  // Stateful local commands require idle (finish current run first).
+  const idleOnlyAllowed: [string, string, string, boolean][] = [
     ['/log shot', '/log', '/log shot', false],
     ['/compa keep diff', '/compact', '/compact keep diff', false],
     ['/update', '/update', '/update', true],
     ['/restart', '/restart', '/restart', false],
     ['/restart cancel', '/restart', '/restart cancel', false],
-    ['/sandbox', '/sandbox', '/sandbox list', true],
-    ['/SANDBOX LIST', '/sandbox', '/sandbox list', true],
     ['/sandbox create a dev box', '/sandbox', '/sandbox create a dev box', false],
     ['/skill list', '/skill', '/skill list', true],
     ['/env list', '/env', '/env list', true],
     ['/env get API_KEY', '/env', '/env get API_KEY', true],
+    ['/share team', '/share', '/share team', false],
+    ['/share private', '/share', '/share private', false],
+    ['/share off', '/share', '/share off', false],
   ]
-  for (const [input, name, canonical, foreground] of allowed) {
+  for (const [input, name, canonical, foreground] of idleOnlyAllowed) {
     expect(phoneLocalCommand(input, hints), input).toBe(name)
     expect(phoneSubmission(input, skills, false, false), input).toEqual({ kind: 'slash', text: canonical, foreground })
     expect(() => phoneSubmission(input, skills, true, false), input).toThrow('finish')
@@ -130,13 +158,14 @@ test('Remote supports utility slash commands while keeping TUI-only boundaries',
     ['/log why', 'Usage: /log [shot]'],
     ['/update --force', 'Usage: /update'],
     ['/restart later', 'Usage: /restart [now | cancel]'],
+    ['/share public', 'Usage: /share team | private | off'],
     ['/env get KEY --reveal', 'only available in the TUI'],
   ] as const) {
     expect(() => phoneSubmission(input, skills, false, false), input).toThrow(message)
   }
 
   // TUI-only commands stay unavailable on Remote
-  for (const text of ['/login', '/logout', '/exit', '/quit', '/remote', '/remote approve 12345678', '/task', '/task list']) {
+  for (const text of ['/login', '/logout', '/exit', '/quit', '/remote', '/remote approve 12345678']) {
     expect(phoneLocalCommand(text, hints), text).toBeNull()
     expect(() => phoneSubmission(text, skills, false, false), text).toThrow('not available on Remote')
   }
