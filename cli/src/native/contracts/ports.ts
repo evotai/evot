@@ -39,9 +39,11 @@ export interface NativeAgent {
   sessionLineage(id: string): Promise<string>
   deleteSession(id: string): Promise<boolean>
   backgroundProcesses(id: string): string
+  restoreSessionSchedules?(id: string): Promise<string>
   startUserBackgroundProcess?(id: string, command: string): Promise<string>
   sendBackgroundProcessInput?(id: string, task: string, input: string, closeStdin?: boolean | null): Promise<string>
   stopBackgroundProcess(id: string, task: string): Promise<string | null>
+  triggerBackgroundSchedule?(id: string, task: string): string | null
   stopAllBackgroundProcesses(id: string): Promise<string>
   backgroundForegroundProcesses(id: string): number
   backgroundForegroundProcessesForMessage(id: string): number

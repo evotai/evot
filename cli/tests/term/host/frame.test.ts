@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import stripAnsi from 'strip-ansi'
+import { buildActiveItems } from '../../../src/term/app/background/active-items.js'
 import { PendingQueue, currentQueueTarget } from '../../../src/term/app/queue/pending-queue.js'
 import { resolveRunInteraction } from '../../../src/term/app/run/run-interaction.js'
 import { createFrameController, type FrameDeps } from '../../../src/term/host/frame.js'
@@ -116,4 +117,60 @@ test('queued messages sit below the step tray right above the composer without d
   }
   const selectorLines = frames.buildFrame().lines.map(l => stripAnsi(l))
   expect(selectorLines.some(l => l.includes('Sending to agent...'))).toBe(false)
+})
+
+test('idle frameWakeup schedules phase-locked countdown ticks for daemon cron schedules', () => {
+  const st = createReplState('test', '/tmp')
+  const scheduled: Array<number | null> = []
+  const empty = () => undefined
+  const cronNextFire = (nowMs: number) => nowMs + 54 * 60_000 + 19_300
+  const frames = createFrameController(st, {
+    taskIdentity: { signedIn: false },
+    renderer: { termCols: 90, termRows: 30, frameStartsInScrollback: false, invalidateScrollback: empty, requestRender: empty },
+    compactLines: [], compactHistoryCache: new HistoryRenderCache(),
+    expandedLines: [], expandedHistoryCache: new HistoryRenderCache(),
+    bannerCache: new BannerCache('/tmp', [], () => ({ skills: { units: [], total: 0 }, contextFiles: [] })),
+    agent: { cwd: '/tmp', model: 'test' }, appVersion: 'test',
+    activity: { current: empty },
+    commandWindow: { commandWindowMounted: () => false },
+    frameWakeup: { replace: (delay: number | null) => { scheduled.push(delay) } },
+    suggestions: { reconcile: empty, completing: empty, text: empty, position: empty, replacing: empty, feedback: empty, isExplicit: empty },
+    suggestionTicker: { sync: empty }, suggest: { suggestionInventory: empty }, gitInfo: { getBranch: empty },
+    backgroundTerminals: {
+      runningCount: () => 1,
+      activeItems: (nowMs = Date.now()) => buildActiveItems([{
+        task_id: 'cron-daemon',
+        kind: 'cron',
+        command: 'cron (hourly)',
+        cwd: '/tmp',
+        output_path: '',
+        status: 'running',
+        exit_code: null,
+        started_at_ms: nowMs - 60_000,
+        elapsed_ms: 60_000,
+        output_file_truncated: false,
+        stopped_by_user: false,
+        is_daemon: true,
+        next_fire_at_ms: cronNextFire(nowMs),
+      }], [], 0, nowMs),
+    },
+    runInteraction: { snapshot: resolveRunInteraction },
+    runInteractionInput: () => ({ active: false, owner: null }),
+  } as unknown as FrameDeps)
+
+  frames.buildFrame()
+  expect(scheduled.at(-1)).toBe(316)
+
+  // Suppress countdown wakeup while a turn is active (spinner drives frames) or /tasks hides the strip.
+  st.isLoading = true
+  frames.buildFrame()
+  expect(scheduled.at(-1)).toBeNull()
+
+  st.isLoading = false
+  st.overlay = {
+    kind: 'selector',
+    state: { ...createSelectorState('Background tasks', [{ label: 'cron' }]), owner: SELECTOR_OWNER.background },
+  }
+  frames.buildFrame()
+  expect(scheduled.at(-1)).toBeNull()
 })

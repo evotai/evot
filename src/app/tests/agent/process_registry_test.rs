@@ -302,3 +302,268 @@ async fn persisted_session_schedules_survive_registry_restart_on_fs_storage() ->
     assert!(storage.load_schedules(session_id).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn backend_idle_wake_takes_over_after_external_watcher_detaches_and_tracks_daemon_cron(
+) -> TestResult {
+    use std::sync::Arc;
+
+    use evot::agent::Agent;
+    use evot::agent::QueryRequest;
+    use evot::agent::SubmitOutcome;
+    use evot::agent::ToolMode;
+    use evot::conf::Config;
+    use evot::conf::Protocol;
+    use evot::conf::ProviderProfile;
+    use evot::session::storage::MemoryStorage;
+    use evot_engine::provider::mock::MockProvider;
+    use evot_engine::provider::mock::MockResponse;
+    use evot_engine::provider::mock::MockToolCall;
+
+    let reg = ProcessRegistry::new();
+    let mgr = reg.acquire("sess-daemon-wake")?;
+    let _cron_id = mgr.start_schedule(evot_engine::tools::StartSchedule::Cron {
+        expression: "0 * * * *".into(),
+        prompt: "Patrol and fix bugs".into(),
+        max_iterations: None,
+        is_daemon: true,
+        exact_timing: false,
+        step_index: Some(1),
+    })?;
+    assert!(!reg.has_running_agent_tasks("sess-daemon-wake"));
+    assert!(reg.has_active_wake_sources("sess-daemon-wake"));
+    reg.retire("sess-daemon-wake").await;
+
+    let dir = tempfile::TempDir::new()?;
+    let mut config = Config::new(dir.path().to_path_buf());
+    config.providers.insert("test".into(), ProviderProfile {
+        protocol: Protocol::OpenAi,
+        api_key: "test-key".into(),
+        base_url: "http://localhost".into(),
+        models: vec!["test-model".into()],
+        compat_caps: Default::default(),
+        route_capabilities: Default::default(),
+        thinking_level: None,
+        context_window: None,
+        max_tokens: None,
+        supports_image: None,
+    });
+    config.llm.provider = "test".into();
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![MockToolCall {
+            name: "schedule".into(),
+            arguments: serde_json::json!({
+                "duration_seconds": 1,
+                "prompt": "Run scheduled bug fix",
+            }),
+        }]),
+        MockResponse::Text("Scheduled 1s timer.".into()),
+        MockResponse::Text("Executed scheduled bug fix.".into()),
+    ]);
+    let agent = Agent::new_with_provider_for_test(
+        &config,
+        dir.path().to_string_lossy(),
+        Arc::new(MemoryStorage::new()),
+        provider,
+    )?;
+
+    let (woke_tx, woke_rx) = tokio::sync::oneshot::channel::<String>();
+    let tx_slot = Arc::new(parking_lot::Mutex::new(Some(woke_tx)));
+    agent.set_background_wake_handler(Some(Arc::new(move |session_id, mut run| {
+        let tx_slot = Arc::clone(&tx_slot);
+        tokio::spawn(async move {
+            while run.next().await.is_some() {}
+            if let Some(tx) = tx_slot.lock().take() {
+                let _ = tx.send(session_id);
+            }
+        });
+    })));
+
+    let SubmitOutcome::Run(mut initial_run) = agent
+        .submit(QueryRequest::text("/schedule fix bug").mode(ToolMode::Interactive))
+        .await?
+    else {
+        return Err("expected started run".into());
+    };
+    let initial_session = initial_run.session_id.clone();
+
+    // Simulate an attached TUI watcher still polling when the initial turn finishes,
+    // then detaching (e.g. user switches session) BEFORE the 1s timer fires.
+    let agent_watcher = Arc::clone(&agent);
+    let watched_sid = initial_session.clone();
+    let watcher_task = tokio::spawn(async move {
+        let _ = agent_watcher
+            .wait_for_process_wake(&watched_sid, 50, 250)
+            .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    while initial_run.next().await.is_some() {}
+    watcher_task.await?;
+
+    let woken_session = tokio::time::timeout(std::time::Duration::from_secs(5), woke_rx).await??;
+    assert_eq!(woken_session, initial_session);
+    Ok(())
+}
+
+#[tokio::test]
+async fn restore_session_schedules_loads_persisted_cron_without_running_a_turn() -> TestResult {
+    use std::sync::Arc;
+
+    use evot::agent::Agent;
+    use evot::conf::Config;
+    use evot_engine::tools::PersistedSchedule;
+    use evot_engine::tools::TaskKind;
+
+    let dir = tempfile::tempdir()?;
+    let config = Config::new(dir.path().to_path_buf());
+    let agent = Agent::new(&config, dir.path().to_string_lossy().as_ref())?;
+    let session_id = "019a0000-0000-7000-8000-000000000099";
+
+    agent
+        .storage()
+        .save_schedules(session_id, vec![PersistedSchedule {
+            task_id: "task-7".into(),
+            step_index: Some(7),
+            kind: TaskKind::Cron,
+            prompt: "Patrol production cluster".into(),
+            started_at_ms: 1_700_000_000_000,
+            duration_ms: None,
+            fires_at_ms: None,
+            last_scheduled_slot_ms: None,
+            cancel_on: None,
+            cron_expression: Some("0 * * * *".into()),
+            exact_timing: false,
+            max_iterations: None,
+            iterations_completed: 1,
+            is_daemon: true,
+        }])
+        .await?;
+
+    // Before restoring, no ProcessManager exists for this resumed session.
+    assert!(agent.background_processes(session_id).is_empty());
+
+    // Restoring loads persisted schedules immediately so TUI active items show them.
+    let restored = agent.restore_session_schedules(session_id).await?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].task_id, "task-7");
+    assert_eq!(restored[0].kind, TaskKind::Cron);
+    assert!(restored[0].is_daemon);
+    assert_eq!(
+        restored[0].timer_prompt.as_deref(),
+        Some("Patrol production cluster")
+    );
+
+    // Subsequent calls are idempotent and background_processes now reports the live cron.
+    let again = agent.restore_session_schedules(session_id).await?;
+    assert_eq!(again.len(), 1);
+    assert_eq!(agent.background_processes(session_id).len(), 1);
+    drop(Arc::new(agent));
+    Ok(())
+}
+
+#[tokio::test]
+async fn backend_idle_wake_does_not_steal_notification_during_tui_handoff_grace() -> TestResult {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use evot::agent::Agent;
+    use evot::agent::QueryRequest;
+    use evot::agent::SubmitOutcome;
+    use evot::agent::ToolMode;
+    use evot::conf::Config;
+    use evot::conf::Protocol;
+    use evot::conf::ProviderProfile;
+    use evot::session::storage::MemoryStorage;
+    use evot_engine::provider::mock::MockProvider;
+    use evot_engine::provider::mock::MockResponse;
+    use evot_engine::provider::mock::MockToolCall;
+
+    let dir = tempfile::TempDir::new()?;
+    let mut config = Config::new(dir.path().to_path_buf());
+    config.providers.insert("test".into(), ProviderProfile {
+        protocol: Protocol::OpenAi,
+        api_key: "test-key".into(),
+        base_url: "http://localhost".into(),
+        models: vec!["test-model".into()],
+        compat_caps: Default::default(),
+        route_capabilities: Default::default(),
+        thinking_level: None,
+        context_window: None,
+        max_tokens: None,
+        supports_image: None,
+    });
+    config.llm.provider = "test".into();
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![MockToolCall {
+            name: "schedule".into(),
+            arguments: serde_json::json!({
+                "duration_seconds": 1,
+                "prompt": "Scan production logs",
+            }),
+        }]),
+        MockResponse::Text("Scheduled.".into()),
+        MockResponse::Text("Scanned production logs.".into()),
+    ]);
+    let agent = Agent::new_with_provider_for_test(
+        &config,
+        dir.path().to_string_lossy(),
+        Arc::new(MemoryStorage::new()),
+        provider,
+    )?;
+
+    let backend_stole = Arc::new(AtomicBool::new(false));
+    let backend_stole_flag = Arc::clone(&backend_stole);
+    agent.set_background_wake_handler(Some(Arc::new(move |_session_id, mut run| {
+        backend_stole_flag.store(true, Ordering::SeqCst);
+        tokio::spawn(async move { while run.next().await.is_some() {} });
+    })));
+
+    let SubmitOutcome::Run(mut initial_run) = agent
+        .submit(QueryRequest::text("/schedule scan logs").mode(ToolMode::Interactive))
+        .await?
+    else {
+        return Err("expected started run".into());
+    };
+    let session_id = initial_run.session_id.clone();
+    while initial_run.next().await.is_some() {}
+
+    // TUI wake loop watches the session, receives `woke == true` when the 1s
+    // timer fires, and then takes ~150ms across the NAPI/JS boundary before
+    // submitting the empty-text wake turn.
+    let woke = agent.wait_for_process_wake(&session_id, 100, 5000).await;
+    assert!(woke, "TUI watcher should wake when the 1s timer fires");
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        !backend_stole.load(Ordering::SeqCst),
+        "backend idle wake must defer during the TUI handoff grace window"
+    );
+    assert!(
+        agent.pending_process_wake_notifications(&session_id) > 0,
+        "notification must remain queued for the TUI wake run"
+    );
+
+    let SubmitOutcome::Run(mut wake_run) = agent
+        .submit(
+            QueryRequest::text("")
+                .session_id(Some(session_id.clone()))
+                .mode(ToolMode::Interactive),
+        )
+        .await?
+    else {
+        return Err("expected TUI wake run".into());
+    };
+    while wake_run.next().await.is_some() {}
+    assert!(!backend_stole.load(Ordering::SeqCst));
+    let entries = agent.storage().load_active_entries(&session_id).await?;
+    let saw_assistant = entries.iter().any(|entry| {
+        serde_json::to_string(&entry.item)
+            .map(|raw| raw.contains("Scanned production logs."))
+            .unwrap_or(false)
+    });
+    assert!(
+        saw_assistant,
+        "TUI wake run should consume the timer notification and complete the turn"
+    );
+    Ok(())
+}

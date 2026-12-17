@@ -9,7 +9,12 @@ import { assistantMessageToOutputLines } from '../../render/assistant.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
 import { buildUserMessage, type OutputLine } from '../../render/output.js'
 import type { BackgroundTerminals } from '../app/background/background-terminals.js'
-import { createActiveItemsNavState, reconcileActiveItemsNav } from '../app/background/active-items.js'
+import {
+  createActiveItemsNavState,
+  nextActiveItemsCountdownDelay,
+  reconcileActiveItemsNav,
+} from '../app/background/active-items.js'
+import { backgroundPanel } from '../app/selector/overlay-state.js'
 import { formatStepProgressLabel } from '../app/progress/step-tray.js'
 import { TranscriptPager } from '../app/session/transcript-pager.js'
 import { turnReview } from '../viewmodel/turn-review.js'
@@ -37,7 +42,7 @@ import { attachUpdateNotice, standaloneUpdateNotice, updateNoticeSpans } from '.
 import type { BannerCache } from '../widgets/banner-cache.js'
 import type { TerminalProgressBar } from '../widgets/progress-bar.js'
 import { formatSpinnerLine } from '../widgets/spinner.js'
-import { SELECTOR_OWNER } from '../../ui/selector-identity.js'
+import { isCommandSelector, SELECTOR_OWNER } from '../../ui/selector-identity.js'
 
 /** What this controller needs from the host. Looked up lazily on every use. */
 export interface FrameDeps {
@@ -79,7 +84,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     st.committedPrefixMayReshape = true
   }
 
-  function getPromptVM(): PromptVMInput {
+  function getPromptVM(nowMs: number): PromptVMInput {
     deps.suggestions.reconcile()
     deps.suggestionTicker.sync()
     const interaction = deps.runInteraction.snapshot(deps.runInteractionInput())
@@ -88,7 +93,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       : interaction.interruptTarget === 'background'
         ? interaction.interruptPending ? `esc again to stop all ${interaction.backgroundTasks} task${interaction.backgroundTasks === 1 ? '' : 's'}` : 'esc twice to stop all'
         : undefined
-    const activeItems = deps.backgroundTerminals.activeItems?.()
+    const activeItems = deps.backgroundTerminals.activeItems?.(nowMs)
     if (activeItems !== undefined) {
       st.activeItemsNav = reconcileActiveItemsNav(st.activeItemsNav ?? createActiveItemsNavState(), activeItems, deps.renderer.termRows)
     }
@@ -277,8 +282,9 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     // branch below builds it. A mounted command window freezes this boundary,
     // so late history/status commits cannot move its selector or composer.
     st.liveRegionStartRow = contentLines.length
+    const frameNow = Date.now()
     const activity = deps.activity.current()
-    const prompt = getPromptVM()
+    const prompt = getPromptVM(frameNow)
     const activeItemsNow = prompt.activeItems ?? []
     const compacting = Boolean(deps.runInteractionInput().compacting)
     const peerMirroring = !st.isLoading && Boolean(st.peerLive?.busy)
@@ -299,7 +305,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     })
     const attachStepTrayToSpinner = slots.steps && activity?.kind === 'spinner' && slots.activity
     let spinnerBlock = activity && slots.activity
-      ? buildRunStatusBlock(formatSpinnerLine(activity.state, Date.now(), activity.stats, {
+      ? buildRunStatusBlock(formatSpinnerLine(activity.state, frameNow, activity.stats, {
           ...activity.options,
           columns: cols,
           ...(attachStepTrayToSpinner ? { stepPrefix: formatStepProgressLabel(effectiveSteps) } : {}),
@@ -308,7 +314,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
 
     // One lifecycle tick and one optional wakeup per frame. Static text sleeps
     // until its rotation deadline instead of repainting at animation cadence.
-    const adSlotNow = Date.now()
+    const adSlotNow = frameNow
     const adSlotTick = tickAdSlot(st.adSlot, adSlotNow)
     const preEditorBlocks: ViewBlock[] = []
     // Build pending messages upfront so the height budget accounts for them,
@@ -331,10 +337,24 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     const adDelay = nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
       slots.card === 'idle' && queuedRows === 0 && deps.renderer.termCols >= 30)
     // During a turn the spinner already repaints the strip. While idle, share
-    // one wakeup with the ad slot and let static or hidden tasks sleep.
+    // one wakeup across the ad slot, breathing dots, and live schedule
+    // countdowns so ticks stay phase-locked to second boundaries.
+    const stripVisible = !commandWindowIsMounted
+      && !backgroundPanel(st.overlay)
+      && st.overlay.kind !== 'help'
+      && st.overlay.kind !== 'transcript-scroll'
+      && !(st.overlay.kind === 'selector' && st.focusedCommandWindowGeneration !== null && isCommandSelector(st.overlay.state))
+      && !(st.overlay.kind === 'none' && st.commandWindowPreview?.kind === 'selector')
     const animate = !st.isLoading && st.overlay.kind === 'none' && chalk.level >= 2
       && hasBreathingDot(activeItemsNow, st.activeItemsNav, prompt.rows)
-    deps.frameWakeup.replace(animate ? Math.min(adDelay ?? Infinity, SPINNER_INTERVAL_MS) : adDelay)
+    const countdownDelay = !st.isLoading && stripVisible
+      ? nextActiveItemsCountdownDelay(activeItemsNow, st.activeItemsNav, prompt.rows)
+      : null
+    let nextDelay = adDelay
+    for (const candidate of [animate ? SPINNER_INTERVAL_MS : null, countdownDelay]) {
+      if (candidate !== null) nextDelay = nextDelay === null ? candidate : Math.min(nextDelay, candidate)
+    }
+    deps.frameWakeup.replace(nextDelay)
     // Update notice: sits on the same row as the spinner so a long wait
     // never grows an extra blank line above the composer. Staged is green
     // because it wants to be seen: "restart when convenient". Downloading

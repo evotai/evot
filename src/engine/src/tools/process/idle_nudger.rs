@@ -33,22 +33,27 @@ pub const DEFAULT_IDLE_NUDGE_DURATION: Duration = Duration::from_secs(10 * 60);
 pub(super) const DEFAULT_INPUT_PROMPT_QUIET: Duration = Duration::from_secs(3);
 
 pub(super) fn default_idle_nudge_duration() -> Option<Duration> {
-    if let Ok(raw) = std::env::var("EVOT_BACKGROUND_IDLE_NUDGE_SECONDS") {
-        if let Ok(secs) = raw.trim().parse::<u64>() {
-            return (secs > 0).then(|| Duration::from_secs(secs));
+    for var_name in [
+        "EVOT_BACKGROUND_TASK_IDLE_NUDGE_SECONDS",
+        "EVOT_BACKGROUND_IDLE_NUDGE_SECONDS",
+    ] {
+        if let Ok(raw) = std::env::var(var_name) {
+            if let Ok(secs) = raw.trim().parse::<u64>() {
+                return (secs > 0).then(|| Duration::from_secs(secs));
+            }
         }
     }
     Some(DEFAULT_IDLE_NUDGE_DURATION)
 }
 
 struct IdleWorkStatus {
-    has_non_daemon_shell: bool,
+    has_non_daemon_work: bool,
     has_parked_schedule: bool,
     latest_activity: Option<Instant>,
 }
 
 fn inspect_idle_work(inner: &ProcessManagerInner) -> IdleWorkStatus {
-    let mut has_non_daemon_shell = false;
+    let mut has_non_daemon_work = !inner.external_senders.read().is_empty();
     let mut latest_activity: Option<Instant> = None;
 
     for task in inner.tasks.read().values() {
@@ -59,7 +64,7 @@ fn inspect_idle_work(inner: &ProcessManagerInner) -> IdleWorkStatus {
             task.state.lock().status,
             ProcessStatus::RunningBackground(_)
         ) {
-            has_non_daemon_shell = true;
+            has_non_daemon_work = true;
             let activity = task.last_activity();
             latest_activity = Some(match latest_activity {
                 Some(prev) => prev.max(activity),
@@ -68,14 +73,17 @@ fn inspect_idle_work(inner: &ProcessManagerInner) -> IdleWorkStatus {
         }
     }
 
+    // Only non-daemon parked schedules represent an explicit check-in timer for
+    // in-flight work; standing `is_daemon == true` crons neither trigger nor
+    // suppress idle nudges for unrelated dangling background tasks (agy parity).
     let has_parked_schedule = inner
         .schedules
         .read()
         .values()
-        .any(|schedule| !schedule.state.lock().status.is_terminal());
+        .any(|schedule| !schedule.is_daemon && !schedule.state.lock().status.is_terminal());
 
     IdleWorkStatus {
-        has_non_daemon_shell,
+        has_non_daemon_work,
         has_parked_schedule,
         latest_activity,
     }
@@ -93,7 +101,7 @@ pub(super) fn spawn_idle_nudge(inner: &Arc<ProcessManagerInner>) {
     let Some(duration) = *inner.idle_nudge_duration.lock() else {
         return;
     };
-    if !inspect_idle_work(inner).has_non_daemon_shell {
+    if !inspect_idle_work(inner).has_non_daemon_work {
         return;
     }
     let cancel = CancellationToken::new();
@@ -114,7 +122,7 @@ pub(super) fn spawn_idle_nudge(inner: &Arc<ProcessManagerInner>) {
                 return;
             }
             let status = inspect_idle_work(&inner);
-            if !status.has_non_daemon_shell {
+            if !status.has_non_daemon_work {
                 return;
             }
             // Defer to any explicit timer or cron so we never double-wake.

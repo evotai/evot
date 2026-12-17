@@ -41,6 +41,7 @@ pub(super) enum ScheduleConfig {
     },
     Cron {
         schedule: CronSchedule,
+        jitter_key: String,
         max_iterations: Option<u32>,
         exact_timing: bool,
     },
@@ -66,6 +67,7 @@ pub(super) struct ScheduleState {
     pub(super) cancelled_early: bool,
     pub(super) finished_at: Option<Instant>,
     pub(super) next_fire_at_ms: Option<u64>,
+    pub(super) last_scheduled_slot_ms: Option<u64>,
     pub(super) iterations_completed: u32,
 }
 
@@ -112,6 +114,7 @@ impl ScheduleTask {
                 started_at_ms: self.started_at_ms,
                 duration_ms: Some(duration.as_millis() as u64),
                 fires_at_ms: state.next_fire_at_ms,
+                last_scheduled_slot_ms: None,
                 cancel_on: Some(condition.as_str().to_string()),
                 cron_expression: None,
                 exact_timing: false,
@@ -123,6 +126,7 @@ impl ScheduleTask {
                 schedule,
                 max_iterations,
                 exact_timing,
+                ..
             } => Some(PersistedSchedule {
                 task_id: self.id.clone(),
                 step_index: self.step_index,
@@ -131,6 +135,7 @@ impl ScheduleTask {
                 started_at_ms: self.started_at_ms,
                 duration_ms: None,
                 fires_at_ms: state.next_fire_at_ms,
+                last_scheduled_slot_ms: state.last_scheduled_slot_ms,
                 cancel_on: None,
                 cron_expression: Some(schedule.expression().to_string()),
                 exact_timing: *exact_timing,
@@ -446,21 +451,29 @@ pub(super) fn spawn_schedule_runner(
                     }
                 };
 
-                (sync_persisted)();
+                if !closed.load(Ordering::Acquire) {
+                    (sync_persisted)();
+                }
 
                 if let Some((wakes_agent, user_cancelled)) = emit {
                     if !closed.load(Ordering::Acquire) && !task.state.lock().notification_claimed {
-                        let text = if user_cancelled {
-                            format_timer_user_cancelled(&task.id, &task.label)
+                        let (text, priority) = if user_cancelled {
+                            (
+                                format_timer_user_cancelled(&task.id, &task.label),
+                                NotificationPriority::Normal,
+                            )
                         } else {
-                            format_timer_fired(&task.id, &task.label, &task.prompt)
+                            (
+                                format_timer_fired(&task.id, &task.label, &task.prompt),
+                                NotificationPriority::High,
+                            )
                         };
                         bus.publish(PublishMessage {
                             sender_id: task.id.clone(),
                             text,
                             wakes_agent,
                             delivery: DeliveryPolicy::NextInvocation,
-                            priority: NotificationPriority::Normal,
+                            priority,
                             marks_sender_claimed: true,
                             triggers_early_cancel: false,
                         });
@@ -470,10 +483,12 @@ pub(super) fn spawn_schedule_runner(
         }
         ScheduleConfig::Cron {
             schedule,
+            jitter_key,
             max_iterations,
             exact_timing,
         } => {
             let schedule = schedule.clone();
+            let jitter_key = jitter_key.clone();
             let max_iterations = *max_iterations;
             let exact_timing = *exact_timing;
             tokio::spawn(async move {
@@ -484,14 +499,29 @@ pub(super) fn spawn_schedule_runner(
                             return;
                         }
                         let now = now_epoch_ms();
-                        let next = match state.next_fire_at_ms {
+                        match state.next_fire_at_ms {
                             Some(existing) if existing > now => Some(existing),
-                            _ => schedule.next_fire_epoch_ms(now, &task.id, exact_timing),
-                        };
-                        state.next_fire_at_ms = next;
-                        next
+                            _ => {
+                                let resolved = schedule.next_slot_and_fire_epoch_ms(
+                                    now,
+                                    state.last_scheduled_slot_ms,
+                                    &jitter_key,
+                                    exact_timing,
+                                );
+                                if let Some((slot_ms, fire_ms)) = resolved {
+                                    state.last_scheduled_slot_ms = Some(slot_ms);
+                                    state.next_fire_at_ms = Some(fire_ms);
+                                    Some(fire_ms)
+                                } else {
+                                    state.next_fire_at_ms = None;
+                                    None
+                                }
+                            }
+                        }
                     };
-                    (sync_persisted)();
+                    if !closed.load(Ordering::Acquire) {
+                        (sync_persisted)();
+                    }
 
                     let Some(target_ms) = next_fire_ms else {
                         let mut state = task.state.lock();
@@ -499,7 +529,9 @@ pub(super) fn spawn_schedule_runner(
                         state.finished_at = Some(Instant::now());
                         state.next_fire_at_ms = None;
                         drop(state);
-                        (sync_persisted)();
+                        if !closed.load(Ordering::Acquire) {
+                            (sync_persisted)();
+                        }
                         return;
                     };
 
@@ -510,6 +542,9 @@ pub(super) fn spawn_schedule_runner(
                     };
 
                     if !fired {
+                        if closed.load(Ordering::Acquire) {
+                            return;
+                        }
                         let notify_user_cancel = {
                             let mut state = task.state.lock();
                             if state.status.is_terminal() {
@@ -575,13 +610,15 @@ pub(super) fn spawn_schedule_runner(
                         ),
                         wakes_agent: true,
                         delivery: DeliveryPolicy::NextInvocation,
-                        priority: NotificationPriority::Normal,
+                        priority: NotificationPriority::High,
                         marks_sender_claimed: completed,
                         triggers_early_cancel: false,
                     });
 
                     if completed {
-                        (sync_persisted)();
+                        if !closed.load(Ordering::Acquire) {
+                            (sync_persisted)();
+                        }
                         return;
                     }
                 }

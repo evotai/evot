@@ -94,14 +94,10 @@ impl Agent {
             return;
         };
         if agent.background_wake_handler.read().is_none()
-            || agent
-                .assembler
-                .processes
-                .has_external_wake_watcher(&session_id)
             || (!agent
                 .assembler
                 .processes
-                .has_running_agent_tasks(&session_id)
+                .has_active_wake_sources(&session_id)
                 && agent
                     .assembler
                     .processes
@@ -129,7 +125,7 @@ impl Agent {
                 if !agent
                     .assembler
                     .processes
-                    .has_running_agent_tasks(&session_id)
+                    .has_active_wake_sources(&session_id)
                     && agent
                         .assembler
                         .processes
@@ -153,7 +149,7 @@ impl Agent {
                     || agent
                         .assembler
                         .processes
-                        .has_external_wake_watcher(&session_id)
+                        .should_defer_backend_wake(&session_id)
                     || agent
                         .assembler
                         .processes
@@ -397,7 +393,7 @@ impl Agent {
             }
             // Expanded into a normal prompt by `expand_prompt_command` after
             // this interception step; nothing to handle here.
-            Command::ClipSession | Command::SessionSearch(_) => Ok(None),
+            Command::ClipSession | Command::SessionSearch(_) | Command::Schedule { .. } => Ok(None),
         }
     }
 

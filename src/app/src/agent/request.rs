@@ -145,11 +145,20 @@ pub(super) async fn expand_prompt_command(
 ) -> Result<QueryRequest> {
     use crate::agent::command::clip_session_prompt;
     use crate::agent::command::parse_command;
+    use crate::agent::command::schedule_command_instructions;
     use crate::agent::command::Command;
     use crate::session::conversation::command_envelope::command_prompt;
 
     let input_text = request.input_text();
     let text = match parse_command(&input_text) {
+        Some(Command::Schedule { request: user_text }) => {
+            let instructions = schedule_command_instructions();
+            let envelope = command_prompt("schedule", &input_text, &instructions);
+            match user_text {
+                Some(tail) => format!("{envelope}\n\n{tail}"),
+                None => envelope,
+            }
+        }
         Some(Command::ClipSession) => {
             let memory = crate::agent::prompt::skill::load_skill(ctx.skills_dirs, "memory")
                 .map_err(|error| EvotError::Agent(format!("cannot load memory skill: {error}")))?;

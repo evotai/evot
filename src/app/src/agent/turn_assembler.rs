@@ -135,6 +135,44 @@ impl TurnAssembler {
         sections
     }
 
+    /// Restore persisted schedules and undelivered bus messages for `session_id`
+    /// from storage (idempotent per session). Only allocates a `ProcessManager`
+    /// when persisted state is actually present so ordinary resumes stay cheap.
+    pub(super) async fn ensure_session_schedules_restored(
+        &self,
+        session_id: &str,
+        storage: &dyn crate::session::storage::Storage,
+    ) -> Result<()> {
+        if !self.processes.mark_schedules_restored(session_id) {
+            return Ok(());
+        }
+        let saved_schedules = match storage.load_schedules(session_id).await {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::warn!(session_id = %session_id, %error, "failed to load persisted session schedules");
+                Vec::new()
+            }
+        };
+        let saved_messages = match storage.load_pending_messages(session_id).await {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::warn!(session_id = %session_id, %error, "failed to load persisted pending messages");
+                Vec::new()
+            }
+        };
+        if saved_schedules.is_empty() && saved_messages.is_empty() {
+            return Ok(());
+        }
+        let manager = self.processes.acquire(session_id)?;
+        if !saved_schedules.is_empty() {
+            manager.restore_schedules(saved_schedules);
+        }
+        if !saved_messages.is_empty() {
+            manager.restore_pending_messages(saved_messages);
+        }
+        Ok(())
+    }
+
     pub async fn build_turn(
         &self,
         llm: &LlmConfig,

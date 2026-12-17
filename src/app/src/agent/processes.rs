@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 
 use evot_engine::tools::BackgroundReason;
 use evot_engine::tools::PersistedMessage;
@@ -23,6 +24,11 @@ use crate::base::error::Result;
 
 const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION_PROCESS_MANAGERS: usize = 256;
+/// Grace period after an external interactive watcher (`wait_for_process_wake`)
+/// returns before backend idle auto-wake may assume the UI detached. Covers the
+/// async NAPI/JS hop between `waitForProcessWake() -> true` and `runQuery('')`
+/// so headless backend wake never steals (and gets aborted by) a TUI wake.
+const EXTERNAL_WAKE_HANDOFF_GRACE: Duration = Duration::from_millis(750);
 
 /// Session-scoped persistence callback for active schedules (keeps
 /// `ProcessRegistry` decoupled from concrete storage backends).
@@ -49,6 +55,10 @@ pub struct ProcessRegistry {
     /// awaiting `wait_for_wake_notification` per session, so backend idle wake
     /// scheduling defers cleanly instead of stealing live streamed runs.
     external_wake_watchers: Arc<Mutex<HashMap<String, usize>>>,
+    /// Timestamp of the most recent `woke == true` handoff to an external UI
+    /// watcher per session, bridging the brief gap while the TUI handles
+    /// `waitForProcessWake() -> true` and submits `query('')` back into Rust.
+    last_external_wake_handoff: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 struct ExternalWakeWatcherGuard {
@@ -160,6 +170,7 @@ impl ProcessRegistry {
     pub async fn retire(&self, session_id: &str) {
         self.orphans_announced.lock().remove(session_id);
         self.schedules_restored.lock().remove(session_id);
+        self.last_external_wake_handoff.lock().remove(session_id);
         let manager = self.managers.lock().remove(session_id);
         if let Some(manager) = manager {
             manager
@@ -244,6 +255,29 @@ impl ProcessRegistry {
             .find(|summary| summary.task_id == resolved))
     }
 
+    /// Trigger an active schedule (timer or cron) immediately on user demand.
+    pub fn trigger_schedule_now(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ProcessSummary>> {
+        let Some(manager) = self.get(session_id) else {
+            return Ok(None);
+        };
+        manager
+            .trigger_schedule_now(task_id)
+            .map_err(|e| EvotError::Run(e.to_string()))
+    }
+
+    /// Record that an interactive external host (e.g. TUI REPL) owns the
+    /// immediate wakeup for `session_id`, so headless backend idle wake defers
+    /// for `EXTERNAL_WAKE_HANDOFF_GRACE`.
+    pub(crate) fn record_external_wake_handoff(&self, session_id: &str) {
+        self.last_external_wake_handoff
+            .lock()
+            .insert(session_id.to_string(), Instant::now());
+    }
+
     /// Detach every foreground shell in a session, returning how many moved.
     pub fn background_foreground(&self, session_id: &str, reason: BackgroundReason) -> usize {
         self.get(session_id)
@@ -283,6 +317,11 @@ impl ProcessRegistry {
             .is_some_and(|manager| manager.has_running_agent_tasks())
     }
 
+    pub fn has_active_wake_sources(&self, session_id: &str) -> bool {
+        self.get(session_id)
+            .is_some_and(|manager| manager.has_active_wake_sources())
+    }
+
     pub fn has_external_wake_watcher(&self, session_id: &str) -> bool {
         self.external_wake_watchers
             .lock()
@@ -290,6 +329,22 @@ impl ProcessRegistry {
             .copied()
             .unwrap_or(0)
             > 0
+    }
+
+    /// True while an external UI watcher is actively awaiting wakes OR just
+    /// received a `woke == true` handoff within `EXTERNAL_WAKE_HANDOFF_GRACE`.
+    pub(crate) fn should_defer_backend_wake(&self, session_id: &str) -> bool {
+        if self.has_external_wake_watcher(session_id) {
+            return true;
+        }
+        let mut handoffs = self.last_external_wake_handoff.lock();
+        if let Some(handed_off_at) = handoffs.get(session_id).copied() {
+            if handed_off_at.elapsed() < EXTERNAL_WAKE_HANDOFF_GRACE {
+                return true;
+            }
+            handoffs.remove(session_id);
+        }
+        false
     }
 
     /// Wait asynchronously on behalf of an external interactive host (such as
@@ -309,8 +364,15 @@ impl ProcessRegistry {
             watchers: Arc::clone(&self.external_wake_watchers),
             session_id: session_id.to_string(),
         };
-        self.wait_for_wake_notification_internal(session_id, coalesce, timeout)
-            .await
+        let woke = self
+            .wait_for_wake_notification_internal(session_id, coalesce, timeout)
+            .await;
+        if woke {
+            self.last_external_wake_handoff
+                .lock()
+                .insert(session_id.to_string(), Instant::now());
+        }
+        woke
     }
 
     /// Internal wake waiter used by backend idle auto-wake scheduling without

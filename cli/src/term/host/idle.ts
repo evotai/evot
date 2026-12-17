@@ -66,7 +66,7 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
   }
 
   function syncBackgroundWaitFlag(): boolean {
-    const waiting = deps.backgroundTerminals.runningCount() > 0
+    const waiting = (deps.backgroundTerminals.waitingCount?.() ?? deps.backgroundTerminals.runningCount()) > 0
     if (waiting && st.backgroundWaitSince === null) {
       st.backgroundWaitSince = Date.now()
       return true
@@ -112,7 +112,8 @@ export function createIdleController(st: ReplState, deps: IdleDeps): IdleControl
       st.backgroundWaitSpinner = advanceSpinner(st.backgroundWaitSpinner)
       if (st.backgroundWaitSpinner.frame % TITLE_INTERVAL_FRAMES === 0) {
         const frame = st.titleFrame++
-        deps.setTerminalTitle(`${['⠂', '⠐'][frame % 2]} bg ${deps.backgroundTerminals.runningCount()}`)
+        const count = deps.backgroundTerminals.waitingCount?.() ?? deps.backgroundTerminals.runningCount()
+        deps.setTerminalTitle(`${['⠂', '⠐'][frame % 2]} bg ${count}`)
       }
       // Keep the idle TUI calm (matching agy): only tick at 1 Hz for clocks/title
       // while parked on background tasks instead of repainting at 10fps.

@@ -227,3 +227,35 @@ fn command_prompt_parser_ignores_mentions_and_bad_names() {
         Some(Some("make it daily"))
     );
 }
+
+#[test]
+fn parse_schedule_with_and_without_request() {
+    assert!(matches!(
+        parse_command("/schedule"),
+        Some(Command::Schedule { request: None })
+    ));
+    assert!(matches!(
+        parse_command("  /SCHEDULE  "),
+        Some(Command::Schedule { request: None })
+    ));
+    assert!(matches!(
+        parse_command("/schedule 每小时巡检线上 bendbox，有 bug 就修"),
+        Some(Command::Schedule {
+            request: Some(ref text)
+        }) if text == "每小时巡检线上 bendbox，有 bug 就修"
+    ));
+}
+
+#[test]
+fn schedule_instructions_guide_ask_user_for_missing_details() {
+    let instructions = evot::agent::command::schedule_command_instructions();
+    assert!(instructions.starts_with("The current local time is: "));
+    assert!(instructions
+        .contains("Please use the schedule tool to create a schedule as specified by the user."));
+    assert!(instructions.contains(
+        "call `ask_user` (when available) in a single batched call instead of asking in plain text"
+    ));
+    assert!(instructions.contains("`\"options\": []`"));
+    assert!(instructions
+        .contains("never invent generic repository or build tasks from workspace files"));
+}

@@ -34,7 +34,7 @@ export const backgroundProcess = object({
   kind: optional(oneOf('shell', 'timer', 'cron')),
   origin: optional(oneOf('agent', 'user')),
   description: optional(nullable(text)), recent_output: optional(array(text)), quiet_for_ms: optional(uint),
-  status: oneOf('running_foreground', 'running', 'completed', 'failed', 'killed'),
+  status: oneOf('running_foreground', 'running', 'completed', 'failed', 'timed_out', 'killed'),
   exit_code: nullable(integer), started_at_ms: optional(uint), elapsed_ms: uint,
   timer_duration_ms: optional(nullable(uint)),
   timer_condition: optional(nullable(text)),

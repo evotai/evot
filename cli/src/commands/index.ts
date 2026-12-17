@@ -28,6 +28,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/remote', description: 'Turn on Remote for this profile and show its QR code', usage: REMOTE_USAGE, arguments: ['on', 'off', 'devices'], handler: 'builtin', minPrefixLength: 4 },
   { name: '/new', description: 'Start a new session', handler: 'builtin' },
   { name: '/model', description: 'Show or change model', usage: '/model [name]', arguments: ['<name>'], handler: 'builtin' },
+  { name: '/schedule', description: 'Run an instruction on a recurring schedule or as a one-time timer', usage: '/schedule [request]', arguments: ['<request>'], handler: 'builtin', minPrefixLength: 4 },
   { name: '/task', description: 'Manage scheduled tasks, or import a shared one', usage: '/task [prompt | share-link]', handler: 'builtin' },
   { name: '/tasks', description: 'Show running and recent background tasks and timers', handler: 'builtin', minPrefixLength: 5, runSafe: true },
   { name: '/btw', description: 'Ask a quick read-only side question without interrupting the active run', usage: '/btw <question>', arguments: ['<question>'], handler: 'builtin', minPrefixLength: 4, runSafe: true, runSafeWithArgs: true },

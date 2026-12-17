@@ -16,6 +16,8 @@ import {
   shouldWakeForNotifications,
   stopAllMessage,
   stopOneMessage,
+  triggerNowMessage,
+  waitingBackgroundCount,
 } from './background-processes.js'
 import {
   buildActiveItems,
@@ -48,6 +50,7 @@ export interface BackgroundTerminalsClient {
   startUserBackgroundProcess?(sessionId: string, command: string): Promise<BackgroundProcess | null>
   sendBackgroundProcessInput?(sessionId: string, taskId: string, input: string, closeStdin?: boolean): Promise<BackgroundProcess | null>
   stopBackgroundProcess(sessionId: string, taskId: string): Promise<BackgroundProcess | null>
+  triggerBackgroundSchedule?(sessionId: string, taskId: string): BackgroundProcess | null
   stopAllBackgroundProcesses(sessionId: string): Promise<BackgroundProcess[]>
   backgroundForegroundProcesses(sessionId: string): number
   backgroundForegroundProcessesForMessage(sessionId: string): number
@@ -110,6 +113,7 @@ export interface BackgroundTerminalsDeps {
 
 const listPanel = (state: SelectorState): BackgroundPanel => ({ kind: 'selector', state })
 const outputPanel = (state: BackgroundOutputState): BackgroundPanel => ({ kind: 'background-output', state })
+const isScheduleKind = (kind: BackgroundProcess['kind']): boolean => kind === 'timer' || kind === 'cron'
 
 export class BackgroundTerminals {
   private processes: BackgroundProcess[] = []
@@ -170,7 +174,7 @@ export class BackgroundTerminals {
       if (item.header || !item.id) return item
       const process = this.processes.find(process => process.task_id === item.id)
       if (!process) return item
-      if (process.kind === 'timer') {
+      if (isScheduleKind(process.kind)) {
         return { ...item, activity: formatPanelActivity(undefined, process) }
       }
       if (process.output_file_truncated) return { ...item, activity: 'Output file capped — preview is incomplete' }
@@ -292,16 +296,22 @@ export class BackgroundTerminals {
     await this.pending
   }
 
-  /** Footer count: backgrounded work (detached shells + active timers). */
+  /** Footer count: backgrounded work (detached shells + active timers/crons). */
   runningCount(): number {
     return this.visibleSession === this.deps.sessionId() ? runningBackgroundCount(this.processes) : 0
   }
 
+  /** Non-daemon running tasks that hold the session in an idle `bg` wait state. */
+  waitingCount(): number {
+    return this.visibleSession === this.deps.sessionId() ? waitingBackgroundCount(this.processes) : 0
+  }
+
   /** Live active items projected for the inline strip beneath the composer. */
-  activeItems(): ActiveItem[] {
+  activeItems(nowMs?: number): ActiveItem[] {
     if (this.visibleSession !== this.deps.sessionId()) return []
-    const drift = this.polledAt > 0 ? Math.max(0, this.now() - this.polledAt) : 0
-    return buildActiveItems(this.processes, this.awaited(), drift)
+    const now = nowMs ?? this.now()
+    const drift = this.polledAt > 0 ? Math.max(0, now - this.polledAt) : 0
+    return buildActiveItems(this.processes, this.awaited(), drift, now)
   }
 
   /** Launch a user-initiated `!command` locally in the background (origin = user). */
@@ -323,12 +333,38 @@ export class BackgroundTerminals {
     this.track(this.stopFromPanel(taskId))
   }
 
+  /** Trigger a live timer or cron immediately (`r` shortcut in strip, detail view, or `/tasks`). */
+  runScheduleNow(taskId: string): boolean {
+    const sessionId = this.deps.sessionId()
+    const trigger = this.deps.client.triggerBackgroundSchedule
+    if (!sessionId || typeof trigger !== 'function' || this.isStopping()) return false
+    const process = this.processes.find(candidate => candidate.task_id === taskId)
+    if (!process || !isScheduleKind(process.kind) || !isLiveStatus(process.status)) return false
+    try {
+      const triggered = trigger.call(this.deps.client, sessionId, taskId)
+      if (!triggered) return false
+      if (!isLiveStatus(triggered.status)) {
+        this.announced.add(triggered.task_id)
+      }
+      this.deps.commit('trigger', triggerNowMessage(triggered, Boolean(this.deps.runInFlight?.())))
+      this.wakeArmed = true
+      this.refresh(true)
+      this.deps.requestRender()
+      return true
+    } catch (err) {
+      if (sessionId === this.deps.sessionId()) {
+        this.deps.commit('error', this.paint(`  Could not trigger ${shortTaskId(taskId)}: ${this.deps.errorText(err)}`))
+      }
+      return false
+    }
+  }
+
   /** Deliver stdin text (and optional EOF) to a running shell task (e.g. from remote web UI). */
   sendTaskInput(taskId: string, input: string, closeStdin = false): void {
     const sessionId = this.deps.sessionId()
     if (!sessionId || !this.deps.client.sendBackgroundProcessInput) return
     const process = this.processes.find(candidate => candidate.task_id === taskId)
-    if (!process || process.kind === 'timer' || !isLiveStatus(process.status)) return
+    if (!process || isScheduleKind(process.kind) || !isLiveStatus(process.status)) return
     const send = this.deps.client.sendBackgroundProcessInput.bind(this.deps.client)
     this.track((async () => {
       try {
@@ -347,10 +383,10 @@ export class BackgroundTerminals {
     if (!process) return false
     const panel = this.deps.panelState()
     this.returnPanel = returnToPrompt ? null : (panel?.kind === 'selector' ? panel.state : null)
-    const output = process.kind === 'timer' ? '' : this.readOutput(process)
+    const output = isScheduleKind(process.kind) ? '' : this.readOutput(process)
     this.latestOutput = output
     this.deps.openPanel(outputPanel(createBackgroundOutputState(process, output, returnToPrompt)))
-    if (process.kind !== 'timer' && isLiveStatus(process.status)) {
+    if (!isScheduleKind(process.kind) && isLiveStatus(process.status)) {
       this.subscribeOutput(process)
     } else {
       this.dispose()
@@ -383,8 +419,9 @@ export class BackgroundTerminals {
     if (!processes.length) return undefined
     const running = this.runningCount()
     const awaited = this.awaited()
-    const drift = this.polledAt > 0 ? Math.max(0, this.now() - this.polledAt) : 0
-    const activeById = new Map(buildActiveItems(processes, awaited, drift).map(item => [item.id, item]))
+    const now = this.now()
+    const drift = this.polledAt > 0 ? Math.max(0, now - this.polledAt) : 0
+    const activeById = new Map(buildActiveItems(processes, awaited, drift, now).map(item => [item.id, item]))
     const panel = createBackgroundPanelState(processes, awaited)
     const list = view === 'list' ? this.withActivity(panel) : panel
     const byId = new Map(processes.map(p => [p.task_id, p]))
@@ -615,8 +652,18 @@ export class BackgroundTerminals {
         this.deps.requestRender()
       }
       // Last in the poll: opening a turn re-enters the REPL, so every field
-      // above is already settled before control leaves this method.
-      if (allowWake) this.maybeWake(sessionId)
+      // above is already settled before control leaves this method. Even on
+      // non-waking refreshes (e.g. right after a run settles), re-arm if the
+      // wake queue is now empty so rapid back-to-back triggers never stall.
+      if (allowWake) {
+        this.maybeWake(sessionId)
+      } else if (!this.wakeArmed && !this.isStopping()) {
+        try {
+          if (this.deps.client.pendingProcessWakeNotifications(sessionId) === 0) {
+            this.wakeArmed = true
+          }
+        } catch { /* best effort */ }
+      }
     } catch {
       if (!allowWake || sessionChanged) {
         this.visibleSession = null
@@ -684,6 +731,15 @@ export class BackgroundTerminals {
         this.leaveOutputView(state)
         return true
       }
+      if (event.type === 'char' && event.char === 'r') {
+        const process = this.processes.find(candidate => candidate.task_id === state.taskId)
+        if (process && isScheduleKind(process.kind) && isLiveStatus(process.status)) {
+          this.dispose()
+          this.deps.updatePanel(null)
+          this.runScheduleNow(state.taskId)
+        }
+        return true
+      }
       if (event.type === 'char' && event.char === 'x') {
         const process = this.processes.find(candidate => candidate.task_id === state.taskId)
         if (process && isLiveStatus(process.status)) this.track(this.stopFromPanel(state.taskId))
@@ -707,6 +763,11 @@ export class BackgroundTerminals {
         return true
       case 'view':
         this.openOutputView(action.taskId)
+        return true
+      case 'run-now':
+        this.dispose()
+        this.deps.updatePanel(null)
+        this.runScheduleNow(action.taskId)
         return true
       case 'stop':
         this.track(this.stopFromPanel(action.taskId))
@@ -786,7 +847,7 @@ export class BackgroundTerminals {
     const wasLive = previous.some(candidate => candidate.task_id === taskId && isLiveStatus(candidate.status))
     if (wasLive && !isLiveStatus(process.status)) {
       this.dispose()
-      if (process.kind !== 'timer') {
+      if (!isScheduleKind(process.kind)) {
         this.latestOutput = this.readOutput(process)
       }
       if (!this.announced.has(process.task_id)) {
@@ -795,7 +856,7 @@ export class BackgroundTerminals {
         if (!process.stopped_by_user) this.wakeArmed = true
       }
     }
-    const next = refreshBackgroundOutputState(state, process, process.kind === 'timer' ? '' : this.latestOutput)
+    const next = refreshBackgroundOutputState(state, process, isScheduleKind(process.kind) ? '' : this.latestOutput)
     const previousText = formatLiveOutputView(state), nextText = formatLiveOutputView(next)
     const unchanged = state.hints.length === next.hints.length
       && state.metaLines.length === next.metaLines.length

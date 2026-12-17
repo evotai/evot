@@ -45,6 +45,7 @@ const COMMANDS: Entry[] = [
   ['/new', 'Start new session'],
   ['/share team', 'Live session link for signed-in teammates · private for owner only · off removes cloud copy'],
   ['/btw <question>', 'Ask a quick read-only side question without interrupting'],
+  ['/schedule [request]', 'Run an instruction on a recurring schedule or as a one-time timer'],
   ['/tasks', 'Show running and recent background tasks and timers'],
   ['/compact', 'Compact session context'],
   ['/env', 'Manage variables'],

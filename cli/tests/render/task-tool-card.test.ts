@@ -337,4 +337,30 @@ describe('task tool settled status', () => {
     expect(lines[0]?.startsWith('◷ background shell')).toBe(true)
     expect(lines[1]).toBe('  ✓ · completed · exit 0 · 1s · 1 line (ctrl+o)')
   })
+
+  test('schedule cards show spec + prompt headline and fold receipt status cleanly', () => {
+    const cronLines = render({
+      id: 'sched-1',
+      name: 'schedule',
+      args: { cron: '0 * * * *', prompt: 'Patrol bendbox and fix bugs', is_daemon: true },
+      previewCommand: 'cron (hourly) · daemon',
+      status: 'done',
+      result: 'Successfully scheduled cron (hourly) (task_id: task-21, mode: daemon).\nNext fire at: 2026-12-16 23:18:57 +08:00 (in 49m)\nPrompt: Patrol bendbox and fix bugs',
+      details: { task_id: 'sess-1/task-21', kind: 'cron', is_daemon: true, status: 'running' },
+    })
+    expect(cronLines[0]).toBe('◷ schedule  cron (hourly) · daemon: Patrol bendbox and fix bugs')
+    expect(cronLines[1]).toBe('  ✓ · scheduled · daemon · task-21 · 3 lines (ctrl+o)')
+
+    const earlyLines = render({
+      id: 'sched-2',
+      name: 'schedule',
+      args: { duration_seconds: 60, prompt: 'Check subagent', cancel_on: 'subagent-1' },
+      previewCommand: '1m timer (cancel on subagent-1)',
+      status: 'done',
+      result: 'Wait cancelled (task subagent-1 has already finished).',
+      details: { kind: 'timer', cancelled_early: true, status: 'cancelled_early' },
+    })
+    expect(earlyLines[0]).toBe('◷ schedule  1m timer (cancel on subagent-1): Check subagent')
+    expect(earlyLines[1]).toBe('  ✓ · cancelled early · 1 line (ctrl+o)')
+  })
 })

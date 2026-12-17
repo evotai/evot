@@ -4716,8 +4716,63 @@ fn cron_schedule_parses_standard_expressions_macros_and_deterministic_jitter() {
     let j1 = deterministic_jitter("task-42", 300);
     let j2 = deterministic_jitter("task-42", 300);
     assert_eq!(j1, j2);
-    assert!(j1 <= Duration::from_secs(30));
-    assert!(deterministic_jitter("task-42", 86_400) <= Duration::from_secs(60));
+    assert!(j1 < Duration::from_secs(300));
+    assert!(deterministic_jitter("task-42", 86_400) < Duration::from_secs(60));
+
+    // Two-tier jitter window parity with agy's `cronJitterWindow`:
+    // uniform epoch-aligned sub-daily intervals get full-period `[0, period)`,
+    // whereas pinned wall-clock / daily / day-restricted crons get `[0, 60s)`.
+    assert_eq!(hourly.jitter_window(), Duration::from_secs(3600));
+    assert_eq!(every5.jitter_window(), Duration::from_secs(300));
+    assert_eq!(
+        CronSchedule::parse("0 */6 * * *").unwrap().jitter_window(),
+        Duration::from_secs(6 * 3600)
+    );
+    assert_eq!(ny.jitter_window(), Duration::from_secs(60));
+    assert_eq!(sh.jitter_window(), Duration::from_secs(60));
+    assert_eq!(
+        CronSchedule::parse("30 * * * *").unwrap().jitter_window(),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        CronSchedule::parse("@daily").unwrap().jitter_window(),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        CronSchedule::parse("0 * * * 1").unwrap().jitter_window(),
+        Duration::from_secs(60)
+    );
+
+    // Phase-shifted slot lookup (`next_after(now - jitter) + jitter`):
+    // if `0 * * * *` has a jitter > 10m and is armed at `:10`, it must fire in
+    // the CURRENT hour at `:00 + jitter` instead of skipping to the next hour.
+    let utc_hourly = CronSchedule::parse("CRON_TZ=UTC 0 * * * *").unwrap();
+    let key = evotengine::tools::format_cron_jitter_key(
+        Some("e2f107bb-02b2-4904-b9a7-06afbb69b375"),
+        Some(623),
+        "0 * * * *",
+        "Patrol bendbox and fix bugs",
+    );
+    let jitter_ms = utc_hourly.cron_jitter(&key, false).as_millis() as u64;
+    assert!(jitter_ms < 3_600_000);
+    // Pick a `now_ms` inside the same hour strictly before `slot + jitter_ms` (when jitter >= 2m).
+    let hour_start_ms = chrono::DateTime::parse_from_rfc3339("2026-06-15T03:00:00Z")
+        .unwrap()
+        .timestamp_millis() as u64;
+    if jitter_ms > 120_000 {
+        let now_before_jitter = hour_start_ms + jitter_ms / 2;
+        let (slot1, fire1) = utc_hourly
+            .next_slot_and_fire_epoch_ms(now_before_jitter, None, &key, false)
+            .unwrap();
+        assert_eq!(slot1, hour_start_ms);
+        assert_eq!(fire1, hour_start_ms + jitter_ms);
+        // Anti-double-fire: passing `last_scheduled_slot_ms = Some(slot1)` advances to 04:00Z.
+        let (slot2, fire2) = utc_hourly
+            .next_slot_and_fire_epoch_ms(now_before_jitter, Some(slot1), &key, false)
+            .unwrap();
+        assert_eq!(slot2, hour_start_ms + 3_600_000);
+        assert_eq!(fire2, hour_start_ms + 3_600_000 + jitter_ms);
+    }
 }
 
 #[tokio::test]
@@ -4767,7 +4822,7 @@ async fn schedule_tool_supports_session_cron_daemon_semantics_and_persistence_re
     assert_eq!(task_id(&active_cron)?, "task-21");
     assert_eq!(active_cron.details["kind"], "cron");
     assert!(
-        text(&active_cron).contains("Next fire at:"),
+        text(&active_cron).contains("Next fire time:"),
         "{}",
         text(&active_cron)
     );
@@ -5077,5 +5132,202 @@ async fn pending_messages_persist_and_restore_and_external_sender_cancels_timer(
     let drained = restored.take_notifications();
     assert_eq!(drained.len(), 1);
     assert!(drained[0].contains("<task-id>subagent-7</task-id>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn agy_scheduler_parity_early_cancel_guards_daemon_idle_nudge_and_teardown_persistence(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::TempDir::new()?;
+    let saved_schedules = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let saved_ref = saved_schedules.clone();
+
+    let manager = Arc::new(ProcessManager::for_session("sess-agy-parity"));
+    manager.set_schedule_persister(Arc::new(move |items| {
+        *saved_ref.lock() = items;
+    }));
+    manager.set_idle_nudge_duration(Some(Duration::from_millis(100)));
+
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let schedule = ScheduleTool::new(manager.clone());
+
+    // 1. Subagent finishes right before `schedule(cancel_on="<subagent>")` ->
+    //    returns non-error `cancelled_early` ("already finished") receipt.
+    manager.register_external_sender("subagent-fix", "Fix failing test");
+    manager.unregister_external_sender("subagent-fix");
+    let finished_receipt = schedule
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 60,
+                "prompt": "Check subagent-fix",
+                "cancel_on": "subagent-fix"
+            }),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    assert_eq!(finished_receipt.details["status"], "cancelled_early");
+    assert!(
+        text(&finished_receipt)
+            .contains("Wait cancelled (task subagent-fix has already finished)."),
+        "{}",
+        text(&finished_receipt)
+    );
+
+    // 2. Undelivered subagent message already on bus -> `cancel_on="any"`
+    //    short-circuits synchronously with non-error `cancelled_early`.
+    manager.publish_external_notification(
+        "subagent-fix",
+        "<task-notification>\n<task-id>subagent-fix</task-id>\n<status>completed</status>\n<summary>Patched</summary>\n</task-notification>".into(),
+        true,
+        true,
+    );
+    let pending_receipt = schedule
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 60,
+                "prompt": "Wait for any update",
+                "cancel_on": "any"
+            }),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    assert_eq!(pending_receipt.details["status"], "cancelled_early");
+    assert!(
+        text(&pending_receipt)
+            .contains("Wait cancelled (agent already has undelivered messages from subagent-fix)."),
+        "{}",
+        text(&pending_receipt)
+    );
+    let _ = manager.take_notifications();
+
+    // 3. Standing `is_daemon: true` cron keeps `has_active_wake_sources() == true`,
+    //    `has_running_agent_tasks() == false`, and does NOT suppress `idle_nudger`
+    //    for an unrelated non-daemon background shell.
+    let daemon_cron = schedule
+        .execute(
+            serde_json::json!({
+                "cron": "0 * * * *",
+                "prompt": "Patrol bendbox and fix bugs",
+                "is_daemon": true
+            }),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    let cron_id = task_id(&daemon_cron)?.to_string();
+    assert!(!manager.has_running_agent_tasks());
+    assert!(manager.has_active_wake_sources());
+    assert_eq!(saved_schedules.lock().len(), 1);
+
+    let shell = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&shell)?.to_string();
+
+    manager.maybe_start_idle_nudge();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while manager.pending_notifications() == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let nudges = manager.take_notifications();
+    assert!(
+        nudges
+            .iter()
+            .any(|n| n.contains("<task-id>idle-nudge</task-id>")),
+        "daemon cron must not suppress idle nudger for dangling non-daemon shell: {nudges:?}"
+    );
+    let _ = manager.stop(&shell_id).await;
+    let _ = manager.take_notifications();
+
+    // 4. Host process teardown (`kill_all_now`) cancels in-memory tasks without
+    //    wiping persisted schedules on disk (`saved_schedules` retains `cron_id`).
+    manager.kill_all_now();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let survived = saved_schedules.lock().clone();
+    assert_eq!(survived.len(), 1);
+    assert_eq!(survived[0].task_id, cron_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn trigger_schedule_now_fires_cron_without_drifting_cadence_and_completes_timer_once(
+) -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::for_session("sess-run-now"));
+    let schedule = ScheduleTool::new(manager.clone());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+
+    let cron_res = schedule
+        .execute(
+            serde_json::json!({
+                "cron": "0 * * * *",
+                "prompt": "Inspect production logs now",
+                "max_iterations": 2,
+                "is_daemon": true,
+            }),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    let cron_id = task_id(&cron_res)?.to_string();
+    let initial_next_fire = manager
+        .summary(&cron_id)
+        .and_then(|s| s.next_fire_at_ms)
+        .ok_or("missing cron next_fire_at_ms")?;
+
+    let timer_res = schedule
+        .execute(
+            serde_json::json!({
+                "duration_seconds": 300,
+                "prompt": "Check pending PR",
+            }),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    let timer_id = task_id(&timer_res)?.to_string();
+
+    let shell_res = bash
+        .execute(
+            serde_json::json!({ "command": "sleep 30", "run_in_background": true }),
+            context("bash", dir.path()),
+        )
+        .await?;
+    let shell_id = task_id(&shell_res)?.to_string();
+
+    // Triggering a shell task is a no-op.
+    assert!(manager.trigger_schedule_now(&shell_id)?.is_none());
+
+    // Triggering a cron fires immediately without shifting its cadence or consuming max_iterations.
+    let cron_triggered = manager
+        .trigger_schedule_now(&cron_id)?
+        .ok_or("expected triggered cron summary")?;
+    assert_eq!(cron_triggered.status.as_str(), "running");
+    assert_eq!(cron_triggered.cron_iterations, Some(0));
+    assert_eq!(cron_triggered.next_fire_at_ms, Some(initial_next_fire));
+    assert_eq!(manager.pending_wake_notifications(), 1);
+    let cron_notes = manager.take_notifications();
+    assert_eq!(cron_notes.len(), 1);
+    assert!(cron_notes[0].contains("triggered now by the user"));
+    assert!(cron_notes[0].contains("Inspect production logs now"));
+
+    // Triggering a one-shot timer fires once, completes the timer, and suppresses any duplicate fire.
+    let timer_triggered = manager
+        .trigger_schedule_now(&timer_id)?
+        .ok_or("expected triggered timer summary")?;
+    assert_eq!(timer_triggered.status.as_str(), "completed");
+    assert_eq!(timer_triggered.next_fire_at_ms, None);
+    let timer_notes = manager.take_notifications();
+    assert_eq!(timer_notes.len(), 1);
+    assert!(timer_notes[0].contains("triggered now by the user"));
+    assert!(timer_notes[0].contains("Check pending PR"));
+
+    // Re-triggering the completed timer is a no-op and emits nothing further.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(manager.trigger_schedule_now(&timer_id)?.is_none());
+    assert_eq!(manager.pending_notifications(), 0);
+
+    let _ = manager.stop(&shell_id).await;
+    let _ = manager.stop(&cron_id).await;
     Ok(())
 }

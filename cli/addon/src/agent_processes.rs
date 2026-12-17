@@ -28,6 +28,16 @@ impl NapiAgent {
     }
 
     #[napi]
+    pub async fn restore_session_schedules(&self, session_id: String) -> Result<String> {
+        let summaries = self
+            .agent
+            .restore_session_schedules(&session_id)
+            .await
+            .map_err(|e| Error::from_reason(format!("restore session schedules: {e}")))?;
+        serialize_process_summaries(summaries)
+    }
+
+    #[napi]
     pub async fn send_background_process_input(
         &self,
         session_id: String,
@@ -59,6 +69,19 @@ impl NapiAgent {
             .stop_background_process(&session_id, &task_id)
             .await
             .map_err(|e| Error::from_reason(format!("stop background process: {e}")))?;
+        summary.map(serialize_process_summary).transpose()
+    }
+
+    #[napi]
+    pub fn trigger_background_schedule(
+        &self,
+        session_id: String,
+        task_id: String,
+    ) -> Result<Option<String>> {
+        let summary = self
+            .agent
+            .trigger_background_schedule(&session_id, &task_id)
+            .map_err(|e| Error::from_reason(format!("trigger background schedule: {e}")))?;
         summary.map(serialize_process_summary).transpose()
     }
 

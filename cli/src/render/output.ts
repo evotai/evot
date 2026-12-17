@@ -16,7 +16,7 @@ import { skippedBySteering } from './tool-timeline.js'
 import { renderMarkdown, renderThinkingMarkdown } from './markdown.js'
 import { colorizeUnifiedDiffRows, type DiffRowKind } from './diff.js'
 import { truncate, formatDuration, formatElapsed, formatWallClock, humanBytes, toolResultLines, formatBashCommandDisplay, EXPAND_HINT, COLLAPSE_HINT, summarizeInline } from '../ui/format.js'
-import { stripTaskSetup } from './task-label.js'
+import { shortTaskId, stripTaskSetup } from './task-label.js'
 import { formatCompactionCompleted } from './verbose.js'
 import type { EventCard, EventText, UICompaction, UIToolCall } from './message-types.js'
 
@@ -158,6 +158,7 @@ function toolPrimaryArg(
     return formatBashCommandDisplay(expanded ? command : stripTaskSetup(command).command, expanded, true).headline
   }
 
+  if (n === 'schedule') return scheduleHeadline(args, previewCommand)
   if (n === 'session_search') return sessionSearchScope(args)
   if (n === 'sandbox_propose' || n === 'sandbox_delete') return typeof args?.name === 'string' ? args.name : ''
 
@@ -827,7 +828,7 @@ export function buildToolResult(
   // count (`read` says `3 lines`) only gets the hint. Shell output folds
   // even at one row: a command's single line is often a long path or a
   // wrapped error, and the status row already says how the command ended.
-  const shell = name.toLowerCase() === 'bash' || isTaskTool(name)
+  const shell = name.toLowerCase() === 'bash' || name.toLowerCase() === 'schedule' || isTaskTool(name)
   const folded = !expanded && (bodyRows.length > 1 || (shell && !isError && !taskFailed && bodyRows.length > 0))
   const statusParts = isError
     ? ['failed', summary, duration, result && !expanded ? errorReason(result, summary || 'failed') : ''].filter(Boolean)
@@ -1467,6 +1468,16 @@ function toolResultSummary(
     if (parts.length > 0) return parts.join(' · ')
   }
 
+  if (normalizedName === 'schedule') {
+    if (details.cancelled_early === true || detailString(details, 'status') === 'cancelled_early') {
+      return 'cancelled early'
+    }
+    const id = detailString(details, 'task_id')
+    const shortId = id ? shortTaskId(id) : ''
+    const mode = details.is_daemon === true ? 'daemon' : ''
+    return ['scheduled', mode, shortId].filter(Boolean).join(' · ')
+  }
+
   if (normalizedName === 'session_search') {
     const coverage = sessionSearchCoverage(args, details)
     if (coverage) return coverage
@@ -1504,6 +1515,15 @@ function toolResultSummary(
 // session_search — `/sessions <request>` pages through the archive. The card
 // says what was searched and how much of it was covered, not the JSON size.
 // ---------------------------------------------------------------------------
+
+function scheduleHeadline(args: Record<string, unknown>, previewCommand?: string): string {
+  const duration = typeof args?.duration_seconds === 'number' ? `${Math.max(1, Math.trunc(args.duration_seconds))}s timer` : ''
+  const cron = typeof args?.cron === 'string' && args.cron.trim() ? `cron (${args.cron.trim()})` : ''
+  const spec = (previewCommand ?? '').trim() || duration || cron
+  const prompt = typeof args?.prompt === 'string' ? args.prompt.replace(/\r?\n/g, ' ').trim() : ''
+  if (spec && prompt) return `${spec}: ${prompt}`
+  return spec || prompt
+}
 
 const SESSION_SEARCH_KEYWORDS_SHOWN = 4
 

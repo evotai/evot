@@ -132,6 +132,15 @@ describe('resolveCommand', () => {
     expect(result).toEqual({ kind: 'unknown' })
   })
 
+  test('resolves /schedule and /sch prefix with optional request', () => {
+    expect(resolveCommand('/schedule')).toEqual({ kind: 'resolved', name: '/schedule', args: '' })
+    expect(resolveCommand('/sch patrol bendbox and fix bugs')).toEqual({
+      kind: 'resolved',
+      name: '/schedule',
+      args: 'patrol bendbox and fix bugs',
+    })
+  })
+
   test('resolves /compact with optional instructions', () => {
     expect(resolveCommand('/compact')).toEqual({ kind: 'resolved', name: '/compact', args: '' })
     expect(resolveCommand('/compact preserve implementation details')).toEqual({

@@ -5,9 +5,13 @@ import {
   activeItemsVisibleCount,
   activeItemsWindow,
   buildActiveItems,
+  COUNTDOWN_TICK_PADDING_MS,
   createActiveItemsNavState,
   decideActiveItemsKey,
   focusActiveItems,
+  formatCountdown,
+  nextActiveItemsCountdownDelay,
+  nextCountdownTickMs,
   reconcileActiveItemsNav,
 } from '../../../src/term/app/background/active-items.js'
 import {
@@ -318,5 +322,109 @@ describe('prompt + active items strip + timer detail rendering', () => {
       .join('\n')
     expect(rendered).toContain('daemon')
     expect(rendered).toContain('waiting for input')
+  })
+
+  test('renders cron label with prompt snippet and uses cancel/details hints when focused', () => {
+    const now = Date.now()
+    const cron = proc({
+      task_id: 'task-42',
+      kind: 'cron',
+      command: 'cron (hourly)',
+      cwd: '',
+      output_path: '',
+      cron_expression: '0 * * * *',
+      timer_prompt: '巡检线上 Bendbox 异常并自动修复',
+      next_fire_at_ms: now + 45 * 60_000,
+      is_daemon: true,
+    })
+    const items = buildActiveItems([cron], [], 0, now)
+    expect(items).toHaveLength(1)
+    expect(items[0]!.label).toBe('cron (hourly) · 巡检线上 Bendbox 异常并自动修复')
+    expect(items[0]!.statusText).toBe('daemon · next in 45m')
+
+    const nav = focusActiveItems(items, 30)
+    const rendered = stripAnsi(blocksToLines(buildPromptBlocks(promptInput({
+      backgroundProcessCount: 1,
+      activeItems: items,
+      activeItemsNav: nav,
+    }))).join('\n'))
+    expect(rendered).toContain('cron (hourly) · 巡检线上 Bendbox')
+    expect(rendered).toContain('daemon · next in 45m')
+    expect(rendered).toContain('Enter view details')
+    expect(rendered).toContain('r run now')
+    expect(rendered).toContain('x cancel')
+    expect(rendered).not.toContain('Enter view output')
+
+    expect(decideActiveItemsKey({ type: 'char', char: 'r' }, nav, items, 30)).toEqual({
+      kind: 'run-now',
+      taskId: 'task-42',
+    })
+
+    const shellItems = buildActiveItems([proc({ task_id: 'sh-1' })])
+    const shellNav = focusActiveItems(shellItems, 30)
+    expect(decideActiveItemsKey({ type: 'char', char: 'r' }, shellNav, shellItems, 30)).toEqual({
+      kind: 'none',
+    })
+    const shellRendered = stripAnsi(blocksToLines(buildPromptBlocks(promptInput({
+      backgroundProcessCount: 1,
+      activeItems: shellItems,
+      activeItemsNav: shellNav,
+    }))).join('\n'))
+    expect(shellRendered).not.toContain('r run now')
+  })
+
+  test('countdown ticks phase-lock to exact wall-clock second boundaries without drift or skipped seconds', () => {
+    // 54m 19.350s displays as "54m 20s"; first tick lands 16ms past the boundary,
+    // and every subsequent tick fires at an exact 1000ms cadence.
+    let remaining = 54 * 60_000 + 19_350
+    const labels: string[] = [formatCountdown(remaining)]
+    const delays: number[] = []
+    for (let i = 0; i < 5; i++) {
+      const delay = nextCountdownTickMs(remaining)!
+      delays.push(delay)
+      remaining -= delay
+      labels.push(formatCountdown(remaining))
+    }
+    expect(delays).toEqual([350 + COUNTDOWN_TICK_PADDING_MS, 1000, 1000, 1000, 1000])
+    expect(labels).toEqual(['54m 20s', '54m 19s', '54m 18s', '54m 17s', '54m 16s', '54m 15s'])
+
+    // Over 1 hour (seconds omitted), wait until the minute boundary instead of ticking every second.
+    expect(formatCountdown(3_659_500)).toBe('1h 1m')
+    const overHourDelay = nextCountdownTickMs(3_659_500)!
+    expect(overHourDelay).toBe(500 + COUNTDOWN_TICK_PADDING_MS)
+    expect(formatCountdown(3_659_500 - overHourDelay)).toBe('1h')
+    expect(formatCountdown(3_719_000)).toBe('1h 1m')
+    expect(nextCountdownTickMs(3_719_000)).toBe(60_000 + COUNTDOWN_TICK_PADDING_MS)
+
+    // At or below 0 ("firing…"), stop ticking.
+    expect(nextCountdownTickMs(0)).toBeNull()
+    expect(nextCountdownTickMs(-50)).toBeNull()
+
+    // Picks earliest visible schedule boundary and ignores off-screen schedules.
+    const now = 1_700_000_000_000
+    const nav = createActiveItemsNavState()
+    const visibleCron = proc({
+      task_id: 'cron-a',
+      kind: 'cron',
+      is_daemon: true,
+      started_at_ms: now - 1_000,
+      next_fire_at_ms: now + 54 * 60_000 + 19_200,
+    })
+    const visibleTimer = timerProc({
+      task_id: 'tmr-b',
+      started_at_ms: now - 2_000,
+      next_fire_at_ms: now + 42_700,
+    })
+    const hiddenCron = proc({
+      task_id: 'cron-c',
+      kind: 'cron',
+      started_at_ms: now - 3_000,
+      next_fire_at_ms: now + 10_050,
+    })
+    const items = buildActiveItems([visibleCron, visibleTimer, hiddenCron], [], 0, now)
+    // At rows=20, only 2 items fit (`cron-a`, `tmr-b`), so `cron-c` (50ms) is ignored.
+    expect(nextActiveItemsCountdownDelay(items, nav, 20)).toBe(200 + COUNTDOWN_TICK_PADDING_MS)
+    // At rows=30, all 3 fit, so `cron-c` (50ms) wins.
+    expect(nextActiveItemsCountdownDelay(items, nav, 30)).toBe(50 + COUNTDOWN_TICK_PADDING_MS)
   })
 })

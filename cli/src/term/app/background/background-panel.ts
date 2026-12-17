@@ -94,7 +94,10 @@ export function formatTaskTimestamp(epochMs: number | undefined): string {
 }
 
 /** Remaining ms for a running timer process. */
-function timerRemaining(process: BackgroundProcess): number {
+function timerRemaining(process: BackgroundProcess, nowMs = Date.now()): number {
+  if (typeof process.next_fire_at_ms === 'number' && Number.isFinite(process.next_fire_at_ms) && process.next_fire_at_ms > 0) {
+    return Math.max(0, process.next_fire_at_ms - nowMs)
+  }
   const total = process.timer_duration_ms ?? 0
   if (total <= 0) return 0
   return Math.max(0, total - Math.max(0, process.elapsed_ms))
@@ -114,6 +117,8 @@ export function formatStatusDetail(process: BackgroundProcess): string {
         return `fired · ${elapsed}`
       case 'failed':
         return `failed · ${elapsed}`
+      case 'timed_out':
+        return `timed out · ${elapsed}`
       case 'killed':
         return process.stopped_by_user
           ? `cancelled by user · ${elapsed}`
@@ -132,6 +137,8 @@ export function formatStatusDetail(process: BackgroundProcess): string {
         return `completed · ${elapsed}`
       case 'failed':
         return `failed · ${elapsed}`
+      case 'timed_out':
+        return `timed out · ${elapsed}`
       case 'killed':
         return process.stopped_by_user
           ? `cancelled by user · ${elapsed}`
@@ -149,6 +156,8 @@ export function formatStatusDetail(process: BackgroundProcess): string {
       return `${exit}${elapsed}`
     case 'failed':
       return `failed · ${exit}${elapsed}`
+    case 'timed_out':
+      return `timed out · ${exit}${elapsed}`
     case 'killed':
       // "cancelled" when the user asked for it, matching the task tool cards:
       // the same task must not read as `stopped` here and `cancelled by user`
@@ -337,6 +346,7 @@ function nearestFocusable(items: SelectorItem[], index: number): number {
 
 export type BackgroundPanelAction =
   | { kind: 'view'; taskId: string }
+  | { kind: 'run-now'; taskId: string }
   | { kind: 'stop'; taskId: string }
   | { kind: 'stop-all' }
   | { kind: 'close' }
@@ -345,17 +355,18 @@ export type BackgroundPanelAction =
 /**
  * Map a keypress inside the panel onto an action.
  *
- * `enter` views output, `x` stops the focused task, `X` stops every task, and
- * `esc` closes. Stopping an already-finished task is a no-op rather than an
- * error: its process is gone, so there is nothing to signal.
+ * `enter` views output, `r` runs a live schedule now, `x` stops the focused
+ * task, `X` stops every task, and `esc` closes. Stopping an already-finished
+ * task is a no-op rather than an error: its process is gone, so there is
+ * nothing to signal.
  *
  * The panel deliberately has no type-to-filter: a session holds at most a
- * handful of shells, and reserving bare letters for actions keeps `x` free for
- * the destructive gesture instead of hiding it behind a modifier.
+ * handful of shells, and reserving bare letters for actions keeps `r`/`x` free
+ * for direct actions instead of hiding them behind a modifier.
  */
 export function decideBackgroundPanelAction(
   event: KeyEvent,
-  focused: { id: string; live: boolean } | null,
+  focused: { id: string; live: boolean; kind?: 'shell' | 'timer' | 'cron' } | null,
 ): BackgroundPanelAction {
   if (event.type === 'escape') return { kind: 'close' }
   if (event.type === 'enter') {
@@ -366,6 +377,10 @@ export function decideBackgroundPanelAction(
   // stop-all, so both are accepted.
   if (event.type === 'shift-char' && event.char.toLowerCase() === 'x') return { kind: 'stop-all' }
   if (event.type === 'char' && event.char === 'X') return { kind: 'stop-all' }
+  if (event.type === 'char' && event.char === 'r') {
+    if (!focused || !focused.live || (focused.kind !== 'timer' && focused.kind !== 'cron')) return { kind: 'none' }
+    return { kind: 'run-now', taskId: focused.id }
+  }
   if (event.type === 'char' && event.char === 'x') {
     if (!focused || !focused.live) return { kind: 'none' }
     return { kind: 'stop', taskId: focused.id }
@@ -392,6 +407,7 @@ export function backgroundPanelHints(
   return [
     ...(focused ? [{ keys: ['up', 'down'], action: 'select' } satisfies Hint] : []),
     ...(focused ? [{ keys: 'enter', action: isSchedule ? 'view details' : 'view output' } satisfies Hint] : []),
+    ...(focused?.live && isSchedule ? [{ keys: 'r', action: 'run now' } satisfies Hint] : []),
     ...(focused?.live ? [{ keys: 'x', action: isSchedule ? 'cancel' : 'stop' } satisfies Hint] : []),
     ...(runningCount > 1 ? [{ keys: 'X', action: 'stop all' } satisfies Hint] : []),
     { keys: 'escape', action: 'close' },
@@ -523,6 +539,9 @@ export function backgroundOutputHints(process: BackgroundProcess, returnToPrompt
       { keys: ['pgup', 'pgdn'], action: 'page' } satisfies Hint,
       { keys: ['home', 'end'], action: 'top/end' } satisfies Hint,
     ] : []),
+    ...(isLiveStatus(process.status) && isSchedule
+      ? [{ keys: 'r', action: 'run now' } satisfies Hint]
+      : []),
     ...(isLiveStatus(process.status)
       ? [{ keys: 'x', action: process.kind === 'cron' ? 'cancel cron' : process.kind === 'timer' ? 'cancel timer' : 'stop' } satisfies Hint]
       : []),
@@ -709,5 +728,6 @@ const STATUS_MARK: Record<BackgroundProcess['status'], string> = {
   running: '●',
   completed: '✓',
   failed: '✗',
+  timed_out: '✗',
   killed: '■',
 }

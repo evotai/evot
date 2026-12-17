@@ -181,11 +181,142 @@ describe('stop messages', () => {
       timer_prompt: 'Check CI',
       is_daemon: true,
     })
-    expect(buildActiveItems([cronProc])[0]).toMatchObject({ id: 'task-12345', kind: 'cron', label: 'cron (every 5m)', statusText: 'daemon' })
+    expect(buildActiveItems([cronProc])[0]).toMatchObject({ id: 'task-12345', kind: 'cron', label: 'cron (every 5m) · Check CI', statusText: 'daemon' })
     const detail = buildBackgroundOutputRegionLines(createBackgroundOutputState(cronProc, ''), 90, 20)
       .map(stripAnsi).join('\n')
     expect(detail).toContain('Scheduled cron · task-12345')
     expect(detail).toContain('*/5 * * * * (daemon)')
     expect(detail).toContain('Iterations: 2/5')
+  })
+
+  test('timed_out tasks decode cleanly alongside running crons and cron detail skips output file watching', async () => {
+    const { decodeResult, backgroundProcesses } = await import('../../../src/native/contracts/results.js')
+    const { BackgroundTerminals } = await import('../../../src/term/app/background/background-terminals.js')
+
+    const decoded = decodeResult(JSON.stringify([
+      proc({ task_id: 'task-1', status: 'timed_out', exit_code: null, stopped_by_user: false }),
+      proc({
+        task_id: 'task-2',
+        kind: 'cron',
+        command: 'cron (hourly)',
+        cwd: '',
+        output_path: '',
+        status: 'running',
+        stopped_by_user: false,
+        cron_expression: '0 * * * *',
+        timer_prompt: 'Inspect production',
+        is_daemon: true,
+      }),
+    ]), backgroundProcesses)
+    expect(decoded).toHaveLength(2)
+
+    let readCalls = 0
+    let watchCalls = 0
+    let panel: unknown = null
+    const ctrl = new BackgroundTerminals({
+      client: {
+        backgroundProcesses: () => decoded,
+        stopBackgroundProcess: async () => null,
+        stopAllBackgroundProcesses: async () => [],
+        backgroundForegroundProcesses: () => 0,
+        backgroundForegroundProcessesForMessage: () => 0,
+        blockingTaskWaits: () => 0,
+        pendingProcessWakeNotifications: () => 0,
+        releaseBlockingTaskWaits: () => 0,
+        killAllBackgroundProcessesNow: () => 0,
+      },
+      sessionId: () => 'sess-1',
+      commit: () => {},
+      requestRender: () => {},
+      errorText: err => String(err),
+      readOutput: () => { readCalls++; return '' },
+      watchOutput: () => { watchCalls++; return () => {} },
+      openPanel: next => { panel = next },
+      updatePanel: next => { panel = next },
+      panelOpen: () => panel !== null,
+      panelState: () => panel as never,
+    })
+
+    ctrl.refresh(false)
+    expect(ctrl.activeItems().map(i => i.id)).toEqual(['task-2'])
+    expect(ctrl.runningCount()).toBe(1)
+    expect(ctrl.waitingCount()).toBe(0)
+    expect(ctrl.openTaskDetail('task-2', true)).toBe(true)
+    expect(readCalls).toBe(0)
+    expect(watchCalls).toBe(0)
+  })
+
+  test('pressing r in cron detail view or /tasks triggers immediate execution and wakes the session', async () => {
+    const { BackgroundTerminals } = await import('../../../src/term/app/background/background-terminals.js')
+    const { backgroundPanelHints, createBackgroundOutputState, decideBackgroundPanelAction } = await import('../../../src/term/app/background/background-panel.js')
+
+    const cron = proc({
+      task_id: 'task-7',
+      kind: 'cron',
+      command: 'cron (every 30m)',
+      cwd: '',
+      output_path: '',
+      status: 'running',
+      stopped_by_user: false,
+      cron_expression: '*/30 * * * *',
+      timer_prompt: 'Scan production logs',
+      is_daemon: true,
+    })
+
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'r' }, { id: 'task-7', live: true, kind: 'cron' })).toEqual({
+      kind: 'run-now',
+      taskId: 'task-7',
+    })
+    expect(decideBackgroundPanelAction({ type: 'char', char: 'r' }, { id: 'sh-1', live: true, kind: 'shell' })).toEqual({
+      kind: 'none',
+    })
+    expect(backgroundPanelHints({ id: 'task-7', live: true, kind: 'cron' }, 1).map(h => h.action)).toContain('run now')
+    expect(createBackgroundOutputState(cron, '', true).hints.map(h => h.action)).toContain('run now')
+
+    let pendingWake = 0
+    let wakeCalls = 0
+    let triggerCalls = 0
+    const committed: string[] = []
+    let panel: unknown = null
+    const ctrl = new BackgroundTerminals({
+      client: {
+        backgroundProcesses: () => [cron],
+        stopBackgroundProcess: async () => null,
+        triggerBackgroundSchedule: (_sid, id) => {
+          triggerCalls++
+          pendingWake = 1
+          return id === 'task-7' ? cron : null
+        },
+        stopAllBackgroundProcesses: async () => [],
+        backgroundForegroundProcesses: () => 0,
+        backgroundForegroundProcessesForMessage: () => 0,
+        blockingTaskWaits: () => 0,
+        pendingProcessWakeNotifications: () => pendingWake,
+        releaseBlockingTaskWaits: () => 0,
+        killAllBackgroundProcessesNow: () => 0,
+      },
+      sessionId: () => 'sess-1',
+      commit: (_slot, text) => { committed.push(text) },
+      requestRender: () => {},
+      errorText: err => String(err),
+      readOutput: () => '',
+      openPanel: next => { panel = next },
+      updatePanel: next => { panel = next },
+      panelOpen: () => panel !== null,
+      panelState: () => panel as never,
+      wakeForNotifications: () => { wakeCalls++ },
+      runInFlight: () => false,
+      queuedMessages: () => 0,
+      overlayBlocking: () => false,
+    })
+
+    ctrl.refresh(false)
+    expect(ctrl.openTaskDetail('task-7', true)).toBe(true)
+    expect(panel).not.toBeNull()
+    expect(ctrl.handlePanelKey({ type: 'char', char: 'r' })).toBe(true)
+    expect(panel).toBeNull()
+    expect(triggerCalls).toBe(1)
+    expect(wakeCalls).toBe(1)
+    expect(committed[0]).toContain('Triggered task-7 now')
   })
 })

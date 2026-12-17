@@ -29,6 +29,7 @@ import type { PromptSuggestion } from '../app/suggestion/index.js'
 import type { RendererTrace } from '../diagnostics/renderer-trace.js'
 import type { CommandWindowController } from './command-window.js'
 import type { FrameController } from './frame.js'
+import type { IdleController } from './idle.js'
 import type { ScrollbackController } from './scrollback.js'
 import type { RunController } from './run.js'
 import type { QueueLifecycle } from '../app/queue/queue-lifecycle.js'
@@ -52,6 +53,7 @@ export interface SessionDeps {
   readonly compactLines: OutputLine[]
   readonly expandedLines: OutputLine[]
   readonly frames: FrameController
+  readonly idle?: Pick<IdleController, 'syncBackgroundNow'>
   readonly privacyFeed: PrivacyFeed
   readonly refreshConfigInfo: () => void
   readonly renderer: TermRenderer
@@ -217,6 +219,9 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       ])
       await refreshForkTrail(session.session_id)
       if (revision !== st.composerRevision || st.destroyed) return 'resumed'
+      try { await deps.agent.restoreSessionSchedules?.(session.session_id) } catch {}
+      if (revision !== st.composerRevision || st.destroyed) return 'resumed'
+      deps.idle?.syncBackgroundNow()
       deps.sessionSync?.bind(session.session_id)
       deps.peerSync?.bind(session.session_id)
       if (sessionCwd && sessionCwd !== deps.agent.cwd) {

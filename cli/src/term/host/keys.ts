@@ -193,6 +193,12 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
           deps.backgroundTerminals.openTaskDetail(action.taskId, true)
           return
         }
+        if (action.kind === 'run-now') {
+          st.activeItemsNav = blurActiveItems(st.activeItemsNav)
+          deps.backgroundTerminals.runScheduleNow?.(action.taskId)
+          deps.renderer.requestRender()
+          return
+        }
         if (action.kind === 'stop') {
           deps.backgroundTerminals.stopTask(action.taskId)
           deps.renderer.requestRender()

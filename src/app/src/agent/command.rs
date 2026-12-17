@@ -21,7 +21,31 @@ pub enum Command {
     /// through the run-scoped `session_search` tool. Bare `/sessions` is a TUI
     /// command (the resume selector).
     SessionSearch(crate::session::search::SessionSearch),
+    /// `/schedule [request]` — create or manage an in-session recurring cron or
+    /// one-shot timer via the `schedule` tool (matching agy's `/schedule`).
+    Schedule {
+        request: Option<String>,
+    },
     UsageError(String),
+}
+
+/// Prompt instructions attached when `/schedule` expands into an agent turn.
+/// Matches agy CLI's `/schedule` UX while explicitly guiding non-Gemini models
+/// to collect missing task/timing details through `ask_user` instead of plain text.
+pub const SCHEDULE_COMMAND_INSTRUCTIONS: &str = "\
+Please use the schedule tool to create a schedule as specified by the user.
+
+If what to do or when/how often to run it is missing or ambiguous (for example, bare `/schedule`), call `ask_user` (when available) in a single batched call instead of asking in plain text. Only ask about missing details:
+- Task (only if missing): if prior conversation messages clearly suggest 2–3 concrete candidate tasks, offer them as clickable options (put the best match first with `(Recommended)`); otherwise (for example, a new session with no prior conversation), pass `\"options\": []` so `ask_user` opens a direct text input — never invent generic repository or build tasks from workspace files.
+- Schedule (only if missing): offer 3–4 concrete clickable choices covering common recurring intervals and a concrete one-time delay (for example, every hour `(Recommended)`, every 30 minutes, daily at 09:00, and in 30 minutes one-time). Do not add an \"Other\" option (the UI provides custom input) and do not ask a separate timer-vs-cron mode question.
+
+Match the user's or conversation's language. Once the task and timing are clear, call `schedule` (or `manage_task` if the user wants to inspect or cancel existing schedules) directly.";
+
+/// Format `/schedule` command instructions with agy's local-time header so
+/// relative times and local cron expressions resolve accurately.
+pub fn schedule_command_instructions() -> String {
+    let now = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    format!("The current local time is: {now}.\n\n{SCHEDULE_COMMAND_INSTRUCTIONS}")
 }
 
 /// Build the prompt `/clip all` expands into. The command injects the memory
@@ -77,6 +101,15 @@ pub fn parse_command(text: &str) -> Option<Command> {
                 "Usage: /sessions <what you are looking for, optionally with a time range>"
                     .to_string(),
             ),
+        });
+    }
+    if lower == "/schedule" || lower.starts_with("/schedule ") {
+        let arg = trimmed
+            .get("/schedule".len()..)
+            .map(str::trim)
+            .unwrap_or("");
+        return Some(Command::Schedule {
+            request: (!arg.is_empty()).then(|| arg.to_string()),
         });
     }
     if lower == "/clip" || lower.starts_with("/clip ") {

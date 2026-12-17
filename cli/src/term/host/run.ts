@@ -444,8 +444,8 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         // Git commands and background tasks can change inside tool subprocesses.
         // Refresh synchronously when any tool settles so the git branch and
         // inline active items strip appear in the same frame with zero pop-in flash.
-        if (event.kind === 'tool_finished' && update.rerenderStatus) {
-          deps.gitInfo.refresh()
+        if (event.kind === 'tool_finished') {
+          if (update.rerenderStatus) deps.gitInfo.refresh()
           deps.idle.syncBackgroundNow?.()
         }
 

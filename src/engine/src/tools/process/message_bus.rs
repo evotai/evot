@@ -37,9 +37,34 @@ pub(super) enum DeliveryPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum NotificationPriority {
-    Failure = 0,
-    Normal = 1,
-    Advisory = 2,
+    /// Explicit scheduled timer / cron wakeups (agy `MESSAGE_PRIORITY_HIGH`).
+    High,
+    /// Non-zero / timed-out background command failures.
+    Failure,
+    /// Normal background task & subagent completions.
+    Normal,
+    /// Passive idle nudges.
+    Advisory,
+}
+
+impl NotificationPriority {
+    fn to_persisted_code(self) -> u8 {
+        match self {
+            Self::Failure => 0,
+            Self::Normal => 1,
+            Self::Advisory => 2,
+            Self::High => 3,
+        }
+    }
+
+    fn from_persisted_code(code: u8) -> Self {
+        match code {
+            0 => Self::Failure,
+            2 => Self::Advisory,
+            3 => Self::High,
+            _ => Self::Normal,
+        }
+    }
 }
 
 /// Serializable snapshot of an undelivered bus message so queued async
@@ -133,7 +158,7 @@ impl SessionMessageBus {
                 text: msg.text.clone(),
                 wakes_agent: msg.wakes_agent,
                 mid_turn_eligible: msg.delivery == DeliveryPolicy::NextInvocation,
-                priority: msg.priority as u8,
+                priority: msg.priority.to_persisted_code(),
                 marks_sender_claimed: msg.marks_sender_claimed,
                 triggers_early_cancel: msg.triggers_early_cancel,
             })
@@ -158,11 +183,7 @@ impl SessionMessageBus {
                 } else {
                     DeliveryPolicy::WhenIdle
                 };
-                let priority = match item.priority {
-                    0 => NotificationPriority::Failure,
-                    2 => NotificationPriority::Advisory,
-                    _ => NotificationPriority::Normal,
-                };
+                let priority = NotificationPriority::from_persisted_code(item.priority);
                 if item.wakes_agent && delivery == DeliveryPolicy::NextInvocation {
                     wake_mid_turn = true;
                 }

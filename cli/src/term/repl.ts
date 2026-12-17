@@ -764,6 +764,51 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
 
   setTerminalTitle('✳')
 
+  // Built before startup resume: restoring a session syncs background
+  // schedules immediately, and those reads go through the host getter.
+  const backgroundTerminals = new BackgroundTerminals({
+    columns: () => renderer.termCols,
+    rows: () => renderer.termRows,
+    client: agent,
+    sessionId: () => st.sessionId,
+    commit: scrollback.commitBackgroundLine,
+    requestRender: () => renderer.requestRender(),
+    errorText,
+    paintError: text => renderErrorNotice(text.trimStart()),
+    readOutput: path => readOutputTail(path),
+    watchOutput: watchOutputFile,
+    openPanel: panel => {
+      st.overlay = panel
+      renderer.requestRender()
+    },
+    updatePanel: panel => {
+      // Only ever touch the overlay while the panel owns it: an async stop
+      // landing after the user moved on must not close a different overlay.
+      if (!backgroundPanel(st.overlay)) return
+      st.overlay = panel ?? { kind: 'none' }
+      renderer.requestRender()
+    },
+    panelOpen: () => backgroundPanel(st.overlay) !== null,
+    panelState: () => backgroundPanel(st.overlay),
+    // A run drains the notification queue itself between turns, so waking is
+    // only for the idle case.
+    runInFlight: () => st.isLoading,
+    queuedMessages: () => pendingQueue.visible(currentQueueTarget(st)).length,
+    // An ask overlay is the agent waiting on the user: seizing the turn would
+    // answer a question they have not answered yet.
+    overlayBlocking: () => st.overlay.kind === 'ask-user',
+    awaitedTaskIds: () => st.isLoading
+      ? awaitedTaskIds(assistantToolCalls(st.streamMachine?.appState.currentAssistantContent ?? []))
+      : [],
+    wakeForNotifications: () => {
+      // No text: build_turn puts the queued completion notices into this turn's
+      // input, so a synthetic prompt would duplicate what the model just read.
+      // Fire-and-forget because the poll cannot await; runQuery owns its own
+      // lifecycle and errors from here.
+      void runCtl.runQuery('')
+    },
+  })
+
   // The session the REPL starts in honors the startup overrides. When they
   // cannot be honored (e.g. the session's model lacks the requested level),
   // exit instead of running on a selection the user did not ask for. Other
@@ -842,49 +887,6 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
 
   renderer.setRenderCallback(frames.buildFrame)
 
-
-  const backgroundTerminals = new BackgroundTerminals({
-    columns: () => renderer.termCols,
-    rows: () => renderer.termRows,
-    client: agent,
-    sessionId: () => st.sessionId,
-    commit: scrollback.commitBackgroundLine,
-    requestRender: () => renderer.requestRender(),
-    errorText,
-    paintError: text => renderErrorNotice(text.trimStart()),
-    readOutput: path => readOutputTail(path),
-    watchOutput: watchOutputFile,
-    openPanel: panel => {
-      st.overlay = panel
-      renderer.requestRender()
-    },
-    updatePanel: panel => {
-      // Only ever touch the overlay while the panel owns it: an async stop
-      // landing after the user moved on must not close a different overlay.
-      if (!backgroundPanel(st.overlay)) return
-      st.overlay = panel ?? { kind: 'none' }
-      renderer.requestRender()
-    },
-    panelOpen: () => backgroundPanel(st.overlay) !== null,
-    panelState: () => backgroundPanel(st.overlay),
-    // A run drains the notification queue itself between turns, so waking is
-    // only for the idle case.
-    runInFlight: () => st.isLoading,
-    queuedMessages: () => pendingQueue.visible(currentQueueTarget(st)).length,
-    // An ask overlay is the agent waiting on the user: seizing the turn would
-    // answer a question they have not answered yet.
-    overlayBlocking: () => st.overlay.kind === 'ask-user',
-    awaitedTaskIds: () => st.isLoading
-      ? awaitedTaskIds(assistantToolCalls(st.streamMachine?.appState.currentAssistantContent ?? []))
-      : [],
-    wakeForNotifications: () => {
-      // No text: build_turn puts the queued completion notices into this turn's
-      // input, so a synthetic prompt would duplicate what the model just read.
-      // Fire-and-forget because the poll cannot await; runQuery owns its own
-      // lifecycle and errors from here.
-      void runCtl.runQuery('')
-    },
-  })
 
   backgroundCleanup.add(() => backgroundTerminals.killAllNow())
   resources.add(backgroundTerminals.startWakeLoop())

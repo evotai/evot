@@ -148,10 +148,12 @@ export function buildActiveItemsBlocks(
 
   if (nav.focused) {
     const selected = items[win.selectedIndex]
-    const stopVerb = selected?.kind === 'timer' ? 'cancel' : 'stop'
+    const isSchedule = selected?.kind === 'timer' || selected?.kind === 'cron'
+    const stopVerb = isSchedule ? 'cancel' : 'stop'
     const parts = [
       '↑/↓ select',
-      selected?.kind === 'timer' ? 'Enter view details' : 'Enter view output',
+      isSchedule ? 'Enter view details' : 'Enter view output',
+      ...(isSchedule ? ['r run now'] : []),
       `x ${stopVerb}`,
       ...(items.length > 1 ? ['X stop all'] : []),
       'Esc back to input',

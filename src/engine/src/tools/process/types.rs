@@ -144,6 +144,39 @@ pub enum StartSchedule {
     },
 }
 
+/// Outcome of arming a timer or cron via [`super::ProcessManager::start_schedule_with_outcome`].
+///
+/// Mirrors `agy`'s `ScheduleTool.startTimer`, where pre-satisfied early-cancel
+/// conditions (`isFinishedTask` and `pendingCancellation`) short-circuit cleanly
+/// with a non-error `cancelled_early` receipt rather than failing the tool call
+/// or parking a doomed timer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlyCancelReason {
+    /// Target task or subagent had already reached a terminal state.
+    TaskAlreadyFinished { task_id: String },
+    /// An undelivered message satisfying `cancel_on` was already queued on the bus.
+    UndeliveredMessage { sender_id: String },
+}
+
+impl EarlyCancelReason {
+    pub fn format_message(&self) -> String {
+        match self {
+            Self::TaskAlreadyFinished { task_id } => {
+                format!("Wait cancelled (task {task_id} has already finished).")
+            }
+            Self::UndeliveredMessage { sender_id } => {
+                format!("Wait cancelled (agent already has undelivered messages from {sender_id}).")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartScheduleOutcome {
+    Scheduled { task_id: String },
+    CancelledEarly { reason: EarlyCancelReason },
+}
+
 /// Durable representation of an active session Timer or Cron so the engine can
 /// restore pending schedules across restarts and `/resume` (matching agy's
 /// `ScheduleTool.Continue`).
@@ -158,6 +191,8 @@ pub struct PersistedSchedule {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scheduled_slot_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_on: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

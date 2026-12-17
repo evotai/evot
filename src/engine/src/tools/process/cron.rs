@@ -12,8 +12,10 @@ use jiff::civil;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-/// Maximum deterministic jitter applied when `exact_timing` is false.
-const MAX_JITTER_SECS: u64 = 60;
+/// Fallback jitter window (`[0, 60s)`) for pinned wall-clock schedules
+/// (e.g. `0 9 * * *`, `30 * * * *`, `0 0 * * *`), matching agy's `cronJitterWindow`.
+const PINNED_JITTER_WINDOW_SECS: u64 = 60;
+const MINUTES_PER_DAY: u32 = 24 * 60;
 
 #[derive(Debug, Clone)]
 pub struct CronSchedule {
@@ -26,6 +28,7 @@ pub struct CronSchedule {
     months: Vec<u32>,
     days_of_week: Vec<u32>,
     dom_wildcard: bool,
+    month_wildcard: bool,
     dow_wildcard: bool,
 }
 
@@ -39,6 +42,7 @@ impl PartialEq for CronSchedule {
             && self.months == other.months
             && self.days_of_week == other.days_of_week
             && self.dom_wildcard == other.dom_wildcard
+            && self.month_wildcard == other.month_wildcard
             && self.dow_wildcard == other.dow_wildcard
     }
 }
@@ -82,8 +86,9 @@ impl CronSchedule {
             days_of_month,
             months,
             days_of_week,
-            dom_wildcard: parts[2] == "*",
-            dow_wildcard: parts[4] == "*",
+            dom_wildcard: is_wildcard_field(parts[2]),
+            month_wildcard: is_wildcard_field(parts[3]),
+            dow_wildcard: is_wildcard_field(parts[4]),
         })
     }
 
@@ -157,26 +162,90 @@ impl CronSchedule {
         None
     }
 
+    /// Two-tier jitter window matching agy's `cronJitterWindow`:
+    /// - Full period `[0, period)` when `dom`, `month`, and `dow` are unrestricted,
+    ///   `00:00` is a valid slot, and the first two intervals are uniform and `< 24h`
+    ///   (e.g. `0 * * * *` -> `1h`, `*/15 * * * *` -> `15m`, `0 */6 * * *` -> `6h`).
+    /// - Fallback `[0, 60s)` for pinned wall-clock times (`0 9 * * *`, `30 * * * *`,
+    ///   `0 0 * * *`) or day/month-restricted expressions.
+    pub fn jitter_window(&self) -> Duration {
+        if self.dom_wildcard
+            && self.month_wildcard
+            && self.dow_wildcard
+            && self.minutes.contains(&0)
+            && self.hours.contains(&0)
+        {
+            let mut offsets = Vec::with_capacity(2);
+            'probe: for day in 0u32..2 {
+                for &hour in &self.hours {
+                    for &minute in &self.minutes {
+                        let total = day * MINUTES_PER_DAY + hour * 60 + minute;
+                        if total == 0 {
+                            continue;
+                        }
+                        offsets.push(total);
+                        if offsets.len() == 2 {
+                            break 'probe;
+                        }
+                    }
+                }
+            }
+            if let [m1, m2] = offsets.as_slice() {
+                let d1 = *m1;
+                let d2 = m2.saturating_sub(*m1);
+                if d1 > 0 && d1 == d2 && d1 < MINUTES_PER_DAY {
+                    return Duration::from_secs(u64::from(d1) * 60);
+                }
+            }
+        }
+        Duration::from_secs(PINNED_JITTER_WINDOW_SECS)
+    }
+
+    /// Deterministic cron jitter matching agy's `CalculateCronJitter`
+    /// (`FNV1a_64(key) % window_nanos`, or `0` when `exact_timing` is true).
+    pub fn cron_jitter(&self, jitter_key: &str, exact_timing: bool) -> Duration {
+        if exact_timing {
+            return Duration::ZERO;
+        }
+        deterministic_jitter_for_window(jitter_key, self.jitter_window())
+    }
+
+    /// Compute `(base_slot_ms, fire_at_ms)` strictly after `now_ms` using agy's
+    /// phase-shifted lookup (`next_after(now - jitter) + jitter`) and
+    /// `last_scheduled_slot_ms` anti-double-fire cursor.
+    pub fn next_slot_and_fire_epoch_ms(
+        &self,
+        now_ms: u64,
+        last_scheduled_slot_ms: Option<u64>,
+        jitter_key: &str,
+        exact_timing: bool,
+    ) -> Option<(u64, u64)> {
+        let jitter_ms = u64::try_from(self.cron_jitter(jitter_key, exact_timing).as_millis())
+            .unwrap_or(u64::MAX);
+        let shifted_now = now_ms.saturating_sub(jitter_ms);
+        let mut slot_ms = self.next_after_epoch_ms(shifted_now)?;
+        if let Some(last_slot) = last_scheduled_slot_ms {
+            if slot_ms <= last_slot {
+                slot_ms = self.next_after_epoch_ms(last_slot)?;
+            }
+        }
+        while slot_ms.saturating_add(jitter_ms) <= now_ms {
+            slot_ms = self.next_after_epoch_ms(slot_ms)?;
+        }
+        Some((slot_ms, slot_ms.saturating_add(jitter_ms)))
+    }
+
     /// Compute the next fire time in Unix epoch milliseconds strictly after
-    /// `after_ms`, adding optional deterministic jitter when `exact_timing` is
-    /// false so concurrent crons do not thundering-herd at `:00`.
+    /// `after_ms`, applying two-tier phase-shifted deterministic jitter when
+    /// `exact_timing` is false.
     pub fn next_fire_epoch_ms(
         &self,
         after_ms: u64,
         jitter_key: &str,
         exact_timing: bool,
     ) -> Option<u64> {
-        let base_ms = self.next_after_epoch_ms(after_ms)?;
-        let jitter = if exact_timing {
-            Duration::ZERO
-        } else {
-            let interval_secs = self
-                .next_after_epoch_ms(base_ms)
-                .map(|second_ms| second_ms.saturating_sub(base_ms) / 1000)
-                .unwrap_or(60);
-            deterministic_jitter(jitter_key, interval_secs)
-        };
-        Some(base_ms.saturating_add(jitter.as_millis() as u64))
+        self.next_slot_and_fire_epoch_ms(after_ms, None, jitter_key, exact_timing)
+            .map(|(_, fire_ms)| fire_ms)
     }
 
     fn matches_day(&self, dt: civil::DateTime) -> bool {
@@ -207,19 +276,56 @@ impl CronSchedule {
     }
 }
 
-/// Deterministic per-key jitter bounded to `min(interval / 10, MAX_JITTER_SECS)`.
-pub fn deterministic_jitter(key: &str, interval_secs: u64) -> Duration {
-    let max_secs = (interval_secs / 10).min(MAX_JITTER_SECS);
-    if max_secs == 0 {
-        return Duration::ZERO;
-    }
-    // FNV-1a 64-bit hash — deterministic across processes and restarts.
+/// Build agy's canonical 4-tuple jitter seed: `"{session_id}_{step_index}_{cron_expr}_{prompt}"`.
+pub fn format_cron_jitter_key(
+    session_id: Option<&str>,
+    step_index: Option<u64>,
+    cron_expr: &str,
+    prompt: &str,
+) -> String {
+    format!(
+        "{}_{}_{}_{}",
+        session_id.unwrap_or(""),
+        step_index.unwrap_or(0),
+        cron_expr.trim(),
+        prompt.trim()
+    )
+}
+
+/// FNV-1a 64-bit hash — deterministic across processes, architectures, and restarts.
+pub fn fnv1a_64(key: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in key.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Duration::from_secs(hash % (max_secs + 1))
+    hash
+}
+
+fn deterministic_jitter_for_window(key: &str, window: Duration) -> Duration {
+    let Ok(window_nanos) = u64::try_from(window.as_nanos()) else {
+        return Duration::ZERO;
+    };
+    if window_nanos == 0 {
+        return Duration::ZERO;
+    }
+    Duration::from_nanos(fnv1a_64(key) % window_nanos)
+}
+
+/// Deterministic per-key jitter within `[0, window)` where uniform sub-daily
+/// intervals (`< 24h`) use the full interval window and daily+ intervals fall
+/// back to `[0, 60s)`.
+pub fn deterministic_jitter(key: &str, interval_secs: u64) -> Duration {
+    let window_secs = if interval_secs > 0 && interval_secs < 24 * 3600 {
+        interval_secs
+    } else {
+        PINNED_JITTER_WINDOW_SECS.min(interval_secs)
+    };
+    deterministic_jitter_for_window(key, Duration::from_secs(window_secs))
+}
+
+fn is_wildcard_field(field: &str) -> bool {
+    matches!(field.trim(), "*" | "*/1")
 }
 
 /// Format an epoch-millisecond fire instant as a human-readable wall-clock

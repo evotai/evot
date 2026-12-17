@@ -824,4 +824,43 @@ describe('free-text question (no options)', () => {
     const state = createAskState(freeText)
     expect(handleAskKeyEvent(state, 'escape').action).toBe('cancel')
   })
+
+  test('multi-question flow starting with free-text advances to options tab and submits both answers', () => {
+    const scheduleAsk = [
+      { header: 'Task', question: 'What should this schedule do?', options: [] },
+      {
+        header: 'Schedule',
+        question: 'When or how often should it run?',
+        options: [
+          { label: 'Every hour (Recommended)', description: 'Recurring hourly check' },
+          { label: 'Daily at 09:00', description: 'Once every morning' },
+        ],
+      },
+    ]
+    let state = createAskState(scheduleAsk)
+    expect(renderAskVM(state)).toContain('Type your answer.')
+    for (const ch of 'check logs') {
+      const r = handleAskKeyEvent(state, 'char', ch)
+      if (r.action === 'update') state = r.state
+    }
+    const next = handleAskKeyEvent(state, 'enter')
+    expect(next.action).toBe('update')
+    if (next.action !== 'update') throw new Error('expected advance to schedule tab')
+    expect(next.state.currentTab).toBe(1)
+    expect(renderAskVM(next.state)).toContain('1. Every hour (Recommended)')
+
+    const pick = handleAskKeyEvent(next.state, 'enter')
+    expect(pick.action).toBe('update')
+    if (pick.action !== 'update') throw new Error('expected submit review tab')
+    expect(pick.state.onSubmitTab).toBe(true)
+
+    const done = handleAskKeyEvent(pick.state, 'enter')
+    expect(done.action).toBe('submit')
+    if (done.action === 'submit') {
+      expect(askStateToResponse(done.state)).toEqual([
+        { header: 'Task', question: 'What should this schedule do?', answer: 'check logs' },
+        { header: 'Schedule', question: 'When or how often should it run?', answer: 'Every hour (Recommended)' },
+      ])
+    }
+  })
 })

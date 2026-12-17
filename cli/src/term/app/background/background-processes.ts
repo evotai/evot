@@ -13,7 +13,7 @@ import { BACKGROUND_PANEL_SHORTCUT_HINT, formatCommandLabel, sanitizeTerminalOut
 
 /** Terminal states, i.e. the task will never produce output again. */
 function isSettled(status: BackgroundProcess['status']): boolean {
-  return status === 'completed' || status === 'failed' || status === 'killed'
+  return status === 'completed' || status === 'failed' || status === 'timed_out' || status === 'killed'
 }
 
 /**
@@ -50,8 +50,12 @@ export function settledNoticeCard(process: BackgroundProcess): { state: 'error' 
     const how = process.stopped_by_user ? 'was cancelled by the user' : 'was stopped'
     return { state: 'success', summary: `  ■ ${id} ${how}` }
   }
-  const outcome = process.status === 'failed' ? '✗ failed' : '✓ completed'
-  const state = process.status === 'failed' ? 'error' : 'success'
+  const outcome = process.status === 'failed'
+    ? '✗ failed'
+    : process.status === 'timed_out'
+      ? '✗ timed out'
+      : '✓ completed'
+  const state = process.status === 'failed' || process.status === 'timed_out' ? 'error' : 'success'
   return { state, summary: `  ${outcome} in background${exit} · ${id}` }
 }
 
@@ -174,6 +178,16 @@ export function runningBackgroundCount(processes: BackgroundProcess[]): number {
   return processes.filter(process => process.status === 'running').length
 }
 
+/**
+ * Non-daemon running tasks that hold the session in an active "waiting on
+ * background" state (matching agy's `ActiveAgentTaskStepIndicesByDaemon`).
+ * Standing `is_daemon` crons/servers stay visible in the active items strip
+ * without keeping the idle prompt/tab in a busy `bg` wait state.
+ */
+export function waitingBackgroundCount(processes: BackgroundProcess[]): number {
+  return processes.filter(process => process.status === 'running' && !process.is_daemon).length
+}
+
 /** Change key for the poll: re-render only when a visible field moved. */
 export function backgroundProcessFingerprint(processes: BackgroundProcess[]): string {
   return processes
@@ -182,6 +196,8 @@ export function backgroundProcessFingerprint(processes: BackgroundProcess[]): st
       process.status,
       process.exit_code ?? '',
       process.output_file_truncated,
+      process.next_fire_at_ms ?? '',
+      process.cron_iterations ?? '',
     ].join(':'))
     .join('|')
 }
@@ -236,4 +252,13 @@ export function stopOneMessage(stopped: BackgroundProcess): string {
     return `  ● ${id} did not stop within the timeout and is still running  ${command}`
   }
   return `  ■ Stopped ${id}  ${command}`
+}
+
+/** Confirmation line after the user triggers a timer or cron immediately (`r`). */
+export function triggerNowMessage(triggered: BackgroundProcess, queued: boolean): string {
+  const id = shortTaskId(triggered.task_id)
+  const label = formatCommandLabel(triggered.command)
+  return queued
+    ? `  ▶ Queued ${id} to run next  ${label}`
+    : `  ▶ Triggered ${id} now  ${label}`
 }

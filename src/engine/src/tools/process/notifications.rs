@@ -26,6 +26,15 @@ pub(super) fn format_timer_fired(task_id: &str, label: &str, prompt: &str) -> St
     )
 }
 
+pub(super) fn format_timer_triggered_now(task_id: &str, label: &str, prompt: &str) -> String {
+    format!(
+        "<task-notification>\n<task-id>{}</task-id>\n<status>completed</status>\n<summary>Timer \"{}\" triggered now by the user</summary>\n<prompt>{}</prompt>\n</task-notification>",
+        task_id,
+        notification_text(label),
+        notification_text(prompt),
+    )
+}
+
 pub(super) fn format_timer_user_cancelled(task_id: &str, label: &str) -> String {
     format!(
         "<task-notification>\n<task-id>{}</task-id>\n<status>killed</status>\n<summary>Timer \"{}\" was cancelled by the user and won't fire. Only reschedule it if the user explicitly asks</summary>\n</task-notification>",
@@ -48,16 +57,8 @@ pub(super) fn format_cron_fired(
         None => format!("iteration {iteration}"),
     };
     let status = if is_final { "completed" } else { "running" };
-    let hint = if is_final {
-        String::new()
-    } else {
-        format!(
-            "\n<hint>If nothing changed and no action is needed, keep your status update to one brief line. Once the watched condition is done, cancel this cron with manage_task(action=\"kill\", task_id=\"{}\").</hint>",
-            notification_text(task_id),
-        )
-    };
     format!(
-        "<task-notification>\n<task-id>{}</task-id>\n<status>{status}</status>\n<summary>Cron \"{}\" triggered ({iter_label})</summary>\n<prompt>{}</prompt>{hint}\n</task-notification>",
+        "<task-notification>\n<task-id>{}</task-id>\n<status>{status}</status>\n<summary>Cron \"{}\" triggered ({iter_label})</summary>\n<prompt>{}</prompt>\n</task-notification>",
         task_id,
         notification_text(label),
         notification_text(prompt),
@@ -69,6 +70,15 @@ pub(super) fn format_cron_user_cancelled(task_id: &str, label: &str) -> String {
         "<task-notification>\n<task-id>{}</task-id>\n<status>killed</status>\n<summary>Cron \"{}\" was cancelled by the user and won't fire again. Only reschedule it if the user explicitly asks</summary>\n</task-notification>",
         task_id,
         notification_text(label),
+    )
+}
+
+pub(super) fn format_cron_triggered_now(task_id: &str, label: &str, prompt: &str) -> String {
+    format!(
+        "<task-notification>\n<task-id>{}</task-id>\n<status>running</status>\n<summary>Cron \"{}\" triggered now by the user</summary>\n<prompt>{}</prompt>\n</task-notification>",
+        task_id,
+        notification_text(label),
+        notification_text(prompt),
     )
 }
 

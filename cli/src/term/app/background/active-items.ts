@@ -19,6 +19,8 @@ export interface ActiveItem {
   readonly label: string
   readonly statusText: string
   readonly tone: 'active' | 'warn' | 'muted'
+  /** Remaining ms behind `statusText` for live timers/crons; drives phase-locked ticks. */
+  readonly countdownRemainingMs?: number
   readonly process: BackgroundProcess
 }
 
@@ -72,6 +74,46 @@ export function formatCountdown(ms: number): string {
   return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
 }
 
+/** Safety margin past a countdown boundary so timer jitter never wakes 1ms early. */
+export const COUNTDOWN_TICK_PADDING_MS = 16
+
+/**
+ * Milliseconds until `formatCountdown(remainingMs)` next changes text, or null
+ * once at or below 0 (`firing…`).
+ *
+ * Wakes slightly past the exact boundary of `next_fire_at_ms` (1s cadence at or
+ * below 1h; minute cadence above 1h where seconds are omitted), so each visible
+ * tick stays phase-locked at a steady 1.000s with zero drift or skipped seconds.
+ */
+export function nextCountdownTickMs(remainingMs: number): number | null {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return null
+  const totalSecs = Math.ceil(remainingMs / 1000)
+  const nextThresholdMs = totalSecs <= 3600
+    ? (totalSecs - 1) * 1000
+    : (Math.floor(totalSecs / 60) * 60 - 1) * 1000
+  return Math.max(1, Math.ceil(remainingMs - nextThresholdMs)) + COUNTDOWN_TICK_PADDING_MS
+}
+
+/**
+ * Earliest wakeup delay for visible schedule countdowns in the active items
+ * strip, or null when no visible item displays a live countdown.
+ */
+export function nextActiveItemsCountdownDelay(
+  items: readonly ActiveItem[],
+  nav: ActiveItemsNavState,
+  rows: number,
+): number | null {
+  const { start, end } = activeItemsWindow(items, nav, rows)
+  let best: number | null = null
+  for (let i = start; i < end; i++) {
+    const remainingMs = items[i]?.countdownRemainingMs
+    if (remainingMs === undefined) continue
+    const delay = nextCountdownTickMs(remainingMs)
+    if (delay !== null && (best === null || delay < best)) best = delay
+  }
+  return best
+}
+
 /**
  * Sort comparator: newest-started item first so newly spawned commands or
  * timers immediately appear at the top of the strip.
@@ -108,10 +150,13 @@ export function buildActiveItems(
         ? 'cron'
         : 'shell'
     const rawCommand = sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim()
+    const rawPrompt = process.timer_prompt
+      ? sanitizeTerminalOutput(process.timer_prompt).replace(/\s+/g, ' ').trim()
+      : ''
     const label = kind === 'timer'
       ? (rawCommand || 'timer')
       : kind === 'cron'
-        ? (rawCommand || 'cron')
+        ? (rawPrompt ? `${rawCommand || 'cron'} · ${rawPrompt}` : (rawCommand || 'cron'))
         : (rawCommand || sanitizeTerminalOutput(taskTitle(process)))
     const startedAtMs = process.started_at_ms ?? 0
 
@@ -123,7 +168,16 @@ export function buildActiveItems(
         : rem > 0
           ? `in ${formatCountdown(rem)}`
           : 'firing…'
-      return { id: process.task_id, kind, startedAtMs, label, statusText, tone: 'active', process }
+      return {
+        id: process.task_id,
+        kind,
+        startedAtMs,
+        label,
+        statusText,
+        tone: 'active',
+        ...(hasDuration && rem > 0 ? { countdownRemainingMs: rem } : {}),
+        process,
+      }
     }
     if (kind === 'cron') {
       const nextMs = cronRemainingMs(process, nowMs)
@@ -140,6 +194,7 @@ export function buildActiveItems(
         label,
         statusText,
         tone: 'active',
+        ...(nextMs !== null && nextMs > 0 ? { countdownRemainingMs: nextMs } : {}),
         process,
       }
     }
@@ -269,6 +324,7 @@ export type ActiveItemsKeyAction =
   | { kind: 'move'; nav: ActiveItemsNavState }
   | { kind: 'blur'; nav: ActiveItemsNavState }
   | { kind: 'view'; taskId: string }
+  | { kind: 'run-now'; taskId: string }
   | { kind: 'stop'; taskId: string }
   | { kind: 'stop-all' }
   | { kind: 'none' }
@@ -316,6 +372,11 @@ export function decideActiveItemsKey(
   }
   if (event.type === 'char' && event.char === 'X') {
     return { kind: 'stop-all' }
+  }
+  if (event.type === 'char' && event.char === 'r') {
+    return current && (current.kind === 'timer' || current.kind === 'cron')
+      ? { kind: 'run-now', taskId: current.id }
+      : { kind: 'none' }
   }
   if (event.type === 'char' && event.char === 'x') {
     return current ? { kind: 'stop', taskId: current.id } : { kind: 'none' }

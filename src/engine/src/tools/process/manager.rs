@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use super::cron::format_cron_jitter_key;
 use super::cron::CronSchedule;
 use super::idle_nudger::default_idle_nudge_duration;
 use super::idle_nudger::spawn_idle_nudge;
@@ -37,7 +38,9 @@ use super::message_bus::NotificationPriority;
 use super::message_bus::PersistedMessage;
 use super::message_bus::PublishMessage;
 use super::message_bus::SessionMessageBus;
+use super::notifications::format_cron_triggered_now;
 use super::notifications::format_remaining_tasks_block;
+use super::notifications::format_timer_triggered_now;
 use super::notifications::notification_command;
 use super::notifications::notification_text;
 use super::output_buffer::remove_output_file;
@@ -59,12 +62,14 @@ use super::task_id::parse_local_task_id;
 use super::task_id::validate_session_scope;
 use super::types::now_epoch_ms;
 use super::types::BackgroundReason;
+use super::types::EarlyCancelReason;
 use super::types::PersistedSchedule;
 use super::types::ProcessSnapshot;
 use super::types::ProcessStatus;
 use super::types::ProcessSummary;
 use super::types::StartProcess;
 use super::types::StartSchedule;
+use super::types::StartScheduleOutcome;
 use super::types::TaskKind;
 use super::types::TaskOrigin;
 use super::types::TimerCondition;
@@ -99,6 +104,7 @@ pub(super) struct ProcessManagerInner {
     pub(super) tasks: RwLock<HashMap<String, Arc<ProcessTask>>>,
     pub(super) schedules: RwLock<HashMap<String, Arc<ScheduleTask>>>,
     pub(super) external_senders: RwLock<HashMap<String, String>>,
+    finished_external_senders: Mutex<VecDeque<String>>,
     tombstones: Mutex<VecDeque<ProcessTombstone>>,
     schedule_persister: RwLock<Option<SchedulePersister>>,
     pub(super) idle_nudge_duration: Mutex<Option<Duration>>,
@@ -117,6 +123,12 @@ struct ProcessTombstone {
     exit_code: Option<i32>,
     output_path: PathBuf,
     output_retained: bool,
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedTimerCondition {
+    Active(TimerCondition),
+    AlreadyFinished(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +174,7 @@ impl ProcessManager {
                 tasks: RwLock::new(HashMap::new()),
                 schedules: RwLock::new(HashMap::new()),
                 external_senders: RwLock::new(HashMap::new()),
+                finished_external_senders: Mutex::new(VecDeque::new()),
                 tombstones: Mutex::new(VecDeque::new()),
                 schedule_persister: RwLock::new(None),
                 idle_nudge_duration: Mutex::new(default_idle_nudge_duration()),
@@ -197,14 +210,33 @@ impl ProcessManager {
         sender_id: impl Into<String>,
         description: impl Into<String>,
     ) {
+        let sender_id = sender_id.into();
+        self.inner
+            .finished_external_senders
+            .lock()
+            .retain(|id| id != &sender_id);
         self.inner
             .external_senders
             .write()
-            .insert(sender_id.into(), description.into());
+            .insert(sender_id, description.into());
     }
 
     pub fn unregister_external_sender(&self, sender_id: &str) {
-        self.inner.external_senders.write().remove(sender_id);
+        if self
+            .inner
+            .external_senders
+            .write()
+            .remove(sender_id)
+            .is_some()
+        {
+            const MAX_EXTERNAL_TOMBSTONES: usize = 128;
+            let mut finished = self.inner.finished_external_senders.lock();
+            finished.retain(|id| id != sender_id);
+            if finished.len() >= MAX_EXTERNAL_TOMBSTONES {
+                finished.pop_front();
+            }
+            finished.push_back(sender_id.to_string());
+        }
     }
 
     /// Publish an external async completion/report (e.g. from a spawned
@@ -241,6 +273,9 @@ impl ProcessManager {
     }
 
     fn sync_persisted_schedules(inner: &ProcessManagerInner) {
+        if inner.closed.load(Ordering::Acquire) {
+            return;
+        }
         let Some(persister) = inner.schedule_persister.read().clone() else {
             return;
         };
@@ -599,8 +634,26 @@ impl ProcessManager {
         Ok(task.summary())
     }
 
-    /// Start a one-shot Timer or session-scoped recurring Cron.
+    /// Start a one-shot Timer or session-scoped recurring Cron, returning
+    /// `task_id` or failing if cancelled early. Tool callers should prefer
+    /// [`Self::start_schedule_with_outcome`] so pre-satisfied `cancel_on`
+    /// timers short-circuit cleanly without failing the tool step.
     pub fn start_schedule(&self, request: StartSchedule) -> Result<String, ToolError> {
+        match self.start_schedule_with_outcome(request)? {
+            StartScheduleOutcome::Scheduled { task_id } => Ok(task_id),
+            StartScheduleOutcome::CancelledEarly { reason } => {
+                Err(ToolError::Failed(reason.format_message()))
+            }
+        }
+    }
+
+    /// Start a one-shot Timer or session-scoped recurring Cron with full agy
+    /// 4-guard early-cancellation semantics (`isFinishedTask`,
+    /// `checkTimerCondition`, `checkOverlappingTimers`, `pendingCancellation`).
+    pub fn start_schedule_with_outcome(
+        &self,
+        request: StartSchedule,
+    ) -> Result<StartScheduleOutcome, ToolError> {
         let _lifecycle = self.inner.lifecycle.lock();
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(ToolError::Failed(
@@ -641,8 +694,20 @@ impl ProcessManager {
                         "duration_seconds must be at least 1 second".into(),
                     ));
                 }
-                let condition = self.resolve_timer_condition(condition)?;
+                let condition = match self.resolve_timer_condition(condition)? {
+                    ResolvedTimerCondition::Active(cond) => cond,
+                    ResolvedTimerCondition::AlreadyFinished(task_id) => {
+                        return Ok(StartScheduleOutcome::CancelledEarly {
+                            reason: EarlyCancelReason::TaskAlreadyFinished { task_id },
+                        });
+                    }
+                };
                 self.check_overlapping_timers(&active_schedules, &condition)?;
+                if let Some(sender_id) = self.inner.bus.pending_cancellation_sender(&condition) {
+                    return Ok(StartScheduleOutcome::CancelledEarly {
+                        reason: EarlyCancelReason::UndeliveredMessage { sender_id },
+                    });
+                }
 
                 let (task_id, allocated_step) = self.allocate_task_id(step_index);
                 let started_at_ms = now_epoch_ms();
@@ -666,6 +731,7 @@ impl ProcessManager {
                         cancelled_early: false,
                         finished_at: None,
                         next_fire_at_ms: Some(fires_at_ms),
+                        last_scheduled_slot_ms: None,
                         iterations_completed: 0,
                     }),
                     cancel: CancellationToken::new(),
@@ -694,8 +760,14 @@ impl ProcessManager {
                 let cron = CronSchedule::parse(&expression).map_err(ToolError::InvalidArgs)?;
                 let (task_id, allocated_step) = self.allocate_task_id(step_index);
                 let started_at_ms = now_epoch_ms();
-                let next_fire_at_ms = cron
-                    .next_fire_epoch_ms(started_at_ms, &task_id, exact_timing)
+                let jitter_key = format_cron_jitter_key(
+                    self.inner.session_id.as_deref(),
+                    Some(allocated_step),
+                    cron.expression(),
+                    &prompt,
+                );
+                let (slot_ms, next_fire_at_ms) = cron
+                    .next_slot_and_fire_epoch_ms(started_at_ms, None, &jitter_key, exact_timing)
                     .ok_or_else(|| {
                         ToolError::InvalidArgs(format!(
                             "cron expression {expression:?} has no upcoming fire time"
@@ -708,6 +780,7 @@ impl ProcessManager {
                     prompt,
                     config: ScheduleConfig::Cron {
                         schedule: cron,
+                        jitter_key,
                         max_iterations,
                         exact_timing,
                     },
@@ -721,6 +794,7 @@ impl ProcessManager {
                         cancelled_early: false,
                         finished_at: None,
                         next_fire_at_ms: Some(next_fire_at_ms),
+                        last_scheduled_slot_ms: Some(slot_ms),
                         iterations_completed: 0,
                     }),
                     cancel: CancellationToken::new(),
@@ -747,7 +821,7 @@ impl ProcessManager {
             Arc::clone(&self.inner.closed),
             sync_cb,
         );
-        Ok(task_id)
+        Ok(StartScheduleOutcome::Scheduled { task_id })
     }
 
     /// Restore previously persisted active schedules when a session is resumed
@@ -804,6 +878,7 @@ impl ProcessManager {
                             cancelled_early: false,
                             finished_at: None,
                             next_fire_at_ms: Some(fires_at_ms),
+                            last_scheduled_slot_ms: None,
                             iterations_completed: 0,
                         }),
                         cancel: CancellationToken::new(),
@@ -822,20 +897,37 @@ impl ProcessManager {
                     {
                         continue;
                     }
-                    let next_fire_at_ms = match item.fires_at_ms {
-                        Some(at) if at > now => Some(at),
-                        _ => cron.next_fire_epoch_ms(now, &item.task_id, item.exact_timing),
+                    let resolved_step = item
+                        .step_index
+                        .or_else(|| parse_local_task_id(&item.task_id));
+                    let jitter_key = format_cron_jitter_key(
+                        self.inner.session_id.as_deref(),
+                        resolved_step,
+                        cron.expression(),
+                        &item.prompt,
+                    );
+                    let (last_slot_ms, next_fire_at_ms) = match item.fires_at_ms {
+                        Some(at) if at > now => (item.last_scheduled_slot_ms, Some(at)),
+                        _ => cron
+                            .next_slot_and_fire_epoch_ms(
+                                now,
+                                item.last_scheduled_slot_ms,
+                                &jitter_key,
+                                item.exact_timing,
+                            )
+                            .map_or((None, None), |(slot, fire)| (Some(slot), Some(fire))),
                     };
                     let Some(next_fire_at_ms) = next_fire_at_ms else {
                         continue;
                     };
                     Arc::new(ScheduleTask {
                         id: item.task_id.clone(),
-                        step_index: item.step_index,
+                        step_index: resolved_step,
                         label: build_cron_label(cron.expression()),
                         prompt: item.prompt,
                         config: ScheduleConfig::Cron {
                             schedule: cron,
+                            jitter_key,
                             max_iterations: item.max_iterations,
                             exact_timing: item.exact_timing,
                         },
@@ -849,6 +941,7 @@ impl ProcessManager {
                             cancelled_early: false,
                             finished_at: None,
                             next_fire_at_ms: Some(next_fire_at_ms),
+                            last_scheduled_slot_ms: last_slot_ms,
                             iterations_completed: item.iterations_completed,
                         }),
                         cancel: CancellationToken::new(),
@@ -882,15 +975,26 @@ impl ProcessManager {
     fn resolve_timer_condition(
         &self,
         condition: TimerCondition,
-    ) -> Result<TimerCondition, ToolError> {
+    ) -> Result<ResolvedTimerCondition, ToolError> {
         match condition {
-            TimerCondition::Never => Ok(TimerCondition::Never),
-            TimerCondition::Any => Ok(TimerCondition::Any),
+            TimerCondition::Never => Ok(ResolvedTimerCondition::Active(TimerCondition::Never)),
+            TimerCondition::Any => Ok(ResolvedTimerCondition::Active(TimerCondition::Any)),
             TimerCondition::TaskId(raw_id) => {
                 let local = validate_session_scope(&raw_id, self.inner.session_id.as_deref())
                     .map_err(ToolError::Failed)?;
                 if self.inner.external_senders.read().contains_key(local) {
-                    return Ok(TimerCondition::TaskId(local.to_string()));
+                    return Ok(ResolvedTimerCondition::Active(TimerCondition::TaskId(
+                        local.to_string(),
+                    )));
+                }
+                if self
+                    .inner
+                    .finished_external_senders
+                    .lock()
+                    .iter()
+                    .any(|id| id == local)
+                {
+                    return Ok(ResolvedTimerCondition::AlreadyFinished(local.to_string()));
                 }
                 let tasks = self.inner.tasks.read();
                 let resolved_task = if let Some(exact) = tasks.get(local) {
@@ -914,24 +1018,21 @@ impl ProcessManager {
                     }
                 };
                 let Some(task) = resolved_task else {
-                    // Check tombstone so an already-finished task gets agy's
-                    // clear "already finished" message instead of "unknown".
+                    // Check tombstone so an already-finished task short-circuits
+                    // with agy's clean `cancelled_early` outcome instead of erroring.
                     if self.reaped_summary(local).is_some() {
-                        return Err(ToolError::Failed(format!(
-                            "Wait cancelled (task {local} has already finished)."
-                        )));
+                        return Ok(ResolvedTimerCondition::AlreadyFinished(local.to_string()));
                     }
                     return Err(ToolError::Failed(format!(
-                        "Cannot bind timer to unknown task ID: {raw_id}"
+                        "invalid cancel_on {raw_id:?}: must be \"never\", \"any\", or the sender ID of a running background task or a subagent of this conversation"
                     )));
                 };
                 if task.state.lock().status.is_terminal() {
-                    return Err(ToolError::Failed(format!(
-                        "Wait cancelled (task {} has already finished).",
-                        task.id
-                    )));
+                    return Ok(ResolvedTimerCondition::AlreadyFinished(task.id.clone()));
                 }
-                Ok(TimerCondition::TaskId(task.id.clone()))
+                Ok(ResolvedTimerCondition::Active(TimerCondition::TaskId(
+                    task.id.clone(),
+                )))
             }
         }
     }
@@ -1069,6 +1170,19 @@ impl ProcessManager {
                 .read()
                 .values()
                 .any(|schedule| !schedule.is_daemon && !schedule.state.lock().status.is_terminal())
+    }
+
+    /// True if any background task, subagent, or active schedule — including
+    /// `is_daemon == true` standing crons — can produce future wake
+    /// notifications while the session is idle.
+    pub fn has_active_wake_sources(&self) -> bool {
+        self.has_running_agent_tasks()
+            || self
+                .inner
+                .schedules
+                .read()
+                .values()
+                .any(|schedule| !schedule.state.lock().status.is_terminal())
     }
 
     pub async fn wait_for_wake_notification(&self, coalesce: Duration, timeout: Duration) -> bool {
@@ -1217,6 +1331,63 @@ impl ProcessManager {
         }
         task.cancel.cancel();
         self.wait(&resolved, Duration::from_secs(5)).await
+    }
+
+    /// Fire an active schedule (timer or cron) immediately on user demand.
+    ///
+    /// - For a one-shot timer: marks it completed, cancels the pending sleep so
+    ///   it will not fire twice, persists state, and publishes a high-priority
+    ///   wake notification.
+    /// - For a recurring cron: publishes an ad-hoc high-priority wake
+    ///   notification without disturbing its regular cron cadence or consuming
+    ///   its `max_iterations` budget.
+    pub fn trigger_schedule_now(&self, task_id: &str) -> Result<Option<ProcessSummary>, ToolError> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let Some(resolved) = self.resolve_existing_id(task_id)? else {
+            return Ok(None);
+        };
+        let Some(schedule) = self.inner.schedules.read().get(&resolved).cloned() else {
+            return Ok(None);
+        };
+
+        let is_timer = schedule.kind() == TaskKind::Timer;
+        {
+            let mut state = schedule.state.lock();
+            if state.status.is_terminal() {
+                return Ok(None);
+            }
+            if is_timer {
+                state.status = ProcessStatus::Completed;
+                state.finished_at = Some(Instant::now());
+                state.next_fire_at_ms = None;
+            }
+        }
+
+        if is_timer {
+            // Status is already terminal, so the sleeping runner exits quietly
+            // without emitting a duplicate notification.
+            schedule.cancel.cancel();
+            Self::sync_persisted_schedules(&self.inner);
+        }
+
+        let text = if is_timer {
+            format_timer_triggered_now(&schedule.id, &schedule.label, &schedule.prompt)
+        } else {
+            format_cron_triggered_now(&schedule.id, &schedule.label, &schedule.prompt)
+        };
+        self.inner.bus.publish(PublishMessage {
+            sender_id: schedule.id.clone(),
+            text,
+            wakes_agent: true,
+            delivery: DeliveryPolicy::NextInvocation,
+            priority: NotificationPriority::High,
+            marks_sender_claimed: is_timer,
+            triggers_early_cancel: false,
+        });
+
+        Ok(Some(schedule.summary()))
     }
 
     pub async fn stop_all_background(&self, timeout: Duration) -> Vec<ProcessSummary> {

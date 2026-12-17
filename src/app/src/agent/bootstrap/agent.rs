@@ -43,7 +43,8 @@ async fn build(conf: &Config, ephemeral: bool) -> Result<Arc<Agent>> {
     };
     let agent = agent
         .with_system_prompt_sections(system_prompt_text, system_prompt_sections)
-        .add_skills_dirs(skills_dirs);
+        .add_skills_dirs(skills_dirs)
+        .enable_headless_background_wake();
     tracing::info!(skills_dirs = ?agent.skills_dirs(), "agent skills directories");
 
     // Preserve the existing startup fallback; changing persistence error policy

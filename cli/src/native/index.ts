@@ -196,6 +196,11 @@ export class Agent {
     return decodeResult(this.raw.backgroundProcesses(sessionId), results.backgroundProcesses)
   }
 
+  async restoreSessionSchedules(sessionId: string): Promise<BackgroundProcess[]> {
+    if (!this.raw.restoreSessionSchedules) return this.backgroundProcesses(sessionId)
+    return decodeResult(await this.raw.restoreSessionSchedules(sessionId), results.backgroundProcesses)
+  }
+
   async startUserBackgroundProcess(sessionId: string, command: string): Promise<BackgroundProcess | null> {
     if (!this.raw.startUserBackgroundProcess) return null
     const json = await this.raw.startUserBackgroundProcess(sessionId, command)
@@ -215,6 +220,12 @@ export class Agent {
 
   async stopBackgroundProcess(sessionId: string, taskId: string): Promise<BackgroundProcess | null> {
     const json = await this.raw.stopBackgroundProcess(sessionId, taskId)
+    return json ? decodeResult(json, results.backgroundProcess) : null
+  }
+
+  triggerBackgroundSchedule(sessionId: string, taskId: string): BackgroundProcess | null {
+    if (!this.raw.triggerBackgroundSchedule) return null
+    const json = this.raw.triggerBackgroundSchedule(sessionId, taskId)
     return json ? decodeResult(json, results.backgroundProcess) : null
   }
 

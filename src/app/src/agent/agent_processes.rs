@@ -34,6 +34,19 @@ impl Agent {
         self.assembler.processes.summaries(session_id)
     }
 
+    /// Restore any persisted schedules and undelivered notifications for
+    /// `session_id` without waiting for a user turn (e.g. immediately upon
+    /// `/resume` or `evot -c`), returning the current task summaries.
+    pub async fn restore_session_schedules(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<evot_engine::tools::ProcessSummary>> {
+        self.assembler
+            .ensure_session_schedules_restored(session_id, self.storage.as_ref())
+            .await?;
+        Ok(self.background_processes(session_id))
+    }
+
     pub async fn send_background_process_input(
         &self,
         session_id: &str,
@@ -56,6 +69,23 @@ impl Agent {
             .processes
             .stop_background(session_id, task_id)
             .await
+    }
+
+    /// Trigger an active schedule (timer or cron) immediately on user demand.
+    /// Stamps an external wake handoff lease before publishing so the calling
+    /// interactive host owns the resulting wake turn without racing headless
+    /// backend auto-wake.
+    pub fn trigger_background_schedule(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<Option<evot_engine::tools::ProcessSummary>> {
+        self.assembler
+            .processes
+            .record_external_wake_handoff(session_id);
+        self.assembler
+            .processes
+            .trigger_schedule_now(session_id, task_id)
     }
 
     /// Detach every foreground shell in a session, returning how many moved.
