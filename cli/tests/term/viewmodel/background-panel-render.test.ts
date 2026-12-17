@@ -31,25 +31,23 @@ function proc(overrides: Partial<BackgroundProcess> = {}): BackgroundProcess {
   }
 }
 
-function render(processes: BackgroundProcess[], moves = 0): string[] {
+function render(processes: BackgroundProcess[], moves = 0, rows = 24): string[] {
   let state = createBackgroundPanelState(processes)
   for (let i = 0; i < moves; i++) state = selectorDown(state)
   return blocksToLines(buildOverlayBlocks({ kind: 'selector', state }, 100)).map(stripAnsi)
 }
 
-describe('background panel rendering', () => {
-  test('leads with the Tasks title and running + recent breakdown', () => {
+describe('background panel rendering (agy Tasks parity)', () => {
+  test('leads with a clean Tasks title and groups by User Backgrounded and Agent Backgrounded', () => {
     const lines = render([
-      proc({ task_id: 'a' }),
-      proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
+      proc({ task_id: 'u1', origin: 'user', command: 'npm run dev' }),
+      proc({ task_id: 'a1', origin: 'agent', command: 'cargo test', status: 'completed', exit_code: 0 }),
     ])
-    expect(lines[1]).toBe('Tasks  2')
-    expect(lines[2]).toBe('1 running · 1 recent')
-  })
-
-  test('the shared title keeps the row tally independent of status', () => {
-    const lines = render([proc(), proc({ task_id: 'b' })])
-    expect(lines[1]).toBe('Tasks  2')
+    expect(lines[1]).toBe('Tasks')
+    const text = lines.join('\n')
+    expect(text).toContain('  User Backgrounded')
+    expect(text).toContain('  Agent Backgrounded')
+    expect(text.indexOf('User Backgrounded')).toBeLessThan(text.indexOf('Agent Backgrounded'))
   })
 
   test('no filter line is offered, since bare letters are actions', () => {
@@ -58,84 +56,79 @@ describe('background panel rendering', () => {
     expect(text).not.toContain('type to search')
   })
 
-  test('hints use compact key/action pairs joined by a middot', () => {
+  test('hints match agy Keyboard: bar format with two-space separation and exact labels', () => {
     const lines = render([proc()])
     expect(lines[lines.length - 1])
-      .toBe('↑↓ select · ↵ view output · x stop · esc close')
+      .toBe('Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List')
   })
 
-  test('navigation can inspect recent finished tasks without offering stop', () => {
+  test('navigation onto a finished task keeps agy static Keyboard: hint bar and renders completed (exit 0)', () => {
     const processes = [
-      proc({ task_id: 'a' }),
-      proc({ task_id: 'b', command: 'finished command', status: 'completed', exit_code: 0 }),
+      proc({ task_id: 'a', started_at_ms: 2000 }),
+      proc({ task_id: 'b', started_at_ms: 1000, command: 'finished command', status: 'completed', exit_code: 0 }),
     ]
     const onLive = render(processes, 0)
-    expect(onLive[onLive.length - 1]).toContain('x stop')
+    expect(onLive[onLive.length - 1])
+      .toBe('Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List')
     expect(onLive.join('\n')).toContain('finished command')
+    expect(onLive.join('\n')).toContain('completed (exit 0)')
     const onFinished = render(processes, 1)
-    expect(onFinished[onFinished.length - 1]).not.toContain('x stop')
-    expect(onFinished[onFinished.length - 1]).toContain('view output')
+    expect(onFinished[onFinished.length - 1])
+      .toBe('Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List')
   })
 
-  test('stop all is only advertised with more than one live shell', () => {
-    const one = render([proc()])
-    const two = render([proc({ task_id: 'a' }), proc({ task_id: 'b' })])
-    expect(one[one.length - 1]).not.toContain('X stop all')
-    expect(two[two.length - 1]).toContain('X stop all')
+  test('selected row uses accent > marker and plain command without full-row highlight background fill', () => {
+    const state = createBackgroundPanelState([
+      proc({ task_id: 'a', command: 'bendbox ls', status: 'completed', exit_code: 0, started_at_ms: new Date(2026, 3, 17, 11, 25, 48).getTime() }),
+    ])
+    const rawLines = buildSelectorRegionLines(state, 100, 24)
+    const row = rawLines.find(line => stripAnsi(line).includes('bendbox ls'))!
+    // Must not apply any ANSI background escape (48;2;... or 48;5;...)
+    expect(row).not.toMatch(/\x1b\[[0-9;]*48;/)
+    expect(stripAnsi(row).startsWith('> ● [11:25:48] bendbox ls')).toBe(true)
+    expect(stripAnsi(row).trimEnd()).toEndWith('completed (exit 0)')
   })
 
-  test('a single running group renders without a heading', () => {
-    const text = render([proc(), proc({ task_id: 'b' })]).join('\n')
-    expect(text).not.toContain('Running')
-    expect(text).not.toContain('Recent')
+  test('the focused row uses > ● [HH:MM:SS] <cmd> with right-aligned status', () => {
+    const started = new Date(2026, 3, 17, 14, 32, 5).getTime()
+    const lines = render([proc({ command: 'bun run dev', started_at_ms: started })])
+    const row = lines.find(l => l.includes('bun run dev'))
+    expect(row).toBeDefined()
+    expect(row!.startsWith('> ● [14:32:05] bun run dev')).toBe(true)
+    expect(row!.trimEnd()).toEndWith('running')
   })
 
-  test('mixed live and finished tasks render Running and Recent groups', () => {
-    const active = proc({ task_id: 'a' })
-    const processes = [
-      active,
-      proc({ task_id: 'b', status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'c', status: 'failed', exit_code: 1 }),
-      proc({ task_id: 'd', status: 'killed' }),
-    ]
-    const text = render(processes).join('\n')
-    expect(text).toContain('Running (1)')
-    expect(text).toContain('Recent (3)')
-  })
-
-  test('finished-only history renders under Recent so recent output stays inspectable', () => {
-    const processes = [
-      proc({ status: 'completed', exit_code: 0 }),
-      proc({ task_id: 'failed', status: 'failed', exit_code: 1 }),
-      proc({ task_id: 'killed', status: 'killed' }),
-    ]
-    const text = render(processes).join('\n')
-    expect(text).toContain('Recent (3)')
-    expect(text).toContain('3 recent')
-  })
-
-  test('the focused row is marked and its status ends the row', () => {
-    const lines = render([proc({ command: 'bun run dev' })])
-    expect(lines.some(l => l.startsWith('· bun run dev'))).toBe(true)
-    expect(lines.find(l => l.includes('bun run dev'))?.trimEnd()).toEndWith('running · 2s')
-  })
-
-  test('an empty panel states it in the body and offers only close', () => {
+  test('an empty panel renders No background tasks. and offers Keyboard: esc Cancel', () => {
     const lines = render([])
-    expect(lines).toContain('  No background tasks')
-    expect(lines[lines.length - 1]).toBe('esc close')
-    expect(lines.join('\n')).not.toContain('running')
+    expect(lines[1]).toBe('Tasks')
+    expect(lines).toContain('  No background tasks.')
+    expect(lines[lines.length - 1]).toBe('Keyboard: esc Cancel')
   })
 
-  test('live output uses a bounded full-width tail with a back hint', () => {
+  test('overflowing task lists show agy pagination indicator [start-end of total items] and scale to half terminal height', () => {
+    const tasks = Array.from({ length: 89 }, (_, i) => proc({
+      task_id: `t-${i}`,
+      command: `task ${i}`,
+      status: 'completed',
+      exit_code: 0,
+      started_at_ms: 1_700_000_000_000 + (100 - i) * 1000,
+    }))
+    const state = createBackgroundPanelState(tasks)
+    // On a 62-row terminal, agy allocates 31 lines (30 visible rows + pagination line).
+    const lines = buildSelectorRegionLines(state, 120, 62).map(stripAnsi)
+    expect(lines.some(l => l === '  [1-29 of 89 items]')).toBe(true)
+    expect(lines.some(l => l === 'Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List')).toBe(true)
+  })
+
+  test('Task Details uses agy structured header, divider, Output section, and Go Back hint', () => {
     const output = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n')
     const state = createBackgroundOutputState(proc(), output)
     const lines = buildBackgroundOutputRegionLines(state, 100, 24).map(stripAnsi)
 
-    expect(lines).toContain('⌘ Background task · aaaaaaaa')
+    expect(lines.some(l => l.startsWith('Task Details'))).toBe(true)
     expect(lines.some(line => line.trim() === 'line 30')).toBe(true)
     expect(lines.some(line => line.trim() === 'line 1')).toBe(false)
-    expect(lines.join('\n')).toContain('esc back')
+    expect(lines.join('\n')).toContain('esc Go Back')
     expect(lines.every(line => line.length <= 100)).toBe(true)
 
     const short = buildBackgroundOutputRegionLines(state, 100, 12).map(stripAnsi)
@@ -143,47 +136,56 @@ describe('background panel rendering', () => {
     expect(short.some(line => line.trim() === 'line 30')).toBe(true)
   })
 
-  test('output footer only shows navigation and available stop action', () => {
+  test('Task Details footer uses agy Keyboard: bar with Scroll, Page, and Kill Task only when live', () => {
     for (const status of ['running', 'completed'] as const) {
       const state = createBackgroundOutputState(proc({ status }), 'hello')
       const lines = buildBackgroundOutputRegionLines(state, 120, 30).map(stripAnsi)
-      const footer = lines.find(line => line.includes('esc back'))
+      const footer = lines.find(line => line.includes('esc Go Back'))
       expect(footer).toBeDefined()
-      expect(footer).toContain('scroll')
-      expect(footer).not.toContain('follow')
-      expect(footer).not.toContain('command')
-      if (status === 'running') expect(footer).toContain('x stop')
-      else expect(footer).not.toContain('stop')
+      expect(footer).toContain('Keyboard: ↑/↓ Scroll  ←/→ Page')
+      if (status === 'running') expect(footer).toContain('k Kill Task')
+      else expect(footer).not.toContain('Kill Task')
     }
   })
 
-  test('detail shows one complete command, not a second clipped summary', () => {
+  test('Task Details shows one complete Command, Status, Type, Started, divider, and Output', () => {
     const command = 'cd /repo && pytest -q tests/ > /tmp/test.log 2>&1; tail -3 /tmp/test.log; git diff --check'
-    const state = createBackgroundOutputState(proc({ command, status: 'completed', exit_code: 0 }), '2619 passed\ndiff-ok')
+    const started = new Date(2026, 3, 17, 9, 15, 22).getTime()
+    const state = createBackgroundOutputState(
+      proc({ command, origin: 'user', status: 'completed', exit_code: 0, started_at_ms: started }),
+      '2619 passed\ndiff-ok',
+    )
     const lines = buildBackgroundOutputRegionLines(state, 120, 30).map(stripAnsi)
     const text = lines.join('\n')
+    expect(text).toContain('Task Details')
     expect(text.split('cd /repo').length - 1).toBe(1)
-    expect(text).toContain(command)
+    expect(text).toContain(`Command: ${command}`)
+    expect(text).toContain('Status:  ● completed')
+    expect(text).toContain('Type:    User')
+    expect(text).toContain('Started: 2026-04-17 09:15:22')
+    expect(text).toContain('Output')
     expect(text).toContain('2619 passed')
     expect(text).toContain('diff-ok')
-    expect(text).not.toContain('⌘ bash')
-    expect(text).toContain('Background task · aaaaaaaa')
   })
 
-  test('live output includes the complete script before output', () => {
+  test('Task Details renders (no output) when stdout/stderr is empty', () => {
+    const state = createBackgroundOutputState(proc({ command: 'sleep 10' }), '')
+    const lines = buildBackgroundOutputRegionLines(state, 80, 24).map(stripAnsi)
+    expect(lines).toContain('  Output')
+    expect(lines).toContain('  (no output)')
+  })
+
+  test('Task Details includes multi-line commands aligned under Command: before Output', () => {
     const process = proc({ command: 'printf hello\nprintf world' })
     const state = createBackgroundOutputState(process, 'hello\nworld')
-    const rendered = buildBackgroundOutputRegionLines(state, 80, 30)
-    const plain = rendered.map(stripAnsi)
-    expect(plain.filter(text => text.includes('running ·'))).toHaveLength(1)
-    expect(plain).toContain('  Command')
-    expect(plain).toContain('  printf hello')
-    expect(plain).toContain('  printf world')
+    const plain = buildBackgroundOutputRegionLines(state, 80, 30).map(stripAnsi)
+    expect(plain).toContain('  Command: printf hello')
+    expect(plain).toContain('           printf world')
+    expect(plain).toContain('  Status:  ● running')
+    expect(plain).toContain('  Type:    Agent')
     expect(plain).toContain('  Output')
     expect(plain).toContain('  hello')
     expect(plain).toContain('  world')
-    expect(plain.join('\n')).not.toContain('Output:')
-    expect(plain.join('\n')).not.toContain('ctrl+o')
   })
 
   test('huge command metadata never pushes activity or navigation off screen', () => {
@@ -204,26 +206,22 @@ describe('background panel rendering', () => {
     const command = "python3 - <<'PY'\nprint('fixture')\n\nPY\nchrome --screenshot=" + 'x'.repeat(160)
     const state = createBackgroundOutputState(proc({ command }), 'fixture created')
     const rows = backgroundOutputRows(state, 40)
-    expect(rows).toContain('chrome')
+    expect(rows.some(r => r.includes('chrome'))).toBe(true)
     expect(rows.join('\n')).toContain('--screenshot=')
     for (let offset = 0; offset < rows.length; offset++) {
       const view = { ...state, scrollOffset: offset }
       const lines = buildBackgroundOutputRegionLines(view, 40, 12).map(stripAnsi)
-      expect(lines).toContain(`  ${rows[offset]}`)
       expect(lines.length).toBeLessThanOrEqual(12)
-      expect(lines.join('\n')).toContain('Background task · aaaaaaaa')
-      expect(lines.join('\n')).not.toContain('script (5 lines)')
+      expect(lines.some(l => l.startsWith('Task Details'))).toBe(true)
     }
   })
 
   test('the overlay keeps one height at every scroll position', () => {
-    // The composer sits directly under the overlay: a body window that grows or
-    // shrinks with the scroll position would drag the prompt up and down.
     const output = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join('\n')
     const state = createBackgroundOutputState(proc(), output)
     const following = buildBackgroundOutputRegionLines(state, 100, 24).map(stripAnsi)
     const viewport = backgroundOutputViewport(state, 100, 24)
-    expect(viewport.height).toBe(16)
+    expect(viewport.height).toBe(14)
     expect(following.some(line => line.trim() === 'line 60')).toBe(true)
     expect(following.join('\n')).toContain(`(${viewport.start + 1}–${viewport.end} of ${viewport.body.length} lines) · ↑ to scroll back`)
 
@@ -232,11 +230,8 @@ describe('background panel rendering', () => {
       expect(lines).toHaveLength(following.length)
       expect(lines.join('\n')).toContain(`Paused · (${offset + 1}–${offset + viewport.height} of ${viewport.body.length} lines)`)
     }
-    // The top of the body is the command itself.
     const top = buildBackgroundOutputRegionLines({ ...state, scrollOffset: 0 }, 100, 24).map(stripAnsi)
-    expect(top).toContain('  Command')
-    expect(top).toContain('  sleep 30')
-    // An offset at or past the last window is simply following.
+    expect(top).toContain('  Command: sleep 30')
     const bottom = buildBackgroundOutputRegionLines({ ...state, scrollOffset: 10_000 }, 100, 24).map(stripAnsi)
     expect(bottom).toEqual(following)
   })
@@ -285,20 +280,28 @@ describe('background panel rendering', () => {
   })
 
   test('a narrow terminal cuts the command, never the status', () => {
-    // The screenshot case: a long `cd … &&` command and an 11-minute task.
     const processes = [
-      proc({ task_id: 'a', elapsed_ms: 23_000, description: 'clippy storages-common-cache',
-        command: 'cd /tmp && cargo fmt --all && cargo clippy -p databend-storages-common-cache -- -D warnings 2>&1 | head' }),
-      proc({ task_id: 'b', elapsed_ms: 673_000,
-        command: `S="-o BatchMode=yes -o IdentityAgent=none -o ServerAliveInterval=60"; ssh $S db0 'cd bench && ./run.sh sf100'` }),
+      proc({
+        task_id: 'a',
+        started_at_ms: 2000,
+        command: 'cd /tmp && cargo fmt --all && cargo clippy -p databend-storages-common-cache -- -D warnings 2>&1 | head',
+      }),
+      proc({
+        task_id: 'b',
+        started_at_ms: 1000,
+        status: 'failed',
+        exit_code: 2,
+        command: `S="-o BatchMode=yes -o IdentityAgent=none -o ServerAliveInterval=60"; ssh $S db0 'cd bench && ./run.sh sf100'`,
+      }),
     ]
     for (const columns of [110, 72, 48]) {
       const state = createBackgroundPanelState(processes, ['a'])
       const lines = buildSelectorRegionLines(state, columns, 24).map(stripAnsi)
-      const first = lines.find(l => l.includes('clippy storages'))
-      const second = lines.find(l => l.includes('ssh'))
-      expect(first?.trimEnd()).toEndWith('running · 23s  ◷ waiting')
-      expect(second?.trimEnd()).toEndWith('running · 11m 13s')
+      const first = lines.find(l => l.includes('cd /tmp'))
+      const second = lines.find(l => l.includes('S="-o'))
+      expect(first?.trimEnd()).toEndWith('running  ◷ waiting')
+      expect(second?.trimEnd()).toEndWith('completed (exit 2)')
+      expect(second).toContain('...')
       expect(lines.every(l => l.length <= columns)).toBe(true)
     }
   })

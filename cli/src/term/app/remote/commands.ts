@@ -9,6 +9,8 @@ import { isSessionIdPrefix, normalizeResumeQuery } from '../../../session/resume
 const shortcuts = new Map<string, RemoteCommand['shortcut']>([
   ['/resume', 'sessions'], ['/new', 'new'], ['/model', 'model'], ['/help', 'help'],
 ])
+/** Hint-only phone shortcuts (omitted from the legacy `phoneCommands` wire shape for older phones). */
+const hintShortcuts = new Set<string>(['/tasks'])
 const catalogs = new WeakMap<readonly SkillEntry[], RemoteCommand[]>()
 const hintCatalogs = new WeakMap<readonly SkillEntry[], SlashHint[]>()
 
@@ -18,7 +20,7 @@ export function phoneCommandHints(skills: readonly SkillEntry[]): SlashHint[] {
   const cached = hintCatalogs.get(skills)
   if (cached) return cached
   const hints = commandInventory(skills)
-    .filter(c => c.handler === 'skill' || shortcuts.has(c.name) || !!remoteLocalCommand(c.name) || remotePromptCommand(c.name))
+    .filter(c => c.handler === 'skill' || shortcuts.has(c.name) || hintShortcuts.has(c.name) || !!remoteLocalCommand(c.name) || remotePromptCommand(c.name))
     .map(({ name, aliases, description, usage, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }) =>
       ({ name, aliases, description, usage, arguments: args, handler, minPrefixLength, hidden, hintWhenForked }))
   hintCatalogs.set(skills, hints)

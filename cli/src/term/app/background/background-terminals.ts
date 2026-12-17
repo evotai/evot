@@ -1,10 +1,16 @@
 import { BackgroundVisibility } from './background-visibility.js'
-import type { BackgroundProcess } from '../../../native/index.js'
+import type { BackgroundProcess, TranscriptItem } from '../../../native/index.js'
 import { shortTaskId } from '../../../render/task-label.js'
 import type { KeyEvent } from '../../../ui/keys.js'
 import type { SelectorState } from '../../../ui/selector.js'
 import type { BackgroundPanel } from '../selector/overlay-state.js'
-import { selectorFocusOn } from '../../../ui/selector.js'
+import { selectorFocusOn, selectorPage } from '../../../ui/selector.js'
+import {
+  EMPTY_SESSION_TASK_HISTORY,
+  extractSessionTasks,
+  mergeSessionTasks,
+  type SessionTaskHistory,
+} from './session-tasks.js'
 import {
   backgroundProcessFingerprint,
   decideSessionSwitch,
@@ -25,28 +31,35 @@ import {
 } from './active-items.js'
 import {
   backgroundChipLabel,
+  backgroundListPageSize,
   backgroundOutputViewport,
   scrollBackgroundOutput,
   type OutputScrollKey,
   createBackgroundOutputState,
+  DETAIL_DIVIDER_TOKEN,
+  EXITED_TASKS_MESSAGE,
   formatLiveOutputView,
   type BackgroundOutputState,
   createBackgroundPanelState,
   decideBackgroundPanelAction,
   focusedPanelTarget,
-  formatPanelActivity,
   formatTaskClock,
+  formatTaskCommandLine,
+  formatTaskStatus,
+  formatTaskTimestamp,
   isLiveStatus,
-  PANEL_EMPTY_MESSAGE,
+  NO_OUTPUT_YET,
   refreshBackgroundOutputState,
   refreshBackgroundPanelState,
   sanitizeTerminalOutput,
   shouldDownOpenPanel,
+  taskStatusTone,
 } from './background-panel.js'
 
 /** The slice of the native agent this controller needs. */
 export interface BackgroundTerminalsClient {
   backgroundProcesses(sessionId: string): BackgroundProcess[]
+  loadTranscript?(sessionId: string): Promise<TranscriptItem[]>
   startUserBackgroundProcess?(sessionId: string, command: string): Promise<BackgroundProcess | null>
   sendBackgroundProcessInput?(sessionId: string, taskId: string, input: string, closeStdin?: boolean): Promise<BackgroundProcess | null>
   stopBackgroundProcess(sessionId: string, taskId: string): Promise<BackgroundProcess | null>
@@ -117,9 +130,16 @@ const isScheduleKind = (kind: BackgroundProcess['kind']): boolean => kind === 't
 
 export class BackgroundTerminals {
   private processes: BackgroundProcess[] = []
+  /** Reconstructed historical commands & schedules from the active session's transcript. */
+  private history: SessionTaskHistory = EMPTY_SESSION_TASK_HISTORY
+  private historyGeneration = 0
   private readonly visibility = new BackgroundVisibility()
   private visibleSession: string | null = null
   private returnPanel: SelectorState | null = null
+  /** Tasks dismissed from `/tasks` via `x` (per-session UI state; live user tasks are also killed). */
+  private readonly dismissed = new Set<string>()
+  /** True when the open `/tasks` panel was launched via the `/tasks` slash command. */
+  private openedFromSlash = false
 
   /** The open live output view, if that is what the panel shows. */
   private outputState(): BackgroundOutputState | null {
@@ -152,7 +172,7 @@ export class BackgroundTerminals {
       }
       this.latestOutput = this.readOutput(process)
       const state = this.outputState()
-      if (state) this.refreshOutputView(state, this.processes)
+      if (state) this.refreshOutputView(state, this.allTasks())
     }
     const failed = (error: Error) => {
       if (!active()) return
@@ -168,20 +188,73 @@ export class BackgroundTerminals {
     }
   }
 
-  /** Read activity only while the list is open, never on idle spinner frames. */
-  private withActivity(state: SelectorState): SelectorState {
-    const items = state.items.map(item => {
-      if (item.header || !item.id) return item
-      const process = this.processes.find(process => process.task_id === item.id)
-      if (!process) return item
-      if (isScheduleKind(process.kind)) {
-        return { ...item, activity: formatPanelActivity(undefined, process) }
+  /** Live `ProcessManager` tasks excluding any dismissed by the user. */
+  private visibleProcesses(): BackgroundProcess[] {
+    if (this.dismissed.size === 0) return this.processes
+    return this.processes.filter(process => !this.dismissed.has(process.task_id))
+  }
+
+  /** Complete session task list (live `ProcessManager` + persisted transcript history). */
+  private allTasks(): BackgroundProcess[] {
+    return mergeSessionTasks(this.processes, this.history)
+  }
+
+  /** Complete session task list excluding any tasks dismissed with `x`. */
+  private visibleAllTasks(): BackgroundProcess[] {
+    const all = this.allTasks()
+    if (this.dismissed.size === 0) return all
+    return all.filter(process => !this.dismissed.has(process.task_id))
+  }
+
+  private listViewportSize(): number {
+    return backgroundListPageSize(this.deps.rows?.() ?? 24)
+  }
+
+  private buildListPanelState(): SelectorState {
+    return {
+      ...createBackgroundPanelState(this.allTasks(), this.awaited(), this.dismissed, this.now()),
+      viewportSize: this.listViewportSize(),
+    }
+  }
+
+  private refreshListPanelState(state: SelectorState): SelectorState {
+    return {
+      ...refreshBackgroundPanelState(state, this.allTasks(), this.awaited(), this.dismissed, this.now()),
+      viewportSize: this.listViewportSize(),
+    }
+  }
+
+  /**
+   * Reload persisted session command & schedule history from the transcript.
+   * Safe to call frequently (session switches, run settlement, `/tasks` open):
+   * stale async loads are discarded via `historyGeneration`.
+   */
+  async syncHistory(): Promise<void> {
+    const sessionId = this.deps.sessionId()
+    const load = this.deps.client.loadTranscript
+    if (!sessionId || typeof load !== 'function') return
+    const generation = ++this.historyGeneration
+    try {
+      const items = await load.call(this.deps.client, sessionId)
+      if (generation !== this.historyGeneration || sessionId !== this.deps.sessionId()) return
+      const nextHistory = extractSessionTasks(items, this.now())
+      const prevIds = this.history.tasks.map(t => `${t.task_id}:${t.status}:${t.exit_code ?? ''}`).join('|')
+      const nextIds = nextHistory.tasks.map(t => `${t.task_id}:${t.status}:${t.exit_code ?? ''}`).join('|')
+      this.history = nextHistory
+      if (this.deps.panelOpen()) {
+        const panel = this.deps.panelState()
+        if (panel?.kind === 'background-output') {
+          this.refreshOutputView(panel.state, this.allTasks())
+        } else if (panel?.kind === 'selector') {
+          this.showList(this.refreshListPanelState(panel.state))
+        }
       }
-      if (process.output_file_truncated) return { ...item, activity: 'Output file capped — preview is incomplete' }
-      const lines = sanitizeTerminalOutput(this.readOutput(process)).trimEnd().split('\n')
-      return { ...item, activity: formatPanelActivity(lines.reverse().find(line => line.trim()), process) }
-    })
-    return { ...state, items, allItems: items }
+      if (prevIds !== nextIds) {
+        this.deps.requestRender()
+      }
+    } catch {
+      // Best effort: keep live ProcessManager tasks and previous history snapshot.
+    }
   }
 
   /** Called before starting a user run; existing live work remains visible. */
@@ -296,14 +369,14 @@ export class BackgroundTerminals {
     await this.pending
   }
 
-  /** Footer count: backgrounded work (detached shells + active timers/crons). */
+  /** Footer count: visible backgrounded work (detached shells + active timers/crons). */
   runningCount(): number {
-    return this.visibleSession === this.deps.sessionId() ? runningBackgroundCount(this.processes) : 0
+    return this.visibleSession === this.deps.sessionId() ? runningBackgroundCount(this.visibleProcesses()) : 0
   }
 
   /** Non-daemon running tasks that hold the session in an idle `bg` wait state. */
   waitingCount(): number {
-    return this.visibleSession === this.deps.sessionId() ? waitingBackgroundCount(this.processes) : 0
+    return this.visibleSession === this.deps.sessionId() ? waitingBackgroundCount(this.visibleProcesses()) : 0
   }
 
   /** Live active items projected for the inline strip beneath the composer. */
@@ -311,7 +384,7 @@ export class BackgroundTerminals {
     if (this.visibleSession !== this.deps.sessionId()) return []
     const now = nowMs ?? this.now()
     const drift = this.polledAt > 0 ? Math.max(0, now - this.polledAt) : 0
-    return buildActiveItems(this.processes, this.awaited(), drift, now)
+    return buildActiveItems(this.visibleProcesses(), this.awaited(), drift, now)
   }
 
   /** Launch a user-initiated `!command` locally in the background (origin = user). */
@@ -326,11 +399,43 @@ export class BackgroundTerminals {
     return started
   }
 
-  /** Stop or cancel a single task by id (e.g. from the inline active items strip). */
+  /** Stop or cancel a single task by id (e.g. from the inline active items strip or `k`). */
   stopTask(taskId: string): void {
     const process = this.processes.find(candidate => candidate.task_id === taskId)
     if (!process || !isLiveStatus(process.status)) return
     this.track(this.stopFromPanel(taskId))
+  }
+
+  /**
+   * Remove a task from the `/tasks` list (`x` in `/tasks` or Remote).
+   *
+   * Matches agy's `TaskManager.RemoveBackgroundTask`:
+   *   - Live User-backgrounded tasks are stopped and removed.
+   *   - Agent tasks and settled tasks are hidden from the session's task views
+   *     without killing a still-running agent task (`k` kills).
+   */
+  removeTask(taskId: string): void {
+    const process = this.allTasks().find(candidate => candidate.task_id === taskId)
+    if (!process) return
+    this.dismissed.add(taskId)
+    if (process.origin === 'user' && isLiveStatus(process.status)) {
+      this.announced.add(taskId)
+      this.track(this.stopFromPanel(taskId, true))
+    }
+    if (this.deps.panelOpen()) {
+      const panel = this.deps.panelState()
+      if (panel?.kind === 'background-output' && panel.state.taskId === taskId) {
+        this.dispose()
+        if (panel.state.returnToPrompt) {
+          this.deps.updatePanel(null)
+        } else {
+          this.showList(this.buildListPanelState())
+        }
+      } else if (panel?.kind === 'selector') {
+        this.showList(this.refreshListPanelState(panel.state))
+      }
+    }
+    this.deps.requestRender()
   }
 
   /** Trigger a live timer or cron immediately (`r` shortcut in strip, detail view, or `/tasks`). */
@@ -377,16 +482,16 @@ export class BackgroundTerminals {
     })())
   }
 
-  /** Open the L2 task/timer detail view directly (1-hop from the inline strip). */
+  /** Open the L2 Task Details view directly (1-hop from the inline strip or from `/tasks`). */
   openTaskDetail(taskId: string, returnToPrompt = true): boolean {
-    const process = this.processes.find(candidate => candidate.task_id === taskId)
+    const process = this.allTasks().find(candidate => candidate.task_id === taskId)
     if (!process) return false
     const panel = this.deps.panelState()
     this.returnPanel = returnToPrompt ? null : (panel?.kind === 'selector' ? panel.state : null)
     const output = isScheduleKind(process.kind) ? '' : this.readOutput(process)
     this.latestOutput = output
-    this.deps.openPanel(outputPanel(createBackgroundOutputState(process, output, returnToPrompt)))
-    if (!isScheduleKind(process.kind) && isLiveStatus(process.status)) {
+    this.deps.openPanel(outputPanel(createBackgroundOutputState(process, output, returnToPrompt, this.now())))
+    if (!isScheduleKind(process.kind) && isLiveStatus(process.status) && process.output_path) {
       this.subscribeOutput(process)
     } else {
       this.dispose()
@@ -394,38 +499,38 @@ export class BackgroundTerminals {
     return true
   }
 
-  /** Open the full `/tasks` panel (Running + Recent). */
-  openTasksPanel(): void {
-    if (!this.deps.sessionId()) {
-      this.deps.commit('none', '  No active session or background terminals.')
-      return
+  /**
+   * Open the `/tasks` panel (User Backgrounded + Agent Backgrounded).
+   *
+   * Matches agy CLI 1:1: ALWAYS opens the `Tasks` panel even when empty
+   * (showing `No background tasks.` until dismissed with Esc) and includes
+   * full session command & schedule history from the transcript.
+   */
+  openTasksPanel(fromSlash = false): void {
+    if (this.deps.sessionId()) {
+      this.refresh()
+      void this.syncHistory()
     }
-    this.refresh()
-    const processes = this.processes
     this.returnPanel = null
-    if (processes.length === 0) {
-      this.deps.commit('none', `  ${PANEL_EMPTY_MESSAGE}.`)
-      return
-    }
-    this.deps.openPanel(listPanel(this.withActivity(createBackgroundPanelState(processes, this.awaited()))))
+    this.openedFromSlash = fromSlash
+    this.deps.openPanel(listPanel(this.buildListPanelState()))
   }
 
-  /** Read-only projection of the very same panel (Running + Recent + Timers).
+  /** Read-only projection of the very same `/tasks` panel for Remote Web UI.
    * Opening a phone view never steals focus on the Mac. Read output only on
    * explicit inspection, and only for a process owned by the visible session. */
-  presentation(view?:string) {
+  presentation(view?: string) {
     if (!this.visibleSession || this.visibleSession !== this.deps.sessionId()) return undefined
-    const processes = this.processes
+    const processes = this.visibleAllTasks()
     if (!processes.length) return undefined
     const running = this.runningCount()
     const awaited = this.awaited()
     const now = this.now()
     const drift = this.polledAt > 0 ? Math.max(0, now - this.polledAt) : 0
-    const activeById = new Map(buildActiveItems(processes, awaited, drift, now).map(item => [item.id, item]))
-    const panel = createBackgroundPanelState(processes, awaited)
-    const list = view === 'list' ? this.withActivity(panel) : panel
+    const activeById = new Map(buildActiveItems(this.visibleProcesses(), awaited, drift, now).map(item => [item.id, item]))
+    const panel = createBackgroundPanelState(processes, awaited, undefined, now)
     const byId = new Map(processes.map(p => [p.task_id, p]))
-    const tasks = list.items.filter(i => !i.header && i.id).slice(0, 64).map(i => {
+    const tasks = panel.items.filter(i => !i.header && i.id).slice(0, 200).map(i => {
       const p = byId.get(i.id!)
       const active = activeById.get(i.id!)
       const live = p ? isLiveStatus(p.status) : false
@@ -434,38 +539,60 @@ export class BackgroundTerminals {
         : p?.kind === 'cron'
           ? 'cron'
           : 'shell'
+      const origin: 'user' | 'agent' = p?.origin === 'user' ? 'user' : 'agent'
       const startedAtMs = p?.started_at_ms
       const clock = startedAtMs ? formatTaskClock(startedAtMs) : undefined
+      const startedAt = startedAtMs ? formatTaskTimestamp(startedAtMs) : undefined
+      const statusTone = p ? taskStatusTone(p) : 'cancelled'
       return {
         id: i.id!,
         kind,
+        origin,
         live,
         ...(p?.is_daemon ? { isDaemon: true } : {}),
         ...(p?.waiting_for_input ? { waitingForInput: p.waiting_for_input } : {}),
         ...(startedAtMs ? { startedAtMs } : {}),
+        ...(startedAt ? { startedAt } : {}),
         ...(clock ? { clock } : {}),
-        title: active?.label ?? i.label,
-        ...(i.detail ? { detail: i.detail.slice(0, 512) } : {}),
-        status: active?.statusText ?? i.status?.text,
+        title: p ? formatTaskCommandLine(p) : (active?.label ?? i.label),
+        status: i.taskRow?.statusText ?? (p ? formatTaskStatus(p, now) : i.status?.text),
+        statusTone,
         ...(active?.tone ? { tone: active.tone } : {}),
-        ...(i.activity ? { activity: i.activity.slice(-256) } : {}),
       }
     })
     const selected = view && view !== 'list' ? processes.find(p => p.task_id === view) : undefined
+    const rawShellOutput = selected && !isScheduleKind(selected.kind) ? this.readOutput(selected) : ''
     const detailState = selected
-      ? createBackgroundOutputState(selected, selected.kind === 'timer' || selected.kind === 'cron' ? '' : this.readOutput(selected))
+      ? createBackgroundOutputState(selected, rawShellOutput, false, now)
       : undefined
     const rawOutput = detailState ? formatLiveOutputView(detailState).join('\n') : undefined
+    const bodyOutput = detailState
+      ? (() => {
+          const dividerIdx = detailState.body.indexOf(DETAIL_DIVIDER_TOKEN)
+          // Skip divider + sectionTitle + blank line to get pure output/prompt text
+          const contentLines = dividerIdx >= 0 ? detailState.body.slice(dividerIdx + 3) : []
+          const joined = contentLines.join('\n')
+          if (!joined) return NO_OUTPUT_YET
+          return joined.length < 16384 ? joined : joined.slice(0, 1024) + '\n…\n' + joined.slice(-15350)
+        })()
+      : undefined
     return {
       chip: running ? backgroundChipLabel(running) : '',
-      subtitle: panel.subtitle,
       runningCount: running,
       tasks,
       output: selected && detailState && rawOutput ? {
         id: selected.task_id,
         kind: detailState.kind,
+        origin: detailState.origin,
+        typeLabel: detailState.typeLabel,
+        command: detailState.command,
+        status: detailState.statusDetail,
+        statusTone: detailState.statusTone,
+        ...(detailState.startedAt ? { startedAt: detailState.startedAt } : {}),
         live: isLiveStatus(selected.status),
+        sectionTitle: detailState.sectionTitle,
         ...(detailState.metaLines.length ? { meta: detailState.metaLines } : {}),
+        outputText: bodyOutput ?? NO_OUTPUT_YET,
         text: rawOutput.length < 16384 ? rawOutput : rawOutput.slice(0, 1024) + '\n…\n' + rawOutput.slice(-15350),
       } : undefined,
     }
@@ -603,8 +730,11 @@ export class BackgroundTerminals {
     const sessionId = this.deps.sessionId()
     if (!sessionId) {
       this.processes = []
+      this.history = EMPTY_SESSION_TASK_HISTORY
+      this.historyGeneration++
       this.visibleSession = null
       this.announced.clear()
+      this.dismissed.clear()
       this.blockingWaits = 0
       if (previous.length > 0 || previousWaits > 0) this.deps.requestRender()
       return
@@ -614,9 +744,13 @@ export class BackgroundTerminals {
       const next = this.deps.client.backgroundProcesses(sessionId)
       if (sessionChanged) {
         this.visibleSession = sessionId
+        this.history = EMPTY_SESSION_TASK_HISTORY
+        this.historyGeneration++
         this.visibility.begin(next)
         this.announced.clear()
+        this.dismissed.clear()
         this.wakeArmed = true
+        void this.syncHistory()
       }
       this.processes = next
       this.polledAt = this.now()
@@ -637,9 +771,9 @@ export class BackgroundTerminals {
       if (this.deps.panelOpen()) {
         const panel = this.deps.panelState()
         if (panel?.kind === 'background-output') {
-          this.refreshOutputView(panel.state, next, sessionChanged ? [] : previous)
+          this.refreshOutputView(panel.state, this.allTasks(), sessionChanged ? [] : previous)
         } else if (panel) {
-          this.showListOrClose(this.withActivity(refreshBackgroundPanelState(panel.state, next, this.awaited())))
+          this.showList(this.refreshListPanelState(panel.state))
         }
       }
       this.announceSettled(sessionChanged ? [] : previous, next)
@@ -668,8 +802,11 @@ export class BackgroundTerminals {
       if (!allowWake || sessionChanged) {
         this.visibleSession = null
         this.processes = []
+        this.history = EMPTY_SESSION_TASK_HISTORY
+        this.historyGeneration++
         this.blockingWaits = 0
         this.announced.clear()
+        this.dismissed.clear()
         this.deps.requestRender()
       }
     }
@@ -678,22 +815,19 @@ export class BackgroundTerminals {
   /** Open the panel, or close either background view when already active. */
   togglePanel(): void {
     if (this.deps.panelOpen()) {
+      this.openedFromSlash = false
       this.dispose()
       this.deps.updatePanel(null)
       return
     }
-    this.openTasksPanel()
+    this.openTasksPanel(false)
   }
 
   /**
-   * Show the task list, or hand the screen back when nothing is tracked.
+   * Show the `/tasks` list in place (stays open showing `No background tasks.`
+   * even when empty, matching agy CLI).
    */
-  private showListOrClose(panel: SelectorState): void {
-    if (!panel.items.some(item => !item.header)) {
-      this.dispose()
-      this.deps.updatePanel(null)
-      return
-    }
+  private showList(panel: SelectorState): void {
     this.deps.updatePanel(listPanel(panel))
   }
 
@@ -734,13 +868,14 @@ export class BackgroundTerminals {
       if (event.type === 'char' && event.char === 'r') {
         const process = this.processes.find(candidate => candidate.task_id === state.taskId)
         if (process && isScheduleKind(process.kind) && isLiveStatus(process.status)) {
+          this.openedFromSlash = false
           this.dispose()
           this.deps.updatePanel(null)
           this.runScheduleNow(state.taskId)
         }
         return true
       }
-      if (event.type === 'char' && event.char === 'x') {
+      if (event.type === 'char' && event.char === 'k') {
         const process = this.processes.find(candidate => candidate.task_id === state.taskId)
         if (process && isLiveStatus(process.status)) this.track(this.stopFromPanel(state.taskId))
         return true
@@ -754,24 +889,43 @@ export class BackgroundTerminals {
       // control chords (Ctrl+C, Ctrl+B, Ctrl+O, …) retain their REPL meaning.
       return event.type !== 'ctrl'
     }
-    const action = decideBackgroundPanelAction(event, focusedPanelTarget(panel.state, this.processes))
+    const action = decideBackgroundPanelAction(event, focusedPanelTarget(panel.state, this.allTasks()))
     switch (action.kind) {
       case 'none':
         return false
-      case 'close':
+      case 'close': {
+        const fromSlash = this.openedFromSlash
+        this.openedFromSlash = false
         this.deps.updatePanel(null)
+        if (fromSlash) {
+          this.deps.commit('tasks-exit', EXITED_TASKS_MESSAGE)
+        }
         return true
+      }
       case 'view':
         this.openOutputView(action.taskId)
         return true
       case 'run-now':
+        this.openedFromSlash = false
         this.dispose()
         this.deps.updatePanel(null)
         this.runScheduleNow(action.taskId)
         return true
-      case 'stop':
+      case 'kill':
         this.track(this.stopFromPanel(action.taskId))
         return true
+      case 'remove':
+        this.removeTask(action.taskId)
+        return true
+      case 'page': {
+        const next = selectorPage(
+          panel.state,
+          action.direction,
+          backgroundListPageSize(this.deps.rows?.() ?? 24),
+        )
+        if (next !== panel.state) this.deps.updatePanel(listPanel(next))
+        return true
+      }
       case 'stop-all':
         this.stopAll()
         return true
@@ -799,7 +953,7 @@ export class BackgroundTerminals {
     if (wasFollowing && following) return
     const next = { ...state, scrollOffset }
     this.deps.updatePanel(outputPanel(next))
-    if (following) this.refreshOutputView(next, this.processes)
+    if (following) this.refreshOutputView(next, this.allTasks())
   }
 
   /** Open a full-width live detail/output view without writing snapshots into history. */
@@ -818,10 +972,10 @@ export class BackgroundTerminals {
       return
     }
     const taskId = state.taskId
-    const panel = this.withActivity(this.returnPanel
-      ? refreshBackgroundPanelState(this.returnPanel, this.processes, this.awaited())
-      : createBackgroundPanelState(this.processes, this.awaited()))
-    this.showListOrClose(taskId ? selectorFocusOn(panel, item => item.id === taskId) : panel)
+    const panel = this.returnPanel
+      ? this.refreshListPanelState(this.returnPanel)
+      : this.buildListPanelState()
+    this.showList(taskId ? selectorFocusOn(panel, item => item.id === taskId) : panel)
   }
 
   /**
@@ -841,7 +995,11 @@ export class BackgroundTerminals {
     const process = processes.find(candidate => candidate.task_id === taskId)
     if (!process) {
       this.dispose()
-      this.showListOrClose(this.withActivity(createBackgroundPanelState(this.processes, this.awaited())))
+      if (state.returnToPrompt) {
+        this.deps.updatePanel(null)
+      } else {
+        this.showList(this.buildListPanelState())
+      }
       return
     }
     const wasLive = previous.some(candidate => candidate.task_id === taskId && isLiveStatus(candidate.status))
@@ -856,7 +1014,7 @@ export class BackgroundTerminals {
         if (!process.stopped_by_user) this.wakeArmed = true
       }
     }
-    const next = refreshBackgroundOutputState(state, process, isScheduleKind(process.kind) ? '' : this.latestOutput)
+    const next = refreshBackgroundOutputState(state, process, isScheduleKind(process.kind) ? '' : this.latestOutput, this.now())
     const previousText = formatLiveOutputView(state), nextText = formatLiveOutputView(next)
     const unchanged = state.hints.length === next.hints.length
       && state.metaLines.length === next.metaLines.length
@@ -867,15 +1025,20 @@ export class BackgroundTerminals {
   }
 
   private readOutput(process: BackgroundProcess): string {
+    const inline = this.history.inlineOutput.get(process.task_id)
+    if (!process.output_path) return inline ?? ''
     try {
-      return this.deps.readOutput(process.output_path)
+      const text = this.deps.readOutput(process.output_path)
+      if (text.length > 0 || inline === undefined) return text
+      return inline
     } catch (err) {
+      if (inline !== undefined) return inline
       return `(could not read output: ${this.deps.errorText(err)})`
     }
   }
 
   /** Stop one task from the panel, reporting the outcome in the transcript. */
-  private async stopFromPanel(taskId: string): Promise<void> {
+  private async stopFromPanel(taskId: string, silent = false): Promise<void> {
     const sessionId = this.deps.sessionId()
     if (!sessionId || this.isStopping()) return
     this.stoppingSessions.add(sessionId)
@@ -888,10 +1051,12 @@ export class BackgroundTerminals {
         if (!isLiveStatus(stopped.status)) this.announced.add(stopped.task_id)
         const finishedNaturally = !stopped.stopped_by_user && (stopped.status === 'completed' || stopped.status === 'failed')
         if (finishedNaturally) this.wakeArmed = true
-        if (!alreadyAnnounced) this.deps.commit('stop', finishedNaturally ? settledNoticeMessage(stopped) : stopOneMessage(stopped), finishedNaturally ? settledNoticeCard(stopped) : undefined)
+        if (!silent && !alreadyAnnounced) {
+          this.deps.commit('stop', finishedNaturally ? settledNoticeMessage(stopped) : stopOneMessage(stopped), finishedNaturally ? settledNoticeCard(stopped) : undefined)
+        }
       }
     } catch (err) {
-      if (sessionId === this.deps.sessionId()) {
+      if (!silent && sessionId === this.deps.sessionId()) {
         this.deps.commit('error', this.paint(`  Could not stop ${shortTaskId(taskId)}: ${this.deps.errorText(err)}`))
       }
     } finally {
@@ -1114,8 +1279,8 @@ export class BackgroundTerminals {
 }
 
 /**
- * Navigation keys the output view claims. `c` jumps to the command at the top
- * of the body, mirroring Home; End resumes following.
+ * Navigation keys the Task Details view claims (exact agy `DetailView` parity):
+ * `↑`/`↓` scroll, `←`/`→`/`PgUp`/`PgDn` page, `Home`/`g`/`c` top, `End`/`G` bottom.
  */
 function outputScrollKey(event: KeyEvent): OutputScrollKey | null {
   switch (event.type) {
@@ -1126,8 +1291,16 @@ function outputScrollKey(event: KeyEvent): OutputScrollKey | null {
     case 'home':
     case 'end':
       return event.type
+    case 'left':
+      return 'page-up'
+    case 'right':
+      return 'page-down'
+    case 'shift-char':
+      return event.char.toLowerCase() === 'g' ? 'end' : null
     case 'char':
-      return event.char === 'c' ? 'command' : null
+      if (event.char === 'c' || event.char === 'g') return 'command'
+      if (event.char === 'G') return 'end'
+      return null
     default:
       return null
   }

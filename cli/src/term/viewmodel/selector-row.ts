@@ -1,5 +1,5 @@
 import { getTheme } from '../../ui/theme/index.js'
-import type { SelectorItem } from '../../ui/selector.js'
+import type { SelectorItem, TaskStatusTone } from '../../ui/selector.js'
 import { colored, dim, line, plain, type StyledLine, type StyledSpan } from './types.js'
 import { spansWidth, truncateSpansToWidth, truncateToWidth, wrapTextByWidth } from './width.js'
 
@@ -94,29 +94,91 @@ export function buildRowWarning(item: SelectorItem, bg?: string): StyledSpan[] {
   return [{ text: '  ', ...(bg ? { bg } : {}) }, { ...colored(`⚠ ${item.warning}`, 'yellow'), ...(bg ? { bg } : {}) }]
 }
 
+/** Paint a task status dot or label in agy's semantic color palette. */
+export function taskStatusSpan(text: string, tone: TaskStatusTone, bg?: string): StyledSpan {
+  const { accentHex, errorHex, mutedHex, selectionMutedHex } = getTheme()
+  const fill = bg ? { bg } : {}
+  switch (tone) {
+    case 'running':
+      return { text, hex: accentHex, ...fill }
+    case 'completed':
+      return { text, fg: 'green', ...fill }
+    case 'failed':
+    case 'warn':
+      return { text, hex: errorHex, ...fill }
+    case 'cancelled':
+      return { text, hex: bg ? selectionMutedHex : mutedHex, ...fill }
+  }
+}
+
+/** Truncate to display width using ASCII `...` (matching agy's `TruncateAnsiLine`). */
+function truncateAsciiEllipsis(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return ''
+  if (spansWidth([plain(text)]) <= maxWidth) return text
+  if (maxWidth <= 3) return '.'.repeat(maxWidth)
+  const limit = maxWidth - 3
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const w = spansWidth([plain(ch)])
+    if (used + w > limit) break
+    out += ch
+    used += w
+  }
+  return `${out}...`
+}
+
 /**
- * One background-task row: title, a dim command column, and the status pinned
- * to the right edge. The status is laid out first and the left side truncated
- * into what remains, so a narrow terminal cuts the command, never the runtime.
+ * One `/tasks` row matching agy CLI's `TasksModel.View` (`%s%s %s %s%s%s`):
+ *   `> ● [11:25:48] bendbox ls                                  completed (exit 0)`
+ *   `  ● [13:12:26] 6m timer                                            completed`
+ *
+ * No full-row selection background fill: the focused row stands out via its
+ * accent `> ` marker and crisp primary command text against muted unselected
+ * commands, with ASCII `...` truncation and right-aligned colored status.
  */
 export function buildBackgroundRow(item: SelectorItem, options: SelectorRowOptions, width: number): StyledLine {
-  const { brandHex, mutedHex, selectionMutedHex } = getTheme()
-  const secondaryHex = options.highlighted ? selectionMutedHex : mutedHex
-  const title = buildSelectorRow({ ...item, detail: undefined }, options)
-  const bg = title.bg
-  const withBg = (span: StyledSpan): StyledSpan => (bg ? { ...span, bg } : span)
-  const status = item.status
-  const statusText = status ? truncateToWidth(status.text, Math.max(0, width - 6)) : ''
-  const right: StyledSpan[] = statusText
-    ? [status?.tone === 'active' ? { text: statusText, hex: brandHex } : { text: statusText, hex: secondaryHex }]
+  const { brandHex, mutedHex } = getTheme()
+
+  const taskRow = item.taskRow
+  const statusTone: TaskStatusTone = taskRow?.statusTone ?? (
+    item.status?.tone === 'attention' ? 'failed'
+      : item.status?.tone === 'success' ? 'completed'
+        : item.status?.tone === 'active' ? 'running'
+          : 'cancelled'
+  )
+  const rawStatus = taskRow?.statusText ?? item.status?.text ?? ''
+  const rawCommand = taskRow?.command ?? item.label
+  const rawClock = taskRow?.clock ?? ''
+
+  const cursor: StyledSpan = options.highlighted
+    ? { text: '> ', hex: brandHex }
+    : plain('  ')
+  const dot: StyledSpan = taskStatusSpan('●', statusTone)
+  const clockSpans: StyledSpan[] = rawClock
+    ? [plain(' '), dim(rawClock)]
     : []
-  const detail: StyledSpan[] = item.detail ? [{ text: `  ${item.detail}`, hex: secondaryHex }] : []
-  const leftWidth = Math.max(1, width - spansWidth(right) - (right.length ? 2 : 0))
-  const left = truncateSpansToWidth([...title.spans, ...detail.map(withBg)], leftWidth)
-  const gap = Math.max(0, width - spansWidth(left) - spansWidth(right))
+  const prefixSpans: StyledSpan[] = [cursor, dot, ...clockSpans, plain(' ')]
+  const prefixWidth = spansWidth(prefixSpans)
+
+  const statusText = rawStatus ? truncateToWidth(rawStatus, Math.max(0, width - Math.min(prefixWidth + 2, Math.max(0, width - 4)))) : ''
+  const right: StyledSpan[] = statusText ? [taskStatusSpan(statusText, statusTone)] : []
+  const rightWidth = spansWidth(right)
+  const minGap = rightWidth > 0 ? 2 : 0
+  const commandBudget = Math.max(1, width - prefixWidth - rightWidth - minGap)
+  const commandText = truncateAsciiEllipsis(rawCommand, commandBudget)
+  const commandSpan: StyledSpan = options.highlighted
+    ? plain(commandText)
+    : { text: commandText, hex: mutedHex }
+
+  const leftSpans = truncateSpansToWidth([...prefixSpans, commandSpan], Math.max(1, width - rightWidth - (rightWidth > 0 ? 1 : 0)))
+  const gap = Math.max(0, width - spansWidth(leftSpans) - rightWidth)
   return {
-    spans: [...left, withBg({ text: ' '.repeat(gap) }), ...right.map(withBg)],
-    ...(bg ? { bg } : {}),
+    spans: [
+      ...leftSpans,
+      ...(gap > 0 ? [plain(' '.repeat(gap))] : []),
+      ...right,
+    ],
   }
 }
 

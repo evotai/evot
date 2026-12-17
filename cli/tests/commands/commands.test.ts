@@ -134,6 +134,13 @@ describe('resolveCommand', () => {
     })
   })
 
+  test('resolves /tasks and marks it runSafe', async () => {
+    const { isRunSafeCommand } = await import('../../src/commands/index.js')
+    expect(resolveCommand('/tasks')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
+    expect(resolveCommand('/ta')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
+    expect(isRunSafeCommand('/tasks')).toBe(true)
+  })
+
   test('resolves /compact with optional instructions', () => {
     expect(resolveCommand('/compact')).toEqual({ kind: 'resolved', name: '/compact', args: '' })
     expect(resolveCommand('/compact preserve implementation details')).toEqual({

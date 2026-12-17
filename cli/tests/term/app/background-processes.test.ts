@@ -184,9 +184,9 @@ describe('stop messages', () => {
     expect(buildActiveItems([cronProc])[0]).toMatchObject({ id: 'task-12345', kind: 'cron', label: 'cron (every 5m) · Check CI', statusText: 'daemon' })
     const detail = buildBackgroundOutputRegionLines(createBackgroundOutputState(cronProc, ''), 90, 20)
       .map(stripAnsi).join('\n')
-    expect(detail).toContain('Scheduled cron · task-12345')
+    expect(detail).toContain('Task Details')
     expect(detail).toContain('*/5 * * * * (daemon)')
-    expect(detail).toContain('Iterations: 2/5')
+    expect(detail).toContain('Runs:    2/5')
   })
 
   test('timed_out tasks decode cleanly alongside running crons and cron detail skips output file watching', async () => {
@@ -270,8 +270,8 @@ describe('stop messages', () => {
     expect(decideBackgroundPanelAction({ type: 'char', char: 'r' }, { id: 'sh-1', live: true, kind: 'shell' })).toEqual({
       kind: 'none',
     })
-    expect(backgroundPanelHints({ id: 'task-7', live: true, kind: 'cron' }, 1).map(h => h.action)).toContain('run now')
-    expect(createBackgroundOutputState(cron, '', true).hints.map(h => h.action)).toContain('run now')
+    expect(backgroundPanelHints({ id: 'task-7', live: true, kind: 'cron' }, 1).map(h => h.action)).toContain('Run now')
+    expect(createBackgroundOutputState(cron, '', true).hints.map(h => h.action)).toContain('Run now')
 
     let pendingWake = 0
     let wakeCalls = 0

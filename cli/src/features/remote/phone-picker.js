@@ -241,6 +241,7 @@ const ICONS = {
   log: '<path d="M8 7h11M8 12h11M8 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/>',
   loop: '<path d="M17 4l3 3-3 3"/><path d="M4 12V11a4 4 0 0 1 4-4h12M7 20l-3-3 3-3"/><path d="M20 12v1a4 4 0 0 1-4 4H4"/>',
   schedule: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5M9 3.5h6M12 3.5v2"/>',
+  tasks: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m7.5 10 2.5 2-2.5 2m4.5 0h4.5"/>',
   btw: '<path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6A2.5 2.5 0 0 1 16.5 15H10l-4 3.5V15a2.5 2.5 0 0 1-1-2V6.5z"/><path d="M9.5 9.5h5"/>',
   sandbox: '<path d="M12 3.5 19.5 7.5v9L12 20.5 4.5 16.5v-9L12 3.5z"/><path d="M12 12v8.5M12 12l7.5-4.5M12 12 4.5 7.5"/>',
   env: '<path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2"/><circle cx="15" cy="16" r="2"/>',

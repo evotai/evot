@@ -1,9 +1,7 @@
 /**
- * Background task panel: an interactive list of background terminals.
- *
- * Replaces the old line dump. Rows are selectable, a task can be stopped
- * in place, and its captured output can be pulled into the transcript — so
- * managing background work never requires typing a task id.
+ * Background task panel (`/tasks`) and Task Details view, aligned 1:1 with
+ * agy CLI's `TasksModel` (`tasks_panel.go`) and `TaskDetailModel`
+ * (`task_detail.go`).
  *
  * Everything here is pure so the whole interaction is testable without a
  * terminal: the controller in `background-terminals.ts` owns the side effects.
@@ -13,18 +11,30 @@ import { wrapTextWithAnsi } from '../../../ui/wrap.js'
 import stripAnsi from 'strip-ansi'
 import type { KeyEvent } from '../../../ui/keys.js'
 import type { BackgroundProcess } from '../../../native/index.js'
-import type { Hint } from '../../../ui/key-hints.js'
-import type { SelectorItem, SelectorState } from '../../../ui/selector.js'
+import { formatChord, HINT_SEPARATOR, type Hint } from '../../../ui/key-hints.js'
+import type { SelectorItem, SelectorState, TaskStatusTone } from '../../../ui/selector.js'
 import { createAppSelectorState } from '../../../ui/selector-identity.js'
 import { clipDisplayText, formatElapsed } from '../../../ui/format.js'
-import { shortTaskId, taskCommandLabel, taskDirectory, taskTitle } from '../../../render/task-label.js'
+import { shortTaskId } from '../../../render/task-label.js'
 import type { UIToolCall } from '../../../render/message-types.js'
 
-export function backgroundChipLabel(count:number) { return `${count} background ${count === 1 ? 'shell' : 'shells'} running` }
+export function backgroundChipLabel(count: number) { return `${count} background ${count === 1 ? 'shell' : 'shells'} running` }
+export function tasksBadgeLabel(count: number) { return `${count} task(s)` }
 export const BACKGROUND_PANEL_TITLE = 'Tasks'
+export const TASK_DETAIL_TITLE = 'Task Details'
+export const TASK_GROUP_USER = 'User Backgrounded'
+export const TASK_GROUP_AGENT = 'Agent Backgrounded'
+export const EXITED_TASKS_MESSAGE = '  Exited /tasks command'
 
-/** Maximum settled tasks kept visible in the Recent section of `/tasks`. */
-export const MAX_RECENT_PANEL_TASKS = 10
+/** Internal sentinel inside `BackgroundOutputState.body` rendered as a full-width dim rule. */
+export const DETAIL_DIVIDER_TOKEN = '\u0000__EVOT_TASK_DETAIL_DIVIDER__'
+
+/** Body text when no tasks exist in the session (exact agy copy). */
+export const PANEL_EMPTY_MESSAGE = 'No background tasks.'
+
+/** Empty output placeholder inside Task Details (exact agy copy). */
+export const NO_OUTPUT_YET = '(no output)'
+export const OUTPUT_CAPPED_NOTICE = '  ⚠ output file was capped; earlier output was dropped'
 
 /**
  * Gesture advertised at the prompt while background work is live.
@@ -42,13 +52,7 @@ export function isBackgroundPanelShortcut(event: KeyEvent): boolean {
 }
 
 /**
- * Whether ↓ should open the panel instead of doing nothing.
- *
- * ↓ keeps every meaning it already had: the caller only consults this once
- * cursor movement and history navigation have both declined the key. The
- * remaining cases are gated on an empty composer, so ↓ never diverts attention
- * mid-sentence, and on live work, so the key does something only while the
- * prompt is actually advertising it.
+ * Whether ↓ should open the panel / focus active items instead of doing nothing.
  */
 export function shouldDownOpenPanel(input: { editorEmpty: boolean; running: number }): boolean {
   return input.editorEmpty && input.running > 0
@@ -59,20 +63,38 @@ export function isLiveStatus(status: BackgroundProcess['status']): boolean {
   return status === 'running' || status === 'running_foreground'
 }
 
-/**
- * Compact elapsed clock. Seconds below a minute, then `1m 3s` — a background
- * task often runs for minutes, where `94.0s` stops being readable.
- *
- * Defined in `render/format.ts` so the task tool cards spell a runtime exactly
- * the same way this panel does; re-exported here because the panel is where
- * callers expect to find it.
- */
 export { formatElapsed }
+
+/** Concise countdown formatting (e.g. `42s`, `7m 42s`, `1h 5m`). */
+export function formatCountdown(ms: number): string {
+  const totalSecs = Math.max(0, Math.ceil(ms / 1000))
+  if (totalSecs < 60) return `${totalSecs}s`
+  const hours = Math.floor(totalSecs / 3600)
+  const minutes = Math.floor((totalSecs % 3600) / 60)
+  const seconds = totalSecs % 60
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+}
 
 /** Collapse whitespace so multi-line scripts stay readable on one line. */
 export function formatCommandLabel(command: string, maxChars = 96): string {
   const collapsed = sanitizeTerminalOutput(command).replace(/\s+/g, ' ').trim()
   return clipDisplayText(collapsed || '(empty)', maxChars)
+}
+
+/** Single-line sanitized command text for `/tasks` rows (exact agy concise labels). */
+export function formatTaskCommandLine(process: BackgroundProcess): string {
+  const rawCommand = sanitizeTerminalOutput(process.command).replace(/\s+/g, ' ').trim()
+  if (process.kind === 'cron') {
+    const fallback = process.cron_expression
+      ? sanitizeTerminalOutput(process.cron_expression).replace(/\s+/g, ' ').trim()
+      : ''
+    return rawCommand || fallback || 'cron'
+  }
+  if (process.kind === 'timer') {
+    return rawCommand || 'timer'
+  }
+  return rawCommand || '(empty)'
 }
 
 /** Local `[HH:MM:SS]` wall-clock prefix for a Unix epoch ms timestamp, if present. */
@@ -103,96 +125,110 @@ function timerRemaining(process: BackgroundProcess, nowMs = Date.now()): number 
   return Math.max(0, total - Math.max(0, process.elapsed_ms))
 }
 
-/** Parenthesised status shown after a row's command. */
-export function formatStatusDetail(process: BackgroundProcess): string {
-  const elapsed = formatElapsed(process.elapsed_ms)
+/**
+ * Semantic status tone shared by the `●` dot and status word (exact agy mapping).
+ *
+ * In agy CLI (`agentTaskInfo` + `TasksModel.View`), a shell command that ran to
+ * completion and returned an exit code (including exit 1 or exit 101) renders
+ * green `completed (exit N)`; only execution/spawn errors without a normal exit
+ * code or timeouts render red `failed` / `timed out`.
+ */
+export function taskStatusTone(process: BackgroundProcess): TaskStatusTone {
+  switch (process.status) {
+    case 'running':
+    case 'running_foreground':
+      return process.waiting_for_input ? 'warn' : 'running'
+    case 'completed':
+      return 'completed'
+    case 'failed':
+      return (process.kind ?? 'shell') === 'shell' && process.exit_code !== null
+        ? 'completed'
+        : 'failed'
+    case 'timed_out':
+      return 'failed'
+    case 'killed':
+      return 'cancelled'
+  }
+}
+
+/**
+ * Canonical status label matching agy CLI's `TasksModel.View` / `taskStatus`:
+ *   - Shell: `running` (or `daemon` / `waiting for input`),
+ *     `completed (exit N)` (ALWAYS includes `(exit 0)` as well as non-zero codes),
+ *     `failed` (on execution error without an exit code), `timed out`, `cancelled`
+ *   - Timer: `running · in <countdown>`, `completed`, `failed`, `timed out`, `cancelled` (no exit code)
+ *   - Cron: `running · next in <countdown>` (or `daemon · next in <countdown>`),
+ *     `completed`, `failed`, `timed out`, `cancelled` (no exit code)
+ */
+export function formatTaskStatus(process: BackgroundProcess, nowMs = Date.now()): string {
   if (process.kind === 'timer') {
     switch (process.status) {
       case 'running':
       case 'running_foreground': {
-        const remaining = timerRemaining(process)
-        return remaining > 0 ? `running · ${formatElapsed(remaining)}` : `running · ${elapsed}`
+        const remaining = timerRemaining(process, nowMs)
+        return remaining > 0 ? `running · in ${formatCountdown(remaining)}` : 'running'
       }
       case 'completed':
-        return `fired · ${elapsed}`
+        return 'completed'
       case 'failed':
-        return `failed · ${elapsed}`
+        return 'failed'
       case 'timed_out':
-        return `timed out · ${elapsed}`
+        return 'timed out'
       case 'killed':
-        return process.stopped_by_user
-          ? `cancelled by user · ${elapsed}`
-          : `cancelled · ${elapsed}`
+        return 'cancelled'
     }
   }
   if (process.kind === 'cron') {
-    const nextIn = process.next_fire_at_ms ? Math.max(0, process.next_fire_at_ms - Date.now()) : 0
+    const nextIn = process.next_fire_at_ms ? Math.max(0, process.next_fire_at_ms - nowMs) : 0
     switch (process.status) {
       case 'running':
       case 'running_foreground': {
         const role = process.is_daemon ? 'daemon' : 'running'
-        return nextIn > 0 ? `${role} · next ${formatElapsed(nextIn)}` : `${role} · ${elapsed}`
+        return nextIn > 0 ? `${role} · next in ${formatCountdown(nextIn)}` : role
       }
       case 'completed':
-        return `completed · ${elapsed}`
+        return 'completed'
       case 'failed':
-        return `failed · ${elapsed}`
+        return 'failed'
       case 'timed_out':
-        return `timed out · ${elapsed}`
+        return 'timed out'
       case 'killed':
-        return process.stopped_by_user
-          ? `cancelled by user · ${elapsed}`
-          : `cancelled · ${elapsed}`
+        return 'cancelled'
     }
   }
-  const exit = process.exit_code === null ? '' : `exit ${process.exit_code} · `
+  const exitSuffix = process.exit_code !== null ? ` (exit ${process.exit_code})` : ''
   switch (process.status) {
     case 'running':
     case 'running_foreground':
-      if (process.waiting_for_input) return `waiting for input · ${elapsed}`
-      if (process.is_daemon) return `daemon · ${elapsed}`
-      return `running · ${elapsed}`
+      if (process.waiting_for_input) return 'waiting for input'
+      if (process.is_daemon) return 'daemon'
+      return 'running'
     case 'completed':
-      return `${exit}${elapsed}`
+      return `completed${exitSuffix}`
     case 'failed':
-      return `failed · ${exit}${elapsed}`
+      return process.exit_code !== null ? `completed (exit ${process.exit_code})` : 'failed'
     case 'timed_out':
-      return `timed out · ${exit}${elapsed}`
+      return `timed out${exitSuffix}`
     case 'killed':
-      // "cancelled" when the user asked for it, matching the task tool cards:
-      // the same task must not read as `stopped` here and `cancelled by user`
-      // there.
-      return process.stopped_by_user
-        ? `cancelled by user · ${elapsed}`
-        : `stopped · ${elapsed}`
+      return 'cancelled'
   }
 }
 
-/** Body text when no live or recent tasks exist in the session. */
-export const PANEL_EMPTY_MESSAGE = 'No background tasks'
+/** Alias retained for callers expecting the status string helper. */
+export function formatStatusDetail(process: BackgroundProcess, nowMs = Date.now()): string {
+  return formatTaskStatus(process, nowMs)
+}
 
-/** Sort tasks newest-started first (falling back to shortest elapsed). */
+/** Sort tasks newest-started first (tie-breaking by step order, then elapsed). */
 function comparePanelTasks(a: BackgroundProcess, b: BackgroundProcess): number {
   const aStart = a.started_at_ms ?? 0
   const bStart = b.started_at_ms ?? 0
   if (aStart !== bStart) return bStart - aStart
+  const aStep = a.step_index ?? 0
+  const bStep = b.step_index ?? 0
+  if (aStep !== bStep) return bStep - aStep
   if (a.elapsed_ms !== b.elapsed_ms) return a.elapsed_ms - b.elapsed_ms
   return a.task_id.localeCompare(b.task_id)
-}
-
-/**
- * Count line under the title: running and recent task tallies.
- *
- * An empty list has no subtitle: the body already says there is nothing to show,
- * and repeating it two rows apart reads like two different statements.
- */
-export function formatPanelSubtitle(processes: BackgroundProcess[]): string | undefined {
-  const live = processes.filter(process => isLiveStatus(process.status)).length
-  const recent = Math.min(MAX_RECENT_PANEL_TASKS, processes.filter(process => !isLiveStatus(process.status)).length)
-  if (live === 0 && recent === 0) return undefined
-  if (live > 0 && recent > 0) return `${live} running · ${recent} recent`
-  if (live > 0) return `${live} running`
-  return `${recent} recent`
 }
 
 /** Marker on the row of a task the agent is blocked on right now. */
@@ -217,21 +253,6 @@ export function awaitedTaskIds(calls: readonly UIToolCall[]): string[] {
     .map(call => call.args.task_id as string)
 }
 
-function panelCommandDetail(process: BackgroundProcess): string | undefined {
-  if (process.kind === 'timer' || process.kind === 'cron') return undefined
-  const dir = taskDirectory(process.command, process.cwd)
-  const where = dir ? `in ${dir}` : ''
-  if (!process.description?.trim()) return where || undefined
-  const command = sanitizeTerminalOutput(taskCommandLabel(process.command))
-  return [command, where].filter(Boolean).join('  ')
-}
-
-/** Status column: never truncated, so the runtime survives a narrow terminal. */
-function panelStatus(process: BackgroundProcess, awaited: boolean): SelectorItem['status'] {
-  const text = formatStatusDetail(process)
-  return awaited ? { text: `${text}  ${WAITING_MARK}`, tone: 'active' } : { text, tone: 'muted' }
-}
-
 /** The last output line under a row, plus how long the task has been silent. */
 export function formatPanelActivity(lastLine: string | undefined, process: BackgroundProcess): string | undefined {
   if (process.kind === 'timer' || process.kind === 'cron') {
@@ -251,15 +272,38 @@ function buildPanelRowItem(
   process: BackgroundProcess,
   awaited: readonly string[],
   liveCount: number,
+  alignClock: boolean,
+  nowMs: number,
 ): SelectorItem {
   const live = isLiveStatus(process.status)
-  const clock = formatTaskClock(process.started_at_ms)
-  const prefix = clock ? `${clock} ` : ''
-  const mark = live ? '' : `${STATUS_MARK[process.status]} `
+  const rawClock = formatTaskClock(process.started_at_ms)
+  const clock = rawClock || (alignClock ? '          ' : '')
+  const command = formatTaskCommandLine(process)
+  const baseStatus = formatTaskStatus(process, nowMs)
+  const isAwaited = live && awaited.includes(process.task_id)
+  const statusText = isAwaited ? `${baseStatus}  ${WAITING_MARK}` : baseStatus
+  const statusTone = taskStatusTone(process)
+  const origin: 'user' | 'agent' = process.origin === 'user' ? 'user' : 'agent'
   return {
-    label: clipDisplayText(`${mark}${prefix}${sanitizeTerminalOutput(taskTitle(process))}`, 96),
-    detail: panelCommandDetail(process),
-    status: panelStatus(process, live && awaited.includes(process.task_id)),
+    label: clipDisplayText(command, 96),
+    status: {
+      text: statusText,
+      tone: statusTone === 'failed' || statusTone === 'warn'
+        ? 'attention'
+        : statusTone === 'completed'
+          ? 'success'
+          : statusTone === 'running'
+            ? 'active'
+            : 'muted',
+    },
+    taskRow: {
+      clock,
+      command,
+      statusText,
+      statusTone,
+      running: live,
+      origin,
+    },
     id: process.task_id,
     hints: backgroundPanelHints({ id: process.task_id, live, kind: process.kind ?? 'shell' }, liveCount),
     // The full command and id stay searchable even though the row is truncated.
@@ -267,38 +311,64 @@ function buildPanelRowItem(
   }
 }
 
-/** Full `/tasks` listing: running tasks first (newest first), then recent settled tasks. */
-export function formatPanelItems(processes: BackgroundProcess[], awaited: readonly string[] = []): SelectorItem[] {
-  const live = processes.filter(process => isLiveStatus(process.status)).slice().sort(comparePanelTasks)
-  const recent = processes
-    .filter(process => !isLiveStatus(process.status))
+/**
+ * Full `/tasks` listing matching agy CLI's `TasksModel.rebuildFlatList`:
+ *   1. `User Backgrounded` (`origin === 'user'`), newest first
+ *   2. `Agent Backgrounded` (`origin !== 'user'`), newest first
+ *
+ * Only non-empty groups emit headers; dismissed task ids are excluded.
+ */
+export function formatPanelItems(
+  processes: BackgroundProcess[],
+  awaited: readonly string[] = [],
+  dismissedIds?: ReadonlySet<string>,
+  nowMs = Date.now(),
+): SelectorItem[] {
+  const visible = dismissedIds && dismissedIds.size > 0
+    ? processes.filter(process => !dismissedIds.has(process.task_id))
+    : processes
+  const liveCount = visible.filter(process => isLiveStatus(process.status)).length
+  const alignClock = visible.some(process => formatTaskClock(process.started_at_ms).length > 0)
+
+  const userTasks = visible
+    .filter(process => process.origin === 'user')
     .slice()
     .sort(comparePanelTasks)
-    .slice(0, MAX_RECENT_PANEL_TASKS)
+  const agentTasks = visible
+    .filter(process => process.origin !== 'user')
+    .slice()
+    .sort(comparePanelTasks)
+
   const items: SelectorItem[] = []
-  if (live.length > 0 && recent.length > 0) {
-    items.push({ label: 'Running', focusable: false, header: true, headerCount: live.length })
+  if (userTasks.length > 0) {
+    items.push({ label: TASK_GROUP_USER, focusable: false, header: true })
+    for (const process of userTasks) {
+      items.push(buildPanelRowItem(process, awaited, liveCount, alignClock, nowMs))
+    }
   }
-  for (const process of live) items.push(buildPanelRowItem(process, awaited, live.length))
-  if (recent.length > 0) {
-    items.push({ label: 'Recent', focusable: false, header: true, headerCount: recent.length })
-    for (const process of recent) items.push(buildPanelRowItem(process, awaited, live.length))
+  if (agentTasks.length > 0) {
+    items.push({ label: TASK_GROUP_AGENT, focusable: false, header: true })
+    for (const process of agentTasks) {
+      items.push(buildPanelRowItem(process, awaited, liveCount, alignClock, nowMs))
+    }
   }
   return items
 }
 
-/** Open the panel over the current task list. */
+/** Open the `/tasks` panel over the current task list (even when empty). */
 export function createBackgroundPanelState(
   processes: BackgroundProcess[],
   awaited: readonly string[] = [],
+  dismissedIds?: ReadonlySet<string>,
+  nowMs = Date.now(),
 ): SelectorState {
-  const items = formatPanelItems(processes, awaited)
+  const items = formatPanelItems(processes, awaited, dismissedIds, nowMs)
   const base = createAppSelectorState('background', BACKGROUND_PANEL_TITLE, items)
   return {
     ...base,
     focusIndex: nearestFocusable(items, 0),
     presentation: 'background-list',
-    subtitle: formatPanelSubtitle(processes),
+    circularNavigation: true,
     noFilter: true,
     emptyMessage: PANEL_EMPTY_MESSAGE,
     // Fallback for an empty list, where no row can carry hints.
@@ -307,30 +377,29 @@ export function createBackgroundPanelState(
 }
 
 /**
- * Refresh an open panel in place.
+ * Refresh an open `/tasks` panel in place.
  *
- * Preserve a surviving task's focus by id; when it finishes, focus the nearest
- * remaining live row.
+ * Preserves a surviving task's focus by id; when the focused task is removed,
+ * clamps onto the nearest focusable row without landing on a group header.
  */
 export function refreshBackgroundPanelState(
   state: SelectorState,
   processes: BackgroundProcess[],
   awaited: readonly string[] = [],
+  dismissedIds?: ReadonlySet<string>,
+  nowMs = Date.now(),
 ): SelectorState {
   const focusedId = state.items[state.focusIndex]?.id
-  const items = formatPanelItems(processes, awaited)
+  const items = formatPanelItems(processes, awaited, dismissedIds, nowMs)
   const next: SelectorState = {
     ...state,
     items,
     allItems: items,
-    subtitle: formatPanelSubtitle(processes),
+    circularNavigation: true,
     scrollOffset: Math.min(state.scrollOffset, Math.max(0, items.length - 1)),
   }
   const focusIndex = focusedId ? items.findIndex(item => item.id === focusedId) : -1
   if (focusIndex >= 0) return { ...next, focusIndex }
-  // The focused task disappeared. Clamp onto the nearest surviving row, skipping
-  // group headings: they are not focusable, and landing on one would leave the
-  // panel with no actionable selection.
   return { ...next, focusIndex: nearestFocusable(items, state.focusIndex) }
 }
 
@@ -344,25 +413,40 @@ function nearestFocusable(items: SelectorItem[], index: number): number {
   return forward >= 0 ? forward : 0
 }
 
+/**
+ * Max display lines allocated to the `/tasks` list body at a given terminal height.
+ * Matches agy CLI's `TasksModel.maxLines`: `min(availableHeight, termHeight / 2)`
+ * (~31 rows = 30 items + 1 pagination line on a 62-row terminal).
+ */
+export function backgroundListBudget(rows: number): number {
+  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : 24
+  return Math.max(2, Math.min(safeRows - 6, Math.floor(safeRows / 2)))
+}
+
+/** Focusable item step when paging `/tasks` with `←`/`→`/`PgUp`/`PgDn`. */
+export function backgroundListPageSize(rows: number): number {
+  return Math.max(1, backgroundListBudget(rows) - 1)
+}
+
 export type BackgroundPanelAction =
   | { kind: 'view'; taskId: string }
   | { kind: 'run-now'; taskId: string }
-  | { kind: 'stop'; taskId: string }
+  | { kind: 'kill'; taskId: string }
+  | { kind: 'remove'; taskId: string }
+  | { kind: 'page'; direction: -1 | 1 }
   | { kind: 'stop-all' }
   | { kind: 'close' }
   | { kind: 'none' }
 
 /**
- * Map a keypress inside the panel onto an action.
- *
- * `enter` views output, `r` runs a live schedule now, `x` stops the focused
- * task, `X` stops every task, and `esc` closes. Stopping an already-finished
- * task is a no-op rather than an error: its process is gone, so there is
- * nothing to signal.
- *
- * The panel deliberately has no type-to-filter: a session holds at most a
- * handful of shells, and reserving bare letters for actions keeps `r`/`x` free
- * for direct actions instead of hiding them behind a modifier.
+ * Map a keypress inside `/tasks` onto an action (exact agy `tasks` keybinding scope):
+ *   - `enter`: view task details & output
+ *   - `k`: kill focused live task (no-op if finished)
+ *   - `x`: remove focused task from list (also kills live user tasks)
+ *   - `r`: run focused live timer/cron immediately
+ *   - `left` / `page-up` / `right` / `page-down`: page list
+ *   - `X` (`shift+x`): stop all running tasks
+ *   - `esc`: close panel
  */
 export function decideBackgroundPanelAction(
   event: KeyEvent,
@@ -372,18 +456,27 @@ export function decideBackgroundPanelAction(
   if (event.type === 'enter') {
     return focused ? { kind: 'view', taskId: focused.id } : { kind: 'none' }
   }
+  if (event.type === 'left' || event.type === 'page-up') {
+    return focused ? { kind: 'page', direction: -1 } : { kind: 'none' }
+  }
+  if (event.type === 'right' || event.type === 'page-down') {
+    return focused ? { kind: 'page', direction: 1 } : { kind: 'none' }
+  }
   // Shift+X arrives as `shift-char` under the kitty protocol (already
-  // lowercased) and as a bare uppercase `char` on legacy terminals. Both mean
-  // stop-all, so both are accepted.
+  // lowercased) and as a bare uppercase `char` on legacy terminals.
   if (event.type === 'shift-char' && event.char.toLowerCase() === 'x') return { kind: 'stop-all' }
   if (event.type === 'char' && event.char === 'X') return { kind: 'stop-all' }
   if (event.type === 'char' && event.char === 'r') {
     if (!focused || !focused.live || (focused.kind !== 'timer' && focused.kind !== 'cron')) return { kind: 'none' }
     return { kind: 'run-now', taskId: focused.id }
   }
-  if (event.type === 'char' && event.char === 'x') {
+  if (event.type === 'char' && event.char === 'k') {
     if (!focused || !focused.live) return { kind: 'none' }
-    return { kind: 'stop', taskId: focused.id }
+    return { kind: 'kill', taskId: focused.id }
+  }
+  if (event.type === 'char' && event.char === 'x') {
+    if (!focused) return { kind: 'none' }
+    return { kind: 'remove', taskId: focused.id }
   }
   return { kind: 'none' }
 }
@@ -399,41 +492,55 @@ export function focusedPanelTarget(
   return { id, live: process ? isLiveStatus(process.status) : false, kind: process?.kind ?? 'shell' }
 }
 
+/**
+ * Keyboard hints for `/tasks`, matching agy CLI's `TasksModel.KeyboardHints`:
+ * `Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List`
+ */
 export function backgroundPanelHints(
   focused: { id: string; live: boolean; kind?: 'shell' | 'timer' | 'cron' } | null,
-  runningCount: number,
+  _runningCount: number,
 ): Hint[] {
-  const isSchedule = focused?.kind === 'timer' || focused?.kind === 'cron'
+  if (!focused) {
+    return [{ keys: 'escape', action: 'Cancel' }]
+  }
+  const isSchedule = focused.kind === 'timer' || focused.kind === 'cron'
   return [
-    ...(focused ? [{ keys: ['up', 'down'], action: 'select' } satisfies Hint] : []),
-    ...(focused ? [{ keys: 'enter', action: isSchedule ? 'view details' : 'view output' } satisfies Hint] : []),
-    ...(focused?.live && isSchedule ? [{ keys: 'r', action: 'run now' } satisfies Hint] : []),
-    ...(focused?.live ? [{ keys: 'x', action: isSchedule ? 'cancel' : 'stop' } satisfies Hint] : []),
-    ...(runningCount > 1 ? [{ keys: 'X', action: 'stop all' } satisfies Hint] : []),
-    { keys: 'escape', action: 'close' },
+    { keys: ['up', 'down'], action: 'Navigate' },
+    { keys: ['left', 'right'], action: 'Page' },
+    { keys: 'enter', action: 'View output' },
+    ...(focused.live && isSchedule ? [{ keys: 'r', action: 'Run now' } satisfies Hint] : []),
+    { keys: 'k', action: 'Kill Task' },
+    { keys: 'x', action: 'Remove Task From List' },
   ]
 }
 
 /** Output lines shown in the live tail view. */
 export const OUTPUT_TAIL_LINES = 200
 
-/** The dedicated, full-width live detail/output view of one task, timer, or cron. */
+/** The dedicated, full-width live Task Details view of one task, timer, or cron. */
 export interface BackgroundOutputState {
   taskId: string
   kind: 'shell' | 'timer' | 'cron'
+  origin: 'user' | 'agent'
+  command: string
   status: BackgroundProcess['status']
-  /** Status row text after the mark: `running · 3s`. */
+  /** Status label shown after the `●` dot (`running`, `completed`, `failed (exit 1)`, …). */
   statusDetail: string
-  /** Structured metadata rows pinned above the body (Type/Started/Output/Cancel on). */
+  statusTone: TaskStatusTone
+  typeLabel: 'User' | 'Agent'
+  startedAt: string
+  /** Structured metadata rows (`Command:`, `Status:`, `Type:`, `Started:`, schedule fields). */
   metaLines: string[]
   /** Pinned notices (output path, capped file, hidden lines). */
   notices: string[]
-  /** `Command` + `Output` (for shells) or `Wakeup prompt` (for timers); frozen while scrolled back. */
+  /** Section heading under the horizontal rule (`Output` or `Wakeup prompt`). */
+  sectionTitle: 'Output' | 'Wakeup prompt'
+  /** Full scrollable Task Details body; frozen while scrolled back. */
   body: string[]
   hints: Hint[]
   /** Opened straight from the prompt/strip, so leaving closes instead of returning to `/tasks`. */
   returnToPrompt: boolean
-  /** First visible body row; undefined follows the tail. */
+  /** First visible body row; undefined follows the tail (or shows top when body fits). */
   scrollOffset?: number
 }
 
@@ -443,109 +550,162 @@ function describeTimerCondition(condition: string | null | undefined): string {
   return `task ${shortTaskId(condition)} completion`
 }
 
-/** Build the dedicated, full-width detail/output view for one task or timer. */
+/** Build the dedicated, full-width Task Details view matching agy's `TaskDetailModel`. */
 export function createBackgroundOutputState(
   process: BackgroundProcess,
   output: string,
   returnToPrompt = false,
+  nowMs = Date.now(),
 ): BackgroundOutputState {
   const kind: 'shell' | 'timer' | 'cron' = process.kind === 'timer'
     ? 'timer'
     : process.kind === 'cron'
       ? 'cron'
       : 'shell'
+  const origin: 'user' | 'agent' = process.origin === 'user' ? 'user' : 'agent'
+  const typeLabel: 'User' | 'Agent' = origin === 'user' ? 'User' : 'Agent'
+  const startedAt = formatTaskTimestamp(process.started_at_ms)
+  const sanitizedCommand = sanitizeTerminalOutput(process.command)
+  const commandLines = sanitizedCommand.split('\n')
+  const firstCommandLine = commandLines[0] ?? ''
+  const extraCommandLines = commandLines.slice(1)
+  const statusDetail = formatTaskStatus(process, nowMs)
+  const statusTone = taskStatusTone(process)
+
+  const headerMeta: string[] = [
+    `Command: ${firstCommandLine}`,
+    ...extraCommandLines.map(line => `         ${line}`),
+    `Status:  ● ${statusDetail}`,
+    `Type:    ${typeLabel}`,
+    ...(startedAt ? [`Started: ${startedAt}`] : []),
+  ]
+
   if (kind === 'timer') {
-    const started = formatTaskTimestamp(process.started_at_ms)
     const firesAt = process.started_at_ms && process.timer_duration_ms
       ? formatTaskClock(process.started_at_ms + process.timer_duration_ms).replace(/^\[|\]$/g, '')
       : ''
-    const remaining = timerRemaining(process)
-    const statusDetail = isLiveStatus(process.status) && remaining > 0
-      ? `running · ${formatElapsed(remaining)} remaining`
-      : formatStatusDetail(process)
-    const metaLines: string[] = [
-      ...(started ? [`Started:    ${started}${firesAt && isLiveStatus(process.status) ? ` (fires at ${firesAt})` : ''}`] : []),
-      `Cancel on:  ${describeTimerCondition(process.timer_condition)}`,
+    const extraMeta: string[] = [
+      ...(firesAt && isLiveStatus(process.status) ? [`Fires:   ${firesAt}`] : []),
+      `Cancel:  ${describeTimerCondition(process.timer_condition)}`,
     ]
+    const metaLines = [...headerMeta, ...extraMeta]
     const promptLines = sanitizeTerminalOutput(process.timer_prompt ?? '(no prompt)').split('\n')
     return {
       taskId: process.task_id,
       kind,
+      origin,
+      command: sanitizedCommand,
       status: process.status,
       statusDetail,
+      statusTone,
+      typeLabel,
+      startedAt,
       metaLines,
       notices: [],
-      body: ['Wakeup prompt', ...promptLines],
+      sectionTitle: 'Wakeup prompt',
+      body: [
+        ...metaLines,
+        '',
+        DETAIL_DIVIDER_TOKEN,
+        'Wakeup prompt',
+        '',
+        ...promptLines,
+      ],
       hints: backgroundOutputHints(process, returnToPrompt),
       returnToPrompt,
     }
   }
+
   if (kind === 'cron') {
-    const started = formatTaskTimestamp(process.started_at_ms)
     const nextAt = process.next_fire_at_ms
       ? formatTaskClock(process.next_fire_at_ms).replace(/^\[|\]$/g, '')
       : ''
     const iters = process.cron_iterations ?? 0
     const iterText = process.cron_max_iterations ? `${iters}/${process.cron_max_iterations}` : `${iters}`
-    const metaLines: string[] = [
-      ...(process.cron_expression ? [`Schedule:   ${process.cron_expression} (${process.is_daemon ? 'daemon' : 'active'})`] : []),
-      ...(started ? [`Started:    ${started}${nextAt && isLiveStatus(process.status) ? ` (next at ${nextAt})` : ''}`] : []),
-      `Iterations: ${iterText}`,
+    const extraMeta: string[] = [
+      ...(process.cron_expression ? [`Cron:    ${process.cron_expression} (${process.is_daemon ? 'daemon' : 'active'})`] : []),
+      ...(nextAt && isLiveStatus(process.status) ? [`Next:    ${nextAt}`] : []),
+      `Runs:    ${iterText}`,
     ]
+    const metaLines = [...headerMeta, ...extraMeta]
     const promptLines = sanitizeTerminalOutput(process.timer_prompt ?? '(no prompt)').split('\n')
     return {
       taskId: process.task_id,
       kind,
+      origin,
+      command: sanitizedCommand,
       status: process.status,
-      statusDetail: formatStatusDetail(process),
+      statusDetail,
+      statusTone,
+      typeLabel,
+      startedAt,
       metaLines,
       notices: [],
-      body: ['Wakeup prompt', ...promptLines],
+      sectionTitle: 'Wakeup prompt',
+      body: [
+        ...metaLines,
+        '',
+        DETAIL_DIVIDER_TOKEN,
+        'Wakeup prompt',
+        '',
+        ...promptLines,
+      ],
       hints: backgroundOutputHints(process, returnToPrompt),
       returnToPrompt,
     }
   }
 
-  const started = formatTaskTimestamp(process.started_at_ms)
-  const originLabel = process.origin === 'user' ? 'User' : 'Agent'
   const quietNote = isLiveStatus(process.status) && (process.quiet_for_ms ?? 0) >= QUIET_NOTICE_MS
     ? ` (quiet ${formatElapsed(process.quiet_for_ms ?? 0)})`
     : ''
-  // Pin one compact metadata row when a launch timestamp or user origin is present
-  // so short terminals keep their full body budget while real sessions show Type + Started.
-  const metaLines: string[] = started
-    ? [`Type: ${originLabel} · Started ${started}`]
-    : process.origin === 'user'
-      ? ['Type: User']
-      : []
+  const displayStatus = `${statusDetail}${quietNote}`
+  const shellMeta: string[] = [
+    `Command: ${firstCommandLine}`,
+    ...extraCommandLines.map(line => `         ${line}`),
+    `Status:  ● ${displayStatus}`,
+    `Type:    ${typeLabel}`,
+    ...(startedAt ? [`Started: ${startedAt}`] : []),
+  ]
+  const parts = liveOutputParts(process, sanitizeTerminalOutput(output))
   return {
     taskId: process.task_id,
     kind,
+    origin,
+    command: sanitizedCommand,
     status: process.status,
-    statusDetail: `${formatStatusDetail(process)}${quietNote}`,
-    metaLines,
-    ...liveOutputParts(process, sanitizeTerminalOutput(output)),
+    statusDetail: displayStatus,
+    statusTone,
+    typeLabel,
+    startedAt,
+    metaLines: shellMeta,
+    notices: parts.notices,
+    sectionTitle: 'Output',
+    body: [
+      ...shellMeta,
+      '',
+      DETAIL_DIVIDER_TOKEN,
+      'Output',
+      '',
+      ...parts.outputLines,
+    ],
     hints: backgroundOutputHints(process, returnToPrompt),
     returnToPrompt,
   }
 }
 
-/** Hints describe only actions available on this task. */
+/** Hints for `Task Details` matching agy CLI's `TaskDetailModel.KeyboardHints`. */
 export function backgroundOutputHints(process: BackgroundProcess, returnToPrompt = false): Hint[] {
   const isSchedule = process.kind === 'timer' || process.kind === 'cron'
   return [
-    ...(!isSchedule ? [
-      { keys: ['up', 'down'], action: 'scroll' } satisfies Hint,
-      { keys: ['pgup', 'pgdn'], action: 'page' } satisfies Hint,
-      { keys: ['home', 'end'], action: 'top/end' } satisfies Hint,
-    ] : []),
+    { keys: ['up', 'down'], action: 'Scroll' },
+    { keys: ['left', 'right'], action: 'Page' },
     ...(isLiveStatus(process.status) && isSchedule
-      ? [{ keys: 'r', action: 'run now' } satisfies Hint]
+      ? [{ keys: 'r', action: 'Run now' } satisfies Hint]
       : []),
     ...(isLiveStatus(process.status)
-      ? [{ keys: 'x', action: process.kind === 'cron' ? 'cancel cron' : process.kind === 'timer' ? 'cancel timer' : 'stop' } satisfies Hint]
+      ? [{ keys: 'k', action: 'Kill Task' } satisfies Hint]
       : []),
-    { keys: 'escape', action: returnToPrompt ? 'close' : 'back' },
+    { keys: 'escape', action: returnToPrompt ? 'Close' : 'Go Back' },
   ]
 }
 
@@ -557,7 +717,10 @@ export function sanitizeTerminalOutput(output: string): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
 }
 
-function liveOutputParts(process: BackgroundProcess, output: string): Pick<BackgroundOutputState, 'notices' | 'body'> {
+function liveOutputParts(
+  process: BackgroundProcess,
+  output: string,
+): { notices: string[]; outputLines: string[] } {
   const normalized = output.endsWith('\n') ? output.slice(0, -1) : output
   const all = normalized.length === 0 ? [] : normalized.split('\n')
   const visible = all.slice(-OUTPUT_TAIL_LINES)
@@ -568,32 +731,31 @@ function liveOutputParts(process: BackgroundProcess, output: string): Pick<Backg
       ...(process.output_file_truncated ? [OUTPUT_CAPPED_NOTICE] : []),
       ...(hidden > 0 ? [`  … ${hidden} earlier ${hidden === 1 ? 'line' : 'lines'}`] : []),
     ],
-    body: [
-      'Command',
-      ...sanitizeTerminalOutput(process.command).split('\n'),
-      '',
-      'Output',
-      ...(visible.length === 0 ? [NO_OUTPUT_YET] : visible),
-    ],
+    outputLines: visible.length === 0 ? [NO_OUTPUT_YET] : visible,
   }
 }
 
-export const NO_OUTPUT_YET = '(no output yet)'
-export const OUTPUT_CAPPED_NOTICE = '  ⚠ output file was capped; earlier output was dropped'
-
-/** The status mark of a task, as its rows show it. */
-export function backgroundStatusMark(status: BackgroundProcess['status']): string {
-  return STATUS_MARK[status]
+/** The status dot glyph used by agy tasks & detail views. */
+export function backgroundStatusMark(_status: BackgroundProcess['status']): string {
+  return '●'
 }
 
-/** Pinned metadata, a blank separator, then the body, as plain text. */
+/** Plain text representation of the Task Details view (used by diff checks & Remote fallback). */
 export function formatLiveOutputView(state: BackgroundOutputState): string[] {
-  return [`  ${STATUS_MARK[state.status]} · ${state.statusDetail}`, ...state.notices, '', ...state.body]
+  return [
+    TASK_DETAIL_TITLE,
+    '',
+    ...state.body.map(entry => entry === DETAIL_DIVIDER_TOKEN ? '─'.repeat(40) : entry),
+  ]
 }
 
 export function backgroundOutputRows(state: BackgroundOutputState, columns: number): string[] {
   const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80
-  return state.body.flatMap(entry => wrapTextWithAnsi(entry, Math.max(1, width - 2)))
+  const inner = Math.max(1, width - 2)
+  return state.body.flatMap(entry => {
+    if (entry === DETAIL_DIVIDER_TOKEN) return [DETAIL_DIVIDER_TOKEN]
+    return wrapTextWithAnsi(entry, inner)
+  })
 }
 
 /** The capped-file warning, the one notice pinned in the TUI header. */
@@ -603,23 +765,69 @@ export function backgroundOutputWarnings(state: BackgroundOutputState): string[]
 
 /**
  * Rows the output overlay may occupy in total, excluding the outer renderer's
- * leading blank and two borders. Capped so a tall terminal does not turn the
- * overlay into a second screen; floored so short terminals still show activity.
+ * leading blank and borders. Matches agy's `Column.AvailableHeight` (~75% of terminal).
  */
 export function backgroundOutputBudget(rows: number): number {
-  return Math.max(4, Math.min(24, Math.floor(rows) - 4))
+  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : 24
+  return Math.max(4, Math.min(safeRows - 4, Math.floor(safeRows * 0.75)))
 }
 
-/** Rows below the body: the position line and the key hints. */
-const OUTPUT_FOOTER_LINES = 2
+/** Format a hint key label using agy's `Keyboard:` convention (`↑/↓`, `←/→`, `enter`, `esc`). */
+export function formatKeyboardHintKey(keys: Hint['keys']): string {
+  if (Array.isArray(keys)) {
+    if (keys.length === 2 && keys[0] === 'up' && keys[1] === 'down') return '↑/↓'
+    if (keys.length === 2 && keys[0] === 'left' && keys[1] === 'right') return '←/→'
+    return keys.map(key => formatKeyboardHintKey(key)).join('/')
+  }
+  switch (keys) {
+    case 'enter':
+      return 'enter'
+    case 'escape':
+      return 'esc'
+    case 'up':
+      return '↑'
+    case 'down':
+      return '↓'
+    case 'left':
+      return '←'
+    case 'right':
+      return '→'
+    default:
+      return formatChord(keys)
+  }
+}
 
-/** Header rows: title, status, structured metadata, plus one per warning. */
+/** Count how many rows `keyboardHintsBar` occupies at `width` so narrow terminals never overflow. */
+function wrappedHintRows(hints: readonly Hint[], width: number): number {
+  if (hints.length === 0) return 0
+  const prefixWidth = 'Keyboard: '.length
+  const indentWidth = 2
+  const sep = 2 // agy separates hints with two spaces ("  ")
+  let rows = 1
+  let used = prefixWidth
+  let onLine = 0
+  for (const hint of hints) {
+    const entry = Math.min(width, `${formatKeyboardHintKey(hint.keys)} ${hint.action}`.length)
+    const gap = onLine > 0 ? sep : 0
+    if (onLine > 0 && used + gap + entry > width) {
+      rows++
+      used = indentWidth + entry
+      onLine = 1
+    } else {
+      used += gap + entry
+      onLine++
+    }
+  }
+  return rows
+}
+
+/** Pinned header rows: `Task Details` title + optional capped warning. */
 function outputHeaderHeight(state: BackgroundOutputState): number {
-  return 2 + state.metaLines.length + backgroundOutputWarnings(state).length
+  return 1 + backgroundOutputWarnings(state).length
 }
 
 export interface BackgroundOutputViewport {
-  /** Every wrapped body row (command, output, markers). */
+  /** Every wrapped body row (metadata, divider, output). */
   body: string[]
   /** Rows the body viewport can show at once. */
   height: number
@@ -632,20 +840,22 @@ export interface BackgroundOutputViewport {
 }
 
 /**
- * Body window for the output overlay.
+ * Body window for the Task Details overlay.
  *
- * `scrollOffset` is the first visible body row; undefined follows
- * the tail. The window is always `height` rows when the body is that long, and
- * the whole body otherwise, so scrolling never changes the overlay's height:
- * the composer and footer below it stay exactly where they are.
+ * `scrollOffset` is the first visible body row; undefined follows the tail
+ * (which equals index 0 whenever the entire view fits). The window is always
+ * `height` rows when the body is that long, so scrolling never resizes the
+ * overlay or shifts the composer/footer underneath.
  */
 export function backgroundOutputViewport(
   state: BackgroundOutputState,
   columns: number,
   rows: number,
 ): BackgroundOutputViewport {
-  const body = backgroundOutputRows(state, columns)
-  const height = Math.max(1, backgroundOutputBudget(rows) - outputHeaderHeight(state) - OUTPUT_FOOTER_LINES)
+  const width = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 80
+  const body = backgroundOutputRows(state, width)
+  const footerLines = 2 + wrappedHintRows(state.hints, width) // position + blank + Keyboard: bar
+  const height = Math.max(1, backgroundOutputBudget(rows) - outputHeaderHeight(state) - footerLines)
   const maxStart = Math.max(0, body.length - height)
   const offset = state.scrollOffset
   const following = offset === undefined || offset >= maxStart
@@ -657,11 +867,6 @@ export type OutputScrollKey = 'up' | 'down' | 'page-up' | 'page-down' | 'home' |
 
 /**
  * The scroll offset after one navigation key, or undefined to follow the tail.
- *
- * Scrolling is clamped to the body: a body that already fits cannot be scrolled
- * at all, so ↑ on a short output is inert rather than pausing an empty window.
- * Reaching the bottom by any route resumes following, so the tail picks up
- * again without a dedicated key.
  */
 export function scrollBackgroundOutput(
   viewport: BackgroundOutputViewport,
@@ -710,24 +915,16 @@ export function formatOutputPosition(viewport: BackgroundOutputViewport): string
   return ''
 }
 
-/** Replace status and tail while preserving the open output view. */
+/** Replace status and tail while preserving the open Task Details view. */
 export function refreshBackgroundOutputState(
   state: BackgroundOutputState,
   process: BackgroundProcess,
   output: string,
+  nowMs = Date.now(),
 ): BackgroundOutputState {
-  const next = createBackgroundOutputState(process, output, state.returnToPrompt)
+  const next = createBackgroundOutputState(process, output, state.returnToPrompt, nowMs)
   // Freeze the captured body while reading older output. A moving file tail
   // must not move the user's reading position (even when lines repeat).
   if (state.scrollOffset !== undefined) return { ...next, body: state.body, scrollOffset: state.scrollOffset }
   return next
-}
-
-const STATUS_MARK: Record<BackgroundProcess['status'], string> = {
-  running_foreground: '●',
-  running: '●',
-  completed: '✓',
-  failed: '✗',
-  timed_out: '✗',
-  killed: '■',
 }

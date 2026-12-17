@@ -76,7 +76,7 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
         ? buildBackgroundOutputRegionLines(overlay.state, prompt.columns, prompt.rows)
         : buildAskRegionLines(overlay.state, prompt.columns)
     const footerPrompt = backgroundPanel(overlay)
-      ? { ...prompt, backgroundProcessCount: 0, activeItems: [], activeItemsNav: undefined }
+      ? { ...prompt, activeItems: [], activeItemsNav: undefined }
       : { ...prompt, backgroundPanelDownAvailable: false, activeItemsNav: prompt.activeItemsNav ? { ...prompt.activeItemsNav, focused: false } : undefined }
     return {
       ...base,

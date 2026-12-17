@@ -105,6 +105,21 @@ test('/share team never substitutes a public URL or retries a blocked upload', a
   expect(h.st.foregroundCommand).toBeNull()
 })
 
+test('/tasks opens the Tasks panel even while streaming', async () => {
+  const h = harness()
+  const opened: boolean[] = []
+  Object.assign(h.deps, {
+    backgroundTerminals: {
+      guardSessionSwitch: () => false,
+      openTasksPanel: (fromSlash: boolean) => opened.push(fromSlash),
+    },
+  })
+  h.st.isLoading = true
+  await h.ctl.handleSlashInput('/tasks')
+  expect(opened).toEqual([true])
+  expect(h.st.isLoading).toBe(true)
+})
+
 test('/log shows current session diagnostics, never an old path or a log query', async () => {
   const h = harness()
   Object.assign(h.deps, {

@@ -312,6 +312,8 @@ export function createSlashController(st: ReplState, deps: SlashDeps): SlashCont
 
     if (name === '/remote') {
       await deps.remoteCtl.command(args)
+    } else if (name === '/tasks') {
+      deps.backgroundTerminals.openTasksPanel(true)
     } else if (name === '/share') {
       await shareSession(args)
     } else if (name === '/btw') {

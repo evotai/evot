@@ -2,6 +2,7 @@ import { createBackgroundPanelState } from '../../../src/term/app/background/bac
 import { TermRenderer } from '../../../src/term/screen/renderer.js'
 import { ScreenHarness } from '../../helpers/screen.js'
 import { describe, expect, test } from 'bun:test'
+import stripAnsi from 'strip-ansi'
 import { buildShellFrame, type ShellSnapshot } from '../../../src/term/viewmodel/shell.js'
 import { promptFromSnapshot } from '../../../src/term/viewmodel/prompt-snapshot.js'
 import { createEditorState } from '../../../src/term/input/editor.js'
@@ -88,12 +89,13 @@ describe('shell composition', () => {
     }
   })
 
-  test('background panel suppresses its duplicate entry hint, closing restores the down arrow', () => {
+  test('background panel suppresses its duplicate entry hint while keeping the status line tasks badge, closing restores the down arrow', () => {
     const input = snapshot()
     input.prompt.backgroundProcessCount = 1
     input.prompt.backgroundPanelDownAvailable = true
     const open = buildShellFrame({ ...input, overlay: { kind: 'selector', state: createBackgroundPanelState([]) } })
-    expect(open.lines.join('\n')).not.toContain('to manage')
+    expect(stripAnsi(open.lines.join('\n'))).not.toContain('to manage')
+    expect(stripAnsi(open.lines.join('\n'))).toContain('1 task(s) · /tasks')
     const closed = buildShellFrame(input)
     expect(closed.lines.join('\n')).toContain('↓ to manage')
     expect(closed.lines.join('\n')).not.toContain('ctrl+t')

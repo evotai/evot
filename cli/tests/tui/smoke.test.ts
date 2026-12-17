@@ -2296,11 +2296,11 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const snapshot=async (task?:string)=>(await (await fetch(address+'/state',{headers:{authorization:'Bearer '+token,...(task?{'x-evot-background':task}:{})}})).json()) as import('../../src/features/remote/protocol.js').RemoteSnapshot
       session.write('start a background task\x0d')
       await session.waitFor(/●\s+\[\d\d:\d\d:\d\d\]\s+sleep 30\s+running/)
-      const active=await snapshot('list'); expect(active.background).toMatchObject({chip:'1 background shell running',subtitle:'1 running',tasks:[{title:'sleep 30',status:expect.stringContaining('running')}]})
+      const active=await snapshot('list'); expect(active.background).toMatchObject({chip:'1 background shell running',runningCount:1,tasks:[{title:'sleep 30',status:expect.stringContaining('running')}]})
       const card=active.messages.flatMap(m=>m.blocks??[]).concat(active.liveBlocks??[]).find(b=>b.kind==='tool')
       expect(card?.text).toContain('sleep 30'); expect(card?.text).not.toContain('\x1b')
       const output=(await snapshot(active.background!.tasks[0]!.id)).background?.output?.text
-      expect(output).toContain('Command\nsleep 30'); expect(output).toContain('Output\n(no output yet)')
+      expect(output).toContain('Command: sleep 30'); expect(output).toContain('Output\n\n(no output)')
       session.checkpoint()
       session.write('\x1b')
       await session.waitFor(/esc\s+again\s+to\s+interrupt/)
@@ -2316,7 +2316,7 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
       const beforeStop = requests
       session.write('\x1b')
       await session.waitFor('Stopped 1 background terminal.')
-      const stopped=await snapshot(); expect(stopped.background).toMatchObject({runningCount:0,chip:'',subtitle:'1 recent'}); expect(stopped.messages.some(m=>m.role==='notice' && m.text.includes('Stopped 1 background terminal.'))).toBe(true)
+      const stopped=await snapshot(); expect(stopped.background).toMatchObject({runningCount:0,chip:''}); expect(stopped.messages.some(m=>m.role==='notice' && m.text.includes('Stopped 1 background terminal.'))).toBe(true)
       await Bun.sleep(1200)
       expect(requests).toBe(beforeStop)
     } finally {

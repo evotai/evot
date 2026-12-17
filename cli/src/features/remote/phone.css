@@ -421,7 +421,9 @@ html.remote-shell .remote-page .reason-card .reason-full.text-content * { color:
 .bg-run-btn:is(:hover,:active,:focus-visible) { background:color-mix(in srgb,var(--accent) 22%,transparent); }
 .bg-stop-btn { min-height:34px; padding:0 12px; border:1px solid color-mix(in srgb,var(--red) 30%,transparent); border-radius:9px; background:color-mix(in srgb,var(--red) 10%,transparent); color:var(--red); font:500 12.5px inherit; cursor:pointer; }
 .bg-stop-btn:is(:hover,:active,:focus-visible) { background:color-mix(in srgb,var(--red) 18%,transparent); }
-.bg-meta { margin:0 0 8px; padding:6px 10px; border:1px solid var(--border-subtle); border-radius:10px; background:var(--surface-subtle); color:var(--muted); font:12px/1.4 ui-monospace,monospace; overflow-wrap:anywhere; }
+.bg-remove-btn { min-height:34px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:9px; background:var(--surface-subtle); color:var(--muted); font:500 12.5px inherit; cursor:pointer; }
+.bg-remove-btn:is(:hover,:active,:focus-visible) { background:var(--surface-hover); color:var(--ink); }
+.bg-meta { margin:0 0 8px; padding:8px 10px; border:1px solid var(--border-subtle); border-radius:10px; background:var(--surface-subtle); color:var(--muted); font:12px/1.45 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 .bg-prompt-banner { margin:0 0 8px; padding:7px 10px; border:1px solid color-mix(in srgb,var(--red) 35%,transparent); border-radius:10px; background:color-mix(in srgb,var(--red) 10%,transparent); color:var(--red); font:500 12.5px/1.4 ui-monospace,Menlo,monospace; overflow-wrap:anywhere; }
 .bg-input-form { display:flex; align-items:center; gap:6px; margin-top:8px; }
 .bg-input-form input { flex:1 1 auto; min-width:0; min-height:36px; padding:6px 10px; border:1px solid var(--border-subtle); border-radius:10px; background:var(--surface-subtle); color:var(--ink); font:13px/1.35 ui-monospace,Menlo,monospace; }
@@ -443,8 +445,14 @@ html.remote-shell .remote-page .reason-card .reason-full.text-content * { color:
 #bgTasks button[data-live="false"] { opacity:.84; }
 #bgTasks button:is(:hover,:focus-visible) { background:var(--surface-hover); border-color:var(--border-focus); }
 #bgTasks button::after { content:'›'; position:absolute; right:12px; align-self:center; color:var(--faint); }
-#bgTasks evot-activity,#bgTasks .bg-row-mark { position:absolute; left:12px; top:12px; }
-#bgTasks .bg-row-mark { font-size:13px; color:var(--muted); line-height:1; }
+#bgTasks evot-activity,#bgTasks .bg-row-mark,#bgTasks .bg-row-dot { position:absolute; left:12px; top:13px; }
+#bgTasks .bg-row-mark,#bgTasks .bg-row-dot { font-size:11px; color:var(--muted); line-height:1; }
+#bgTasks .bg-row-dot[data-tone="running"],#bgTasks .bg-row-status[data-tone="running"] { color:var(--amber,#f0c674); }
+#bgTasks .bg-row-dot[data-tone="completed"],#bgTasks .bg-row-status[data-tone="completed"] { color:var(--green,#4ade80); }
+#bgTasks .bg-row-dot[data-tone="failed"],#bgTasks .bg-row-status[data-tone="failed"],
+#bgTasks .bg-row-dot[data-tone="warn"],#bgTasks .bg-row-status[data-tone="warn"] { color:var(--red); }
+#bgTasks .bg-row-dot[data-tone="cancelled"],#bgTasks .bg-row-status[data-tone="cancelled"] { color:var(--muted); }
+.bg-empty { margin:12px 6px; color:var(--muted); font-size:13px; }
 #bgTasks strong,#bgTasks small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #bgTasks small { font-size:12px; color:var(--muted); }
 /* Inline active items tray directly beneath the composer (exact agy CLI visual grammar). */

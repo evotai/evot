@@ -455,7 +455,7 @@ describe('progress meta-tool filtering', () => {
       stopped_by_user: false,
     }, 'running tests…', true)
     const rendered = buildBackgroundOutputRegionLines(state, 90, 24).map(stripAnsi).join('\n')
-    expect(rendered).toContain('Type: User')
+    expect(rendered).toContain('Type:    User')
     expect(rendered).toContain('cargo test')
   })
 })

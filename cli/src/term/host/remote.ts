@@ -304,6 +304,11 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       deps.backgroundTerminals.stopTask(action.taskId)
       return
     }
+    if (action.kind === 'remove-task') {
+      deps.backgroundTerminals.refresh(false)
+      deps.backgroundTerminals.removeTask(action.taskId)
+      return
+    }
     if (action.kind === 'trigger-task') {
       deps.backgroundTerminals.refresh(false)
       if (!deps.backgroundTerminals.runScheduleNow(action.taskId)) {

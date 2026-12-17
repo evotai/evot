@@ -26,7 +26,7 @@ test('the composer status row opens live background output and clears when the t
   const task = { id:'shell-id', title:'Run tests', status:'running · 3s' }
   ui.setConnected(true)
   ui.render({ tasks:[task] })
-  expect(statusButton).toMatchObject({hidden:false, textContent:'1 task', ariaLabel:'Open background tasks: 1 task running'})
+  expect(statusButton).toMatchObject({hidden:false, textContent:'1 task(s)', ariaLabel:'Open background tasks: 1 task(s) running'})
   expect(ui.open()).toBe(true)
   expect(panel.open).toBe(true)
   expect(refresh).toHaveBeenCalledTimes(1)
@@ -110,6 +110,8 @@ test('inline active strip shows running tasks + timers, jumps 1-tap to detail, s
   triggerBtn.hidden = true
   const stopBtn = makeEl('button')
   stopBtn.hidden = true
+  const removeBtn = makeEl('button')
+  removeBtn.hidden = true
   const outputActivity = makeEl('evot-activity')
   outputActivity.hidden = true
   const list = makeEl('div')
@@ -119,7 +121,7 @@ test('inline active strip shows running tasks + timers, jumps 1-tap to detail, s
 
   const nodes = new Map<string, object>([
     ['bgStatus', statusButton], ['bgStrip', strip], ['bgPanel', panel], ['bgOutput', output],
-    ['bgSubtitle', subtitle], ['bgTitle', title], ['bgMeta', meta], ['triggerTask', triggerBtn], ['stopTask', stopBtn],
+    ['bgSubtitle', subtitle], ['bgTitle', title], ['bgMeta', meta], ['triggerTask', triggerBtn], ['stopTask', stopBtn], ['removeTask', removeBtn],
     ['bgOutputActivity', outputActivity], ['bgTasks', list], ['allTasks', allTasks], ['closeBg', closeBg],
   ])
   const doc = {
@@ -129,73 +131,94 @@ test('inline active strip shows running tasks + timers, jumps 1-tap to detail, s
   const refresh = mock(() => {})
   const stopped: string[] = []
   const triggered: string[] = []
-  const ui = backgroundPanel(doc, refresh, (taskId: string) => stopped.push(taskId), undefined, (taskId: string) => triggered.push(taskId))
+  const removed: string[] = []
+  const ui = backgroundPanel(
+    doc,
+    refresh,
+    (taskId: string) => stopped.push(taskId),
+    undefined,
+    (taskId: string) => triggered.push(taskId),
+    (taskId: string) => removed.push(taskId),
+  )
   ui.setConnected(true)
 
   const timer = {
-    id: 'tmr-1', kind: 'timer' as const, live: true, clock: '[11:32:41]',
-    title: '10m timer (cancels on any task)', status: 'running · 7m 42s', tone: 'active' as const,
+    id: 'tmr-1', kind: 'timer' as const, origin: 'agent' as const, live: true, clock: '[11:32:41]',
+    title: '10m timer (cancels on any task)', status: 'running · in 7m 42s', tone: 'active' as const,
   }
   const shell = {
-    id: 'sh-1', kind: 'shell' as const, live: true, clock: '[10:30:13]',
-    title: 'ssh db0-aws "SELECT 1"', status: 'running · 1h 2m',
+    id: 'sh-1', kind: 'shell' as const, origin: 'user' as const, live: true, clock: '[10:30:13]',
+    title: 'ssh db0-aws "SELECT 1"', status: 'running',
   }
   const recent = {
-    id: 'sh-old', kind: 'shell' as const, live: false, clock: '[10:15:00]',
-    title: 'cargo test', status: 'exit 0 · 48s',
+    id: 'sh-old', kind: 'shell' as const, origin: 'agent' as const, live: false, clock: '[10:15:00]',
+    title: 'cargo test', status: 'completed',
   }
 
-  ui.render({ chip: '2 running', subtitle: '2 running · 1 recent', runningCount: 2, tasks: [timer, shell, recent] })
+  ui.render({ chip: '2 running', runningCount: 2, tasks: [timer, shell, recent] })
   // Inline strip shows only live items (2 rows, newest first).
   expect(strip.hidden).toBe(false)
   expect(strip.children).toHaveLength(2)
   expect(strip.children[0]!.dataset.id).toBe('tmr-1')
   expect(strip.children[1]!.dataset.id).toBe('sh-1')
-  expect(statusButton.textContent).toBe('2 tasks')
+  expect(statusButton.textContent).toBe('2 task(s)')
 
-  // 1-tap on timer row jumps straight to timer detail with Run now + Cancel timer buttons.
+  // 1-tap on timer row jumps straight to Task Details with Run now + Kill Task + Remove buttons.
   strip.children[0]!.onclick?.()
   expect(panel.open).toBe(true)
   expect(ui.selected).toBe('tmr-1')
-  expect(title.textContent).toBe('Scheduled timer')
+  expect(title.textContent).toBe('Task Details')
   expect(triggerBtn.hidden).toBe(false)
   expect(stopBtn.hidden).toBe(false)
-  expect(stopBtn.textContent).toBe('Cancel timer')
+  expect(stopBtn.textContent).toBe('Kill Task')
+  expect(removeBtn.hidden).toBe(false)
 
   // Clicking Run now invokes onTriggerTask with exact task id.
   triggerBtn.onclick?.()
   expect(triggered).toEqual(['tmr-1'])
 
-  // Clicking Cancel timer invokes onStopTask with exact task id.
+  // Clicking Kill Task invokes onStopTask with exact task id.
   stopBtn.onclick?.()
   expect(stopped).toEqual(['tmr-1'])
 
-  // Shell tasks hide Run now and only show Stop.
+  // Shell tasks hide Run now and show Kill Task + Remove.
   strip.children[1]!.onclick?.()
   expect(triggerBtn.hidden).toBe(true)
   expect(stopBtn.hidden).toBe(false)
-  expect(stopBtn.textContent).toBe('Stop')
+  expect(stopBtn.textContent).toBe('Kill Task')
+  expect(removeBtn.hidden).toBe(false)
 
-  // Return to timer and settle it -> drawer stays open, both action buttons hide.
+  // Return to timer and settle it -> drawer stays open, Kill Task hides, Remove stays available.
   strip.children[0]!.onclick?.()
   ui.render({
     chip: '1 running',
-    subtitle: '1 running · 2 recent',
     runningCount: 1,
-    tasks: [shell, { ...timer, live: false, status: 'cancelled by user · 2m' }, recent],
-    output: { id: 'tmr-1', kind: 'timer', live: false, meta: ['Cancel on: any background task completion'], text: 'Wakeup prompt\nCheck progress' },
+    tasks: [shell, { ...timer, live: false, status: 'cancelled' }, recent],
+    output: { id: 'tmr-1', kind: 'timer', live: false, meta: ['Cancel:  any background task completion'], outputText: 'Check progress', text: 'Wakeup prompt\nCheck progress' },
   })
   expect(panel.open).toBe(true)
   expect(triggerBtn.hidden).toBe(true)
   expect(stopBtn.hidden).toBe(true)
+  expect(removeBtn.hidden).toBe(false)
   expect(outputActivity.hidden).toBe(true)
   expect(meta.hidden).toBe(false)
-  expect(meta.textContent).toContain('Cancel on: any background task completion')
+  expect(meta.textContent).toContain('Cancel:  any background task completion')
+  expect(output.textContent).toBe('Check progress')
 
-  // Back to list shows Running and Recent group headings.
+  // Clicking Remove dispatches onRemoveTask and returns to the list.
+  removeBtn.onclick?.()
+  expect(removed).toEqual(['tmr-1'])
+  expect(ui.selected).toBe('list')
+
+  // List groups by User Backgrounded and Agent Backgrounded (agy parity).
   allTasks.onclick?.()
-  expect(list.children.some(c => c.className === 'bg-group-head' && c.textContent === 'Running (1)')).toBe(true)
-  expect(list.children.some(c => c.className === 'bg-group-head' && c.textContent === 'Recent (2)')).toBe(true)
+  expect(list.children.some(c => c.className === 'bg-group-head' && c.textContent === 'User Backgrounded')).toBe(true)
+  expect(list.children.some(c => c.className === 'bg-group-head' && c.textContent === 'Agent Backgrounded')).toBe(true)
+
+  // openList() opens even when empty and renders "No background tasks."
+  ui.render(undefined)
+  expect(panel.open).toBe(true)
+  expect(list.children.some(c => c.className === 'bg-empty' && c.textContent === 'No background tasks.')).toBe(true)
 })
 
 test('waiting-for-input banner, daemon title, and send-task-input + EOF controls in backgroundPanel', () => {
@@ -317,11 +340,11 @@ test('waiting-for-input banner, daemon title, and send-task-input + EOF controls
   eofBtn.onclick?.()
   expect(sent[1]).toEqual({ taskId: 'sh-prompt', input: '', closeStdin: true })
 
-  // Switch to daemon task -> title reads "Daemon task" and prompt banner hides.
+  // Switch to daemon task -> Task Details opens and prompt banner hides.
   allTasks.onclick?.()
   const daemonRow = list.children.find(c => c.dataset.id === 'sh-daemon')
   daemonRow?.onclick?.()
-  expect(title.textContent).toBe('Daemon task')
+  expect(title.textContent).toBe('Task Details')
   expect(promptBanner.hidden).toBe(true)
   expect(inputForm.hidden).toBe(false)
 })
@@ -393,4 +416,7 @@ test('parseRemoteAction validates send-task-input payloads strictly', () => {
   expect(parseRemoteAction({ generation: 1, kind: 'send-task-input', taskId: 'task-1', input: '' })).toBeNull()
   expect(parseRemoteAction({ generation: 1, kind: 'send-task-input', taskId: '../bad', input: 'y\n' })).toBeNull()
   expect(parseRemoteAction({ generation: 1, kind: 'send-task-input', taskId: 'task-1', input: '\x1b[31m' })).toBeNull()
+  expect(parseRemoteAction({ generation: 1, kind: 'remove-task', taskId: 'task-1' }))
+    .toEqual({ generation: 1, kind: 'remove-task', taskId: 'task-1' })
+  expect(parseRemoteAction({ generation: 1, kind: 'remove-task', taskId: '../bad' })).toBeNull()
 })
