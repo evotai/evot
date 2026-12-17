@@ -188,6 +188,7 @@ export type RemoteAction = { generation: number } & (
   | { kind: 'stop'; askId?: string }
   | { kind: 'stop-background'; target: string }
   | { kind: 'stop-task'; taskId: string }
+  | { kind: 'trigger-task'; taskId: string }
   | { kind: 'dismiss-btw' }
   | { kind: 'send-task-input'; taskId: string; input: string; closeStdin?: boolean }
   | { kind: 'tool-view'; expanded: boolean }
@@ -195,12 +196,18 @@ export type RemoteAction = { generation: number } & (
   | { kind: 'answer'; id: string; answers: string[] }
   | { kind: 'cancel-ask' | 'interrupt-ask'; id: string }
 )
+export interface RemoteSuggestResult {
+  candidates: string[]
+  status: string
+}
 export interface RemoteHost {
   snapshot(backgroundView?: string): RemoteSnapshot
   /** Only on explicit review; older terminals have no working-tree endpoint. */
   changes?(turn?: string): Promise<import('./worktree-review.js').WorktreeReview>
   /** Complete Markdown of one assistant row, by absolute index (`messageOffset + i`). Older terminals omit it. */
   message?(index: number): string | null
+  /** Stateless explicit draft/argument completion for one Remote tab; older terminals omit it. */
+  suggest?(draft: string, cursor: number, signal?: AbortSignal): Promise<RemoteSuggestResult>
   /** Synchronous admission: never await completion of the run in an HTTP request. */
   act(action: RemoteAction): void
 }
@@ -215,6 +222,15 @@ function plain(value: unknown): value is string {
 }
 export const validTaskId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
+
+export function parseRemoteSuggest(value: unknown): { draft: string; cursor: number } | null {
+  if (!value || typeof value !== 'object') return null
+  const { draft, cursor } = value as Record<string, unknown>
+  if (typeof draft !== 'string' || draft.length > 4096 || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(draft)) return null
+  const pos = cursor === undefined ? draft.length : cursor
+  if (typeof pos !== 'number' || !Number.isSafeInteger(pos) || pos < 0 || pos > draft.length) return null
+  return { draft, cursor: pos }
+}
 
 export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (!value || typeof value !== 'object') return null
@@ -236,6 +252,8 @@ export function parseRemoteAction(value: unknown): RemoteAction | null {
   if (kind === 'stop-background' && 'target' in value && typeof value.target === 'string' && /^[0-9a-f]{64}$/.test(value.target))
     return { kind, generation, target: value.target }
   if (kind === 'stop-task' && 'taskId' in value && validTaskId(value.taskId))
+    return { kind, generation, taskId: value.taskId }
+  if (kind === 'trigger-task' && 'taskId' in value && validTaskId(value.taskId))
     return { kind, generation, taskId: value.taskId }
   if (kind === 'send-task-input' && 'taskId' in value && validTaskId(value.taskId)) {
     const rawInput = (value as Record<string, unknown>).input

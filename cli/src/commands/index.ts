@@ -28,10 +28,9 @@ export const COMMANDS: SlashCommand[] = [
   { name: '/remote', description: 'Turn on Remote for this profile and show its QR code', usage: REMOTE_USAGE, arguments: ['on', 'off', 'devices'], handler: 'builtin', minPrefixLength: 4 },
   { name: '/new', description: 'Start a new session', handler: 'builtin' },
   { name: '/model', description: 'Show or change model', usage: '/model [name]', arguments: ['<name>'], handler: 'builtin' },
-  { name: '/schedule', description: 'Run an instruction on a recurring schedule or as a one-time timer', usage: '/schedule [request]', arguments: ['<request>'], handler: 'builtin', minPrefixLength: 4 },
-  { name: '/tasks', description: 'Show running and recent background tasks and timers', handler: 'builtin', runSafe: true },
-  { name: '/btw', description: 'Ask a quick read-only side question without interrupting the active run', usage: '/btw <question>', arguments: ['<question>'], handler: 'builtin', minPrefixLength: 4, runSafe: true, runSafeWithArgs: true },
-  { name: '/sandbox', description: 'Personal sandboxes: n creates, s suspends, d deletes', usage: '/sandbox [request]', handler: 'builtin', minPrefixLength: 3, runSafe: true },
+  { name: '/schedule', description: 'Run an instruction on a recurring schedule or as a one-time timer', usage: '/schedule [request]', arguments: ['<request>'], handler: 'builtin' },
+  { name: '/btw', description: 'Ask a quick read-only side question without interrupting the active run', usage: '/btw <question>', arguments: ['<question>'], handler: 'builtin', runSafe: true, runSafeWithArgs: true },
+  { name: '/sandbox', description: 'Personal sandboxes: n creates, s suspends, d deletes', usage: '/sandbox [request]', handler: 'builtin', runSafe: true },
   { name: '/login', description: 'Log in to evot cloud', handler: 'builtin' },
   { name: '/logout', description: 'Log out of evot cloud', handler: 'builtin' },
 ]

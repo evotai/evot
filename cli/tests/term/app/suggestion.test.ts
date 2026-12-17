@@ -507,13 +507,12 @@ test('busy input never starts an early speculative sample', async () => {
 })
 
 test('local command allowlist governs both receipt and acceptance without model metadata', async () => {
-  const guidance = resolveComposerGuidance({ interaction: resolveRunInteraction({ active: false, owner: null, backgroundTasks: 1 }), mode: 'normal' })
-  let actions = guidance.allowedCommands
+  let actions = ['/help']
   const h = harness({ allowsCommand: text => allowedSuggestionCommand(text, actions) })
   h.start(messages(), 'task_waiting')
-  h.requests[0]!.resolve(['/tasks', 'Check the login tests now'])
+  h.requests[0]!.resolve(['/help', 'Check the login tests now'])
   await tick()
-  expect(h.controller.text()).toBe('/tasks')
+  expect(h.controller.text()).toBe('/help')
   expect(h.controller.position()).toEqual({ current: 1, total: 2 })
   actions = []
   // The disallowed action disappears from the cycle; prose remains.

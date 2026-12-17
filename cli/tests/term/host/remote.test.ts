@@ -223,7 +223,8 @@ test('three open sessions retain their picker titles/order as each terminal chan
       const snapshot = await (await state(p)).json() as RemoteSnapshot
       expect(snapshot).toMatchObject({sessionId:p.st.sessionId, place:{name:'fixture', path:'/fixture', branch:'main'}})
       expect(snapshot.slashHints?.catalog.some(c => c.name === '/review')).toBe(p === b)
-      expect(snapshot.slashHints?.catalog.find(c => c.name === '/remote')?.arguments).toEqual(['on','off','devices'])
+      expect(snapshot.slashHints?.catalog.find(c => c.name === '/share')?.arguments).toEqual(['team','private','off'])
+      expect(snapshot.slashHints?.catalog.some(c => c.name === '/remote')).toBe(false)
       expect(JSON.stringify(snapshot)).not.toMatch(/private peer draft|\/private\/other-window/)
     }
     // Route the slash through the gateway to the paired device's selected window, not the gateway session.

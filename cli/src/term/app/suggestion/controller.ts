@@ -137,6 +137,61 @@ export class PromptSuggestion {
     this.begin({ slot, key: this.host.key(), context: this.host.context(), draft, cursor, explicit: true })
   }
 
+  /** Stateless explicit draft completion for a peer surface (e.g. Remote)
+   * without touching the local terminal editor's draft or completion slots. */
+  async completeDetached(draft: string, cursor = draft.length, signal?: AbortSignal): Promise<{ candidates: string[]; status: Exclude<SuggestionFeedback, 'pending' | 'quiet'> }> {
+    if (!this.host.eligible() || cursor < 0 || cursor > draft.length || signal?.aborted) {
+      return { candidates: [], status: 'none' }
+    }
+    const command = suggestionCommand(draft, cursor, this.host.skills?.())
+    if (draft.trimStart().startsWith('/') && !command) {
+      return { candidates: [], status: 'none' }
+    }
+    const context = this.host.context()
+    const prefix = draft.slice(0, cursor)
+    const suffix = draft.slice(cursor)
+    const hints: SuggestionHints = {
+      explicit: true,
+      activity: context.workflow.runtime.execution === 'retrying' ? 'running' : context.workflow.runtime.execution,
+      workflow: context.workflow,
+      ...(prefix ? { draft: prefix } : {}),
+      suffix,
+      ...(command ? { command } : {}),
+    }
+    const makeBatch = (candidates: unknown) => new SuggestionCandidates(candidates, prefix,
+      text => this.host.allowsCommand?.(text) ?? false,
+      { suffix, ...(command ? { command: command.name } : {}) },
+      text => this.host.validate?.(text) ?? true, text => this.host.identity?.(text))
+    const cacheKey = JSON.stringify([this.host.key(), context.messages, draft, cursor, hints])
+    const cached = this.cache.get(cacheKey)
+    if (cached) {
+      const batch = makeBatch(cached)
+      if (batch.count()) return { candidates: [...batch.values()], status: 'none' }
+    }
+    try {
+      const request = this.host.start(context.messages, hints)
+      const onAbort = () => request.abort()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        const outcome = await readSuggestion(request, () => {})
+        if (signal?.aborted) return { candidates: [], status: 'none' }
+        const batch = makeBatch(outcome.candidates)
+        if (batch.count()) {
+          if (outcome.status === 'ready') this.cache.put(cacheKey, batch.values())
+          return { candidates: [...batch.values()], status: 'none' }
+        }
+        return {
+          candidates: [],
+          status: outcome.status === 'ready' || outcome.status === 'empty' ? 'none' : outcome.status,
+        }
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+      }
+    } catch {
+      return { candidates: [], status: 'failed' }
+    }
+  }
+
   private begin(intent: Intent): void {
     this.drop(intent.slot)
     this[intent.slot] = intent

@@ -4,6 +4,7 @@ export interface SlashHint {
   name: string
   aliases?: readonly string[]
   description: string
+  usage?: string
   arguments?: readonly string[]
   handler: 'builtin' | 'skill'
   /** Includes the leading slash. */

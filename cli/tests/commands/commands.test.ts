@@ -75,14 +75,6 @@ describe('resolveCommand', () => {
     expect(isSlashCommand('/restart')).toBe(true)
   })
 
-  test('/tasks resolves to background task manager across its prefixes', () => {
-    expect(resolveCommand('/tasks')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
-    expect(resolveCommand('/task')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
-    expect(resolveCommand('/ta')).toEqual({ kind: 'resolved', name: '/tasks', args: '' })
-    expect(resolveCommand('/ps')).toEqual({ kind: 'unknown' })
-    expect(resolveCommand('/stop')).toEqual({ kind: 'unknown' })
-  })
-
   test('resolves aliases', () => {
     const result = resolveCommand('/q')
     expect(result).toEqual({ kind: 'resolved', name: '/exit', args: '' })
@@ -132,8 +124,9 @@ describe('resolveCommand', () => {
     expect(result).toEqual({ kind: 'unknown' })
   })
 
-  test('resolves /schedule and /sch prefix with optional request', () => {
+  test('resolves /schedule, /sc, and /sch prefix with optional request', () => {
     expect(resolveCommand('/schedule')).toEqual({ kind: 'resolved', name: '/schedule', args: '' })
+    expect(resolveCommand('/sc')).toEqual({ kind: 'resolved', name: '/schedule', args: '' })
     expect(resolveCommand('/sch patrol bendbox and fix bugs')).toEqual({
       kind: 'resolved',
       name: '/schedule',

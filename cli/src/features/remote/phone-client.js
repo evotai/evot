@@ -25,7 +25,7 @@ import { CONFIRM_MS, delivered, photoExpired, refused, requestTimeout, uploadReq
 import { commandMenu, helpEntries, phoneLocalCommand, phoneShortcut } from './phone-commands.js';
 import { createPickers, menuIcon } from './phone-picker.js';
 import { displayedModel, selectModelFeedback } from './phone-models.js';
-import { remoteSessionSwitchCommand } from './local-commands.js';
+import { remoteCommandRunSafe, remoteSessionSwitchCommand } from './local-commands.js';
 import { draftCarry, reloadForRecovery } from './phone-update.js';
 
 import { sessionRecovery, temporaryDisconnect, pairingFeedback, retryStatus, stageStatus, useLiveStream } from './phone-recovery.js';
@@ -77,9 +77,80 @@ const syncReview = reviewNavigation($('changesPage'), $('openChanges'), () => $(
 const drafts = draftCarry(sessionStorage);
 let draftCarried = true;
 const keepDraft = () => drafts.keep(terminal, $('draft').value);
-// Only dismissal is phone-local. Candidates and feedback always come from the selected TUI.
-let dismissed = '';
+// Only dismissal and per-tab draft completions stay phone-local.
+let dismissed = '', draftAssist = null;
+function clearDraftAssist() {
+  if (!draftAssist) return false;
+  draftAssist.ctrl?.abort();
+  draftAssist = null;
+  return true;
+}
+function activeDraftAssist() {
+  if (!draftAssist) return null;
+  const value = messageField.value, start = messageField.selectionStart, end = messageField.selectionEnd;
+  if (!connected || !view || view.input !== 'send' || view.ask || photos.count || start !== end
+    || draftAssist.draft !== value || draftAssist.cursor !== start
+    || draftAssist.terminal !== terminal || draftAssist.session !== view.sessionId) {
+    clearDraftAssist();
+    return null;
+  }
+  const candidate = draftAssist.candidates[draftAssist.index] ?? '';
+  const count = draftAssist.candidates.length;
+  const ghost = draftAssist.pending
+    ? ' · suggesting…'
+    : candidate
+      ? candidate + (count > 1 ? `  ${draftAssist.index + 1}/${count} ⇥` : '  →')
+      : draftAssist.hint || '';
+  return { candidate, count, pending: draftAssist.pending, ghost };
+}
+function requestSuggestion() {
+  const value = messageField.value, cursor = messageField.selectionStart;
+  if (!value) { void action({ kind: 'suggest' }); return; }
+  const active = activeDraftAssist();
+  if (active && active.count > 1) {
+    draftAssist.index = (draftAssist.index + 1) % draftAssist.candidates.length;
+    controls();
+    return;
+  }
+  if (active?.pending || !connected || !view || view.input !== 'send') return;
+  clearDraftAssist();
+  const ctrl = new AbortController();
+  const entry = draftAssist = {
+    draft: value, cursor, terminal, session: view.sessionId,
+    candidates: [], index: 0, pending: true, hint: '', ctrl,
+  };
+  controls();
+  void api('/suggest', { draft: value, cursor }, {}, ctrl.signal)
+    .then(res => res.json())
+    .then(data => {
+      if (draftAssist !== entry) return;
+      entry.pending = false;
+      const list = Array.isArray(data?.candidates) ? data.candidates.filter(c => typeof c === 'string' && c) : [];
+      entry.candidates = list;
+      entry.index = 0;
+      if (!list.length) {
+        entry.hint = data?.status === 'failed' || data?.status === 'timed_out' ? ' · suggestion unavailable' : ' · nothing to suggest';
+      }
+      controls();
+    })
+    .catch(err => {
+      if (draftAssist !== entry || err?.name === 'AbortError') return;
+      entry.pending = false;
+      entry.hint = err?.status === 404 ? '' : ' · suggestion unavailable';
+      controls();
+    });
+}
+function acceptDraftSuggestion() {
+  const active = activeDraftAssist();
+  if (!active?.candidate) return;
+  const { cursor } = draftAssist, candidate = active.candidate;
+  clearDraftAssist();
+  messageField.focus({ preventScroll: true });
+  applyEdit(messageField, { start: cursor, end: messageField.value.length, text: candidate });
+  resize();
+}
 function selectTarget(id, session) {
+  clearDraftAssist();
   expectSessionSwitch = null;
   runningCommand = null;
   recovery.reset();
@@ -107,14 +178,19 @@ const background = backgroundPanel(
     if (!view) return;
     void action({ kind: 'send-task-input', taskId, input, ...(closeStdin ? { closeStdin: true } : {}) });
   },
+  (taskId) => {
+    if (!view) return;
+    void action({ kind: 'trigger-task', taskId });
+  },
 );
-function clearDraft() { $('draft').value = ''; photos.clear(); resize(); }
+function clearDraft() { clearDraftAssist(); $('draft').value = ''; photos.clear(); resize(); }
 function draftEmpty() { return !messageField.value && !tab.composing; }
 function currentSuggestion(empty = draftEmpty()) {
   return inlineSuggestion(connected ? view : null, empty && !photos.count, dismissed);
 }
 function dismissHint() {
   if (commands.dismiss()) return;
+  if (clearDraftAssist()) { controls(); return; }
   const preview = currentSuggestion();
   if (preview) { dismissed = preview.key; controls(); }
 }
@@ -147,7 +223,7 @@ const pickers = createPickers({ api, changed:() => resize(),
   } });
 const commands = commandMenu($('draft'), $('commandMenu'), resize, pickers);
 const tab = composerTab($('draft'),$('tabKey'), {commands, changed:resize, queue:() => submitMessage('queue'),
-  suggest:() => action({kind:'suggest'}), disarm:shortcuts.disarm});
+  suggest:requestSuggestion, acceptDraft:acceptDraftSuggestion, disarm:shortcuts.disarm});
 const viewer = photoViewer($('photoPreview')), sentPhotos = messagePhotos();
 const outbox = [], renderQueue = queueStrip($('promptQueue'),viewer.thumbnail);
 const photos = imageTray({ thumbnail:viewer.thumbnail, tray: $('attachments'), input: $('imageInput'), button: $('attach'),
@@ -321,13 +397,14 @@ function controls() {
   if (hint.textContent !== text) hint.textContent = text;
   hint.hidden = !text;
   hint.toggleAttribute('data-preview', !!preview);
-  const commandHint = renderCommandGhost(commands.hint);
+  const draftHint = activeDraftAssist();
+  const commandHint = renderCommandGhost(draftHint?.ghost || commands.hint || '');
   const pending = lastDraft(view);
   const hintKind = !$('commandMenu').hidden ? 'menu' : commandHint || preview?.candidate ? 'inline' : null;
   shortcuts.render(connected && !tab.composing ? view : null, busy, $('draft').value || photos.count,
     pending && outbox.some(item => item.draftId === pending) ? pending : null,
     input && hintKind, sendingMessage && !stopping.pending);
-  tab.render(connected ? view : null, busy, photos.count, candidate);
+  tab.render(connected ? view : null, busy, photos.count, candidate, draftHint);
   background.setConnected(connected);
   $('modelButton').disabled = !switchable || !view.models.options.length;
   $('compose').hidden = !!view?.ask;
@@ -584,7 +661,7 @@ async function api(path, body, extra = {}, signal, progress) {
     headers.Authorization = 'Bearer ' + token;
     if (touchMac) headers['X-Evot-Touch-Mac'] = '1';
   }
-  if (terminal && (path === '/state' || path === '/action' || path.startsWith('/prompts?') || path.startsWith('/message?') || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
+  if (terminal && (path === '/state' || path === '/action' || path === '/suggest' || path.startsWith('/prompts?') || path.startsWith('/message?') || path.startsWith('/sessions?limit='))) headers['X-Evot-Terminal'] = terminal;
   if (path === '/state' && background.selected) headers['X-Evot-Background'] = background.selected;
   const binary = body instanceof Blob;
   if (body) headers['Content-Type'] = binary ? body.type : 'application/json';
@@ -809,6 +886,7 @@ async function action(payload, done, failed, command = false, dispatch = message
       'pull-draft': ['Pulling back pending message…', 'Pulled back · not sent.'],
       'stop-background': ['Stopping background tasks…', 'Stop requested.'],
       'stop-task': ['Stopping task…', 'Stop requested.'],
+      'trigger-task': ['Triggering schedule…', 'Triggered now.'],
       'send-task-input': ['Sending input…', 'Input sent.'],
       'tool-view': ['Updating details…', 'Details updated.'],
     }[payload.kind === 'pull-steer' ? 'pull-draft' : payload.kind];
@@ -928,20 +1006,24 @@ function submitMessage(kind, suggested) {
   const text = messageField.value;
   if (!text.trim() && !photos.count) return;
   if (text.length > messageField.maxLength) { notice(`Message is too long (${text.length}/${messageField.maxLength}). Shorten it before sending.`); return; }
+  clearDraftAssist();
   const shortcut = phoneShortcut(text, view.commands, view.slashHints);
   if (shortcut) { if (kind !== 'queue') runShortcut(shortcut, text); return; }
   const command = phoneLocalCommand(text, view.slashHints);
   if (command) {
     if (photos.count) { notice('Remove the photos before running this command.'); return; }
-    if (command === '/btw') {
-      if (kind === 'queue') { notice('Send /btw directly instead of queuing it.'); return; }
-      const target = terminal, session = view.sessionId;
-      void action({ kind, text: text.trim() }, () => {
-        if (terminal === target && view?.sessionId === session && $('draft').value === text) {
-          $('draft').value = ''; resize();
-        }
-      }, undefined, true);
-      return;
+    const cmdArgs = text.trim().replace(/^\S+\s*/, '');
+    if (remoteCommandRunSafe(command, cmdArgs)) {
+      if (kind === 'queue') { notice(`Send ${command} directly instead of queuing it.`); return; }
+      if (command === '/btw' || kind !== 'send') {
+        const target = terminal, session = view.sessionId;
+        void action({ kind, text: text.trim() }, () => {
+          if (terminal === target && view?.sessionId === session && $('draft').value === text) {
+            $('draft').value = ''; resize();
+          }
+        }, undefined, true);
+        return;
+      }
     }
     if (kind !== 'send') { notice(`Wait for the current run to finish before running ${command}.`); return; }
     const target = terminal, session = view.sessionId;

@@ -2,12 +2,12 @@
 // resolves the task, formats status/output and restricts it to its session.
 const MAX_STRIP_ROWS = 5;
 
-export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
+export function backgroundPanel(document, refresh, onStopTask, onSendInput, onTriggerTask) {
   const el = (id) => document.getElementById(id),
     panel = el('bgPanel'), statusButton = el('bgStatus'),
     strip = el('bgStrip'),
     output = el('bgOutput'), subtitle = el('bgSubtitle'), outputActivity = el('bgOutputActivity'),
-    metaEl = el('bgMeta'), stopTaskBtn = el('stopTask'),
+    metaEl = el('bgMeta'), triggerTaskBtn = el('triggerTask'), stopTaskBtn = el('stopTask'),
     promptBanner = el('bgPromptBanner'),
     inputForm = el('bgInputForm'), stdinField = el('bgStdin'), eofBtn = el('bgSendEof'),
     list = el('bgTasks'), allTasks = el('allTasks');
@@ -32,14 +32,23 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     void refresh();
   }
 
-  statusButton.onclick = () => {
+  function open() {
     const tasks = background?.tasks;
-    if (!tasks?.length) return;
+    if (!tasks?.length) return false;
     const live = tasks.filter(isLive);
     if (tasks.length === 1 && live.length === 1) select(tasks[0].id);
     else select('list');
-  };
+    return true;
+  }
+
+  statusButton.onclick = () => { open(); };
   allTasks.onclick = () => select('list');
+  if (triggerTaskBtn) {
+    triggerTaskBtn.onclick = () => {
+      const task = background?.tasks?.find(t => t.id === selected);
+      if (task && isSchedule(task) && isLive(task) && onTriggerTask) onTriggerTask(task.id);
+    };
+  }
   if (stopTaskBtn) {
     stopTaskBtn.onclick = () => {
       const task = background?.tasks?.find(t => t.id === selected);
@@ -85,6 +94,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     }
     if (inputForm) inputForm.hidden = true;
     if (stdinField) stdinField.value = '';
+    if (triggerTaskBtn) triggerTaskBtn.hidden = true;
     if (stopTaskBtn) stopTaskBtn.hidden = true;
   }
 
@@ -226,6 +236,9 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
     const description = task ? [task.title, task.status].filter(Boolean).join(' · ') : background.subtitle ?? '';
     if (subtitle.textContent !== description) subtitle.textContent = description;
     allTasks.hidden = !task || tasks.length < 2;
+    if (triggerTaskBtn) {
+      triggerTaskBtn.hidden = !task || !liveTask || !isSchedule(task) || !onTriggerTask;
+    }
     if (stopTaskBtn) {
       stopTaskBtn.hidden = !task || !liveTask || !onStopTask;
       stopTaskBtn.textContent = task?.kind === 'cron' ? 'Cancel cron' : task?.kind === 'timer' ? 'Cancel timer' : 'Stop';
@@ -280,7 +293,7 @@ export function backgroundPanel(document, refresh, onStopTask, onSendInput) {
   }
 
   return {
-    render, setConnected,
+    render, setConnected, open,
     get selected() {
       return panel.open ? selected : null;
     },

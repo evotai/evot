@@ -2,7 +2,7 @@ import { applyEdit } from './phone-editor.js';
 import { isSessionIdPrefix, normalizeResumeQuery } from '../../session/resume-query.js';
 import { matchCatalogPrefix, resolveSpelling, slashCompletion } from '../composer/slash-completion.js';
 import { argumentCompletion } from '../composer/command-arguments.js';
-import { remoteLocalCommand } from './local-commands.js';
+import { remoteLocalCommand, remotePromptCommand } from './local-commands.js';
 import { commandIcon, menuIcon, pickerTarget } from './phone-picker.js';
 
 function legacyCommand(token, commands) {
@@ -14,7 +14,10 @@ function currentCommand(token, hints) {
   return matches.length === 1 ? matches[0] : null;
 }
 export function phoneSkill(token, commands, hints) {
-  if (hints) return currentCommand(token, hints)?.handler === 'skill';
+  if (hints) {
+    const cmd = currentCommand(token, hints);
+    return cmd?.handler === 'skill' || remotePromptCommand(cmd?.name);
+  }
   const command = legacyCommand(token, commands);
   return !!command && !command.shortcut;
 }
@@ -29,6 +32,28 @@ export function shortcutKind(token, commands, hints) {
   const canonical = hints && currentCommand(key, hints)?.name;
   const command = hints ? commands?.find(c => c.name === canonical) : legacyCommand(key, commands);
   return command?.shortcut ?? null;
+}
+
+/** Browser-safe mirror of TUI `suggestionCommand`: whether a typed draft
+ * (plain text or a registered slash command whose usage takes arguments) is
+ * eligible for explicit Tab AI completion. */
+export function canSuggestDraft(text, cursor, hints) {
+  if (!text || cursor < 0 || cursor > text.length) return false;
+  const trimmed = text.trimStart();
+  if (!trimmed) return false;
+  if (!trimmed.startsWith('/')) return true;
+  const match = /^(\s*)(\/\S+)/u.exec(text);
+  if (!match) return false;
+  const spelling = match[2].toLowerCase(), end = match[0].length;
+  if (cursor < end) return false;
+  const catalog = hints?.catalog;
+  if (!catalog?.length) return false;
+  const command = catalog.find(c => c.name.toLowerCase() === spelling || c.aliases?.includes(spelling));
+  if (!command?.usage || command.name === '/remote' || command.name === '/share') return false;
+  const indent = match[1].length;
+  const local = slashCompletion(text.slice(indent, cursor), catalog, !!hints.forked);
+  if (local && local.replacement !== null && local.wordStart + indent >= end && cursor === text.length) return false;
+  return true;
 }
 export function phoneShortcut(text, commands, hints) {
   const [token, ...rest] = text.trim().split(/\s+/);
@@ -100,7 +125,7 @@ export function helpEntries(view, query = '') {
   const q = String(query ?? '').trim().toLowerCase().replace(/^\//, '');
   const catalog = view?.slashHints?.catalog;
   const raw = catalog?.length
-    ? catalog.filter(c => c.handler === 'skill' || !!shortcutKind(c.name, view.commands, view.slashHints) || !!remoteLocalCommand(c.name))
+    ? catalog.filter(c => c.handler === 'skill' || !!shortcutKind(c.name, view.commands, view.slashHints) || !!remoteLocalCommand(c.name) || remotePromptCommand(c.name))
     : (view?.commands ?? []).map(c => ({
       name: c.name, description: c.description || '', arguments: c.arguments,
       handler: c.shortcut ? 'builtin' : 'skill', aliases: [],
@@ -140,10 +165,10 @@ export function phoneCompletion(text, cursor, end, view) {
     hint:suffix || (hint ? `  ${hint}` : items.length > 1 ? `  [${items.map(item => item.label).join('  ')}]` : '')};
 }
 
-/** The menu opens by itself while the first word is a command or one literal
- * argument is being typed, as on the TUI's slash line. A longer line is prose. */
-export function autoOpens(text, cursor, end) {
-  return cursor === end && cursor === text.length && /^\/\S*(?:\s\S*)?$/u.test(text);
+/** Slash commands stay inline inside the input box (matching the TUI); only
+ * dynamic pickers (`/model `, `/resume `, `/new `) open the panel above it. */
+export function autoOpens() {
+  return false;
 }
 
 function catalogHandler(label, view) {
@@ -319,10 +344,8 @@ export function commandMenu(draft, panel, changed, pickers = null) {
     if (picker) pick(selected);
     else if (!panel.hidden && rows[selected]) apply(rows[selected].value);
     else if (edit?.replacement != null && edit.replacement !== draft.value.slice(edit.start,edit.end)) {
-      const many = edit.items.length > 1;
       apply(edit.replacement);
-      if (many) browse();
-    } else browse();
+    }
   }
   /** Open a picker without touching the draft, as the model button does. A second tap closes it. */
   function open(kind) {
@@ -358,5 +381,9 @@ export function commandMenu(draft, panel, changed, pickers = null) {
   });
   return { render, keydown, dismiss, complete, browse, open,
     get hint() { return panel.hidden ? edit?.hint || '' : ''; },
-    get hasChoices() { return picker ? rows.length > 0 : !!(edit?.items.length || edit?.note); } };
+    get hasChoices() {
+      if (picker) return rows.length > 0;
+      if (!panel.hidden) return rows.length > 0;
+      return edit?.replacement != null && edit.replacement !== draft.value.slice(edit.start, edit.end);
+    } };
 }

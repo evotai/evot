@@ -1,6 +1,7 @@
 import { completeSlashCommand, fileCompletionTarget } from '../../../commands/completion.js'
 import { extractAtPrefix } from '../../../commands/file-completion.js'
-import { isSlashCommand, resolveCommand } from '../../../commands/index.js'
+import { isSlashCommand } from '../../../commands/index.js'
+import { promptInput } from '../../../commands/skill/invocation.js'
 import type { SkillEntry } from '../../../commands/skill/scan.js'
 import { editorCursorOffset, getEditorText, type EditorState } from '../../input/editor.js'
 import { argumentCompletion, type CommandInventory } from './command-arguments.js'
@@ -31,7 +32,7 @@ export function tabAction(editor: EditorState, options: {
   if (completeSlashCommand(before.trimStart(), options.skills) && before.trimStart().startsWith('/')) return { kind: 'local' }
   if (options.editing) return { kind: 'none' }
   if (options.busy && text.trim()) {
-    if (isSlashCommand(text) && resolveCommand(text, options.skills).kind !== 'skill') return { kind: 'none' }
+    if (isSlashCommand(text) && promptInput(text, options.skills) === null) return { kind: 'none' }
     return { kind: 'queue' }
   }
   return { kind: 'assist' }

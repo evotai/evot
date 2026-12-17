@@ -248,6 +248,25 @@ test('known slash commands use registered usage and cycle argument suggestions w
   }
 })
 
+test('completeDetached suggests slash command arguments without touching the local editor slot', async () => {
+  const h = harness('local draft')
+  const pending = h.controller.completeDetached('/schedule ', 10)
+  expect(h.requests).toHaveLength(1)
+  expect(h.requests[0]!.hints?.command?.name).toBe('/schedule')
+  expect(h.requests[0]!.hints?.draft).toBe('/schedule ')
+  h.requests[0]!.resolve({ candidates: ['every hour check CI', 'in 30m review PR'], status: 'ready' })
+  const first = await pending
+  expect(first).toEqual({ candidates: ['every hour check CI', 'in 30m review PR'], status: 'none' })
+  expect(h.text()).toBe('local draft')
+  expect(h.controller.text()).toBe('')
+  // Second identical detached request hits the shared cache.
+  expect(await h.controller.completeDetached('/schedule ', 10)).toEqual(first)
+  expect(h.requests).toHaveLength(1)
+  // Unsupported local commands return empty without firing a model request.
+  expect(await h.controller.completeDetached('/remote ', 8)).toEqual({ candidates: [], status: 'none' })
+  expect(h.requests).toHaveLength(1)
+})
+
 test('skill command metadata grounds AI argument hints while literals and paths stay local', async () => {
   const command = { description: 'Stress-test plans and changes', usage: '/harden [changes | <target>]', arguments: ['changes', '<target>'] }
   const skills = [{ name: 'harden', dir: '/fixture/harden', command }]

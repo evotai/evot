@@ -52,6 +52,20 @@ test('showing builtins in the shared hint catalog does not let them queue', () =
   }
   const task = '/ha check edge cases'
   expect(tabIntent(view,task,task.length,plain)).toBe('Send after')
+  expect(tabIntent(view,'/schedule every hour check CI',29,plain)).toBe('Send after')
+  expect(tabIntent(view,'/sc check CI',12,plain)).toBe('Send after')
+
+  // Idle non-empty drafts and argument-taking slash commands offer AI Suggest/Next/Accept on Tab (1:1 with TUI).
+  const idleSuggest = {...old, input:'send', composerKeys:{suggest:true}, slashHints:{catalog,forked:false,inventory:{models:[],sessions:[]}}}
+  for (const text of ['/schedule ', '/btw ', '/compact ', '/sandbox ', '/harden inspect ', 'Fix the ']) {
+    expect(tabIntent(idleSuggest, text, text.length, plain), text).toBe('Suggest')
+  }
+  for (const text of ['/remote ', '/share ', '/new ', '/unknown ', 'read src/main.rs', 'ping @user']) {
+    expect(tabIntent(idleSuggest, text, text.length, plain), text).toBeNull()
+  }
+  expect(tabIntent(idleSuggest, '/schedule ', 10, {...plain, draftGhost:'every hour check CI', draftCount:3})).toBe('Next')
+  expect(tabIntent(idleSuggest, '/schedule ', 10, {...plain, draftGhost:'every hour check CI', draftCount:1})).toBe('Accept')
+  expect(tabIntent(idleSuggest, '/schedule ', 10, {...plain, draftPending:true})).toBeNull()
 })
 
 test('only unmodified Tab is intercepted by the accessory; typing, Shift+Tab and IME stay native', () => {
@@ -132,26 +146,32 @@ function menuHarness(view: object, pickers: unknown = null) {
   return {panel, draft, commands, type, press, labels}
 }
 
-test('the command panel opens while the first word or one argument is typed; prose stays inline', () => {
+test('slash commands hint and complete inline inside the input box without popping up a menu', () => {
   const view = {slashHints:{catalog:phoneCommandHints([]),forked:false,inventory:{models:[],sessions:[]}}}
-  const {panel, draft, commands, type, press, labels} = menuHarness(view)
-  type('/rem')
-  expect(panel.hidden).toBe(false); expect(labels()).toEqual(['remote']) // the slash is already in the draft
-  type('/remote de')
-  expect(panel.hidden).toBe(false); expect(commands.hint).toBe(''); expect(labels()).toEqual(['devices'])
-  expect(press('Enter')).toBe(true)
-  expect(draft.value).toBe('/remote devices '); expect(panel.hidden).toBe(true)
-  type('/remote devices')
-  expect(press('Enter')).toBe(false) // a fully typed choice runs as typed
-  type('/remote ')
-  expect(labels()).toEqual(['on','off','devices'])
-  expect(press('ArrowDown')).toBe(true); expect(press('Enter')).toBe(true)
-  expect(draft.value).toBe('/remote off '); expect(panel.hidden).toBe(true)
-  type('/remote o'); expect(commands.dismiss()).toBe(true); expect(panel.hidden).toBe(true)
-  expect(draft.value).toBe('/remote o')
-  type('/remote of'); expect(panel.hidden).toBe(false) // editing reopens it
-  type('/remote on with more words'); expect(panel.hidden).toBe(true)
-  type('note\n/remote on'); expect(panel.hidden).toBe(true)
+  const {panel, draft, commands, type} = menuHarness(view)
+  type('/')
+  expect(panel.hidden).toBe(true)
+  expect(commands.hint).toContain('schedule')
+  expect(commands.hint).not.toContain('remote')
+  expect(commands.hint).not.toContain('login')
+  type('/sc')
+  expect(panel.hidden).toBe(true)
+  expect(commands.hint).toBe('hedule  [<request>]')
+  expect(commands.hasChoices).toBe(true)
+  commands.complete()
+  expect(draft.value).toBe('/schedule '); expect(panel.hidden).toBe(true)
+  expect(commands.hint).toBe('  [<request>]')
+  expect(commands.hasChoices).toBe(false)
+  type('/share t')
+  expect(panel.hidden).toBe(true)
+  expect(commands.hint).toBe('eam')
+  expect(commands.hasChoices).toBe(true)
+  commands.complete()
+  expect(draft.value).toBe('/share team '); expect(panel.hidden).toBe(true)
+  type('/share t'); expect(commands.dismiss()).toBe(true); expect(commands.hint).toBe('')
+  type('/share te'); expect(commands.hint).toBe('am') // editing re-enables inline hint
+  type('/share team with more words'); expect(panel.hidden).toBe(true); expect(commands.hint).toBe('')
+  type('note\n/share team'); expect(panel.hidden).toBe(true); expect(commands.hint).toBe('')
 })
 
 test('picker commands list their choices in the same panel, and a row runs its action', () => {
@@ -290,14 +310,43 @@ test('helpEntries lists Remote-runnable commands grouped cleanly and /help argum
   const names = all.map(e => e.name)
   expect(names).toContain('/resume')
   expect(names).toContain('/model')
+  expect(names).toContain('/schedule')
   expect(names).toContain('/sandbox')
+  expect(names).toContain('/share')
   expect(names).toContain('/harden')
+  expect(names).not.toContain('/remote')
   expect(names).not.toContain('/login')
   expect(names).not.toContain('/_mem')
   expect(all.find(e => e.name === '/model')?.group).toBe('Quick pickers')
-  expect(all.find(e => e.name === '/sandbox')?.group).toBe('Commands')
+  expect(all.find(e => e.name === '/schedule')).toMatchObject({ group: 'Commands', icon: 'schedule', args: '<request>' })
+  expect(all.find(e => e.name === '/share')).toMatchObject({ group: 'Commands', icon: 'share' })
+  expect(all.find(e => e.name === '/sandbox')).toMatchObject({ group: 'Commands', icon: 'sandbox' })
+  expect(all.find(e => e.name === '/btw')).toMatchObject({ group: 'Commands', icon: 'btw' })
   expect(all.find(e => e.name === '/harden')?.group).toBe('Skills')
+  expect(helpEntries(view, 'schedule').map(e => e.name)).toEqual(['/schedule'])
   expect(helpEntries(view, 'sandbox').map(e => e.name)).toEqual(['/sandbox'])
   const helpArgs = phoneCompletion('/help sa', 8, 8, view)
   expect(helpArgs?.items).toEqual([{ label: 'sandbox', value: 'sandbox ', detail: expect.stringContaining('Personal sandboxes') }])
+})
+
+test('composerTab accepts a non-empty draft suggestion on Right arrow and cycles on Tab', () => {
+  const calls: string[] = []
+  const button = { hidden: false, disabled: false, lastElementChild: { textContent: '' }, onclick() {}, addEventListener() {} }
+  const doc = { activeElement: null as object | null }
+  const draft = { ownerDocument: doc, value: '/schedule ', selectionStart: 10, selectionEnd: 10, addEventListener() {}, focus() {} }
+  const view = { ...old, input: 'send', composerKeys: { suggest: true }, slashHints: { catalog: phoneCommandHints([]), forked: false, inventory: { models: [], sessions: [] } } }
+  const tab = composerTab(draft, button, {
+    commands: { hasChoices: false }, queue() {}, disarm() {}, changed() {},
+    suggest: () => calls.push('suggest'), acceptDraft: () => calls.push('accept'),
+  })
+  tab.render(view, false, 0, '', { candidate: 'every hour check CI', count: 3, pending: false })
+  expect(button.hidden).toBe(false)
+  expect(button.lastElementChild.textContent).toBe('Next')
+  expect(tab.keydown({ key: 'Tab', preventDefault() {} })).toBe(true)
+  expect(tab.keydown({ key: 'ArrowRight', preventDefault() {} })).toBe(true)
+  expect(calls).toEqual(['suggest', 'accept'])
+  tab.render(view, false, 0, '', { candidate: 'only option', count: 1, pending: false })
+  expect(button.lastElementChild.textContent).toBe('Accept')
+  button.onclick()
+  expect(calls).toEqual(['suggest', 'accept', 'accept'])
 })

@@ -71,7 +71,7 @@ export interface RemoteDeps {
   readonly composer: ComposerController
   readonly activity: ActivityController
   readonly agent: Agent
-  readonly suggestions: Pick<PromptSuggestion, 'text' | 'position' | 'candidates' | 'feedback' | 'completing' | 'replacing' | 'next' | 'complete' | 'placeholderSnapshot'>
+  readonly suggestions: Pick<PromptSuggestion, 'text' | 'position' | 'candidates' | 'feedback' | 'completing' | 'replacing' | 'next' | 'complete' | 'placeholderSnapshot'> & Partial<Pick<PromptSuggestion, 'completeDetached'>>
   readonly suggest: Pick<SuggestController, 'suggestionInputReady' | 'suggestionInventory'>
   readonly gitInfo: { getBranch(): string | null }
   readonly cloudSessions: Pick<CloudSessionSync, 'remoteFor' | 'forget'>
@@ -304,6 +304,13 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       deps.backgroundTerminals.stopTask(action.taskId)
       return
     }
+    if (action.kind === 'trigger-task') {
+      deps.backgroundTerminals.refresh(false)
+      if (!deps.backgroundTerminals.runScheduleNow(action.taskId)) {
+        throw new RemoteConflict('Schedule is no longer active.')
+      }
+      return
+    }
     if (action.kind === 'send-task-input') {
       deps.backgroundTerminals.refresh(false)
       deps.backgroundTerminals.sendTaskInput(action.taskId, action.input, action.closeStdin === true)
@@ -426,7 +433,14 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
       const view = snapshot(background)
       return { ...view, worktreeChanged:changesStatus(deps.agent.cwd) }
     },
-    act, message: (index: number) => st.conversationTail.markdownAt(index), changes: (turn?: string) => turn
+    act, message: (index: number) => st.conversationTail.markdownAt(index),
+    suggest: async (draft: string, cursor: number, signal?: AbortSignal) => {
+      if (st.destroyed || inputState().input !== 'send' || !deps.suggest.suggestionInputReady() || !deps.suggestions.completeDetached) {
+        return { candidates: [], status: 'none' }
+      }
+      return deps.suggestions.completeDetached(draft, cursor, signal)
+    },
+    changes: (turn?: string) => turn
       ? st.turnChanges.review(turn) ?? Promise.resolve({ folder:'', branch:'', files:[], turn:'', message:'These changes are no longer available.' })
       : worktreeReview(deps.agent.cwd),
   }
