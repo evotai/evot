@@ -154,6 +154,7 @@ impl InputProvenance {
                             "steer_notice"
                                 | "incomplete_steps_guard"
                                 | "thinking_only_guard"
+                                | "inline_tool_call_guard"
                                 | "doom_loop"
                                 | "tool_availability"
                                 | "system_instruction_update"

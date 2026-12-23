@@ -393,3 +393,55 @@ async fn test_three_signature_only_responses_report_an_error() {
         output.event_types()
     );
 }
+
+// ---------------------------------------------------------------------------
+// A tool call written as text is not an answer
+// ---------------------------------------------------------------------------
+
+const TEXT_TOOL_CALL: &str =
+    "[Historical tool call] {\"id\":\"call_1\",\"name\":\"edit\",\"input\":{\"path\":\"prd.md\"}}";
+
+#[tokio::test]
+async fn test_tool_call_written_as_text_is_nudged_instead_of_ending_the_run() {
+    let output = TestHarness::new()
+        .responses(vec![
+            MockResponse::Text(TEXT_TOOL_CALL.into()),
+            MockResponse::Text("Section 6 is rewritten.".into()),
+        ])
+        .run("continue")
+        .await;
+    assert!(
+        !output
+            .events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Error { .. })),
+        "a real follow-up must complete the run: {:?}",
+        output.event_types()
+    );
+    assert_eq!(system_reminder_count(&output.messages), 1);
+    assert!(output.messages.iter().any(|message| matches!(
+        message,
+        AgentMessage::Llm(Message::Assistant { content, .. })
+            if content.iter().any(|block| matches!(
+                block,
+                Content::Text { text } if text.contains("Section 6 is rewritten.")
+            ))
+    )));
+}
+
+#[tokio::test]
+async fn test_repeated_tool_calls_written_as_text_report_an_error() {
+    let pseudo = || MockResponse::Text(TEXT_TOOL_CALL.into());
+    let output = TestHarness::new()
+        .responses(vec![pseudo(), pseudo(), pseudo()])
+        .run("continue")
+        .await;
+    assert!(
+        output.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error { error } if error.message.contains("tool calls as plain text")
+        )),
+        "a run that executed nothing must fail loudly: {:?}",
+        output.event_types()
+    );
+}

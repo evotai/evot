@@ -53,6 +53,7 @@ pub use runner::BeforeTurnFn;
 pub use runner::ConvertToLlmFn;
 pub use runner::DoomLoopDetector;
 pub use runner::GetMessagesFn;
+pub use runner::InlineToolCallGuard;
 pub use runner::RequeueMessagesFn;
 pub use runner::StopHookContext;
 pub use runner::StopHookFn;

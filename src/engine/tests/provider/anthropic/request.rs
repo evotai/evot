@@ -246,17 +246,25 @@ fn deepseek_handoff_preserves_old_tool_history_without_replaying_foreign_thinkin
         first["messages"][0]["content"][0]["text"],
         "Switch to fast and continue"
     );
+    // Tool-only assistant turns vanish and each exchange becomes user-side
+    // data, so the whole history folds into the leading user message. The
+    // model must never see a call record in its own (assistant) channel.
+    assert_eq!(first["messages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(first["messages"][0]["role"], "user");
     for (at, label, value) in [
         (1, "call", "read-1"),
         (2, "result", "file contents"),
         (3, "call", "handoff_model"),
         (4, "result", "Continue the requested implementation"),
     ] {
-        let block = &first["messages"][at]["content"][0];
+        let block = &first["messages"][0]["content"][at];
         assert_eq!(block["type"], "text");
         let text = block["text"].as_str().unwrap_or_default();
         assert!(text.starts_with(&format!("[Historical tool {label}]")) && text.contains(value));
     }
+    assert!(first["system"]
+        .to_string()
+        .contains("never write these markers yourself"));
     assert!(!first["messages"]
         .to_string()
         .contains("foreign private reasoning"));
@@ -273,15 +281,15 @@ fn deepseek_handoff_preserves_old_tool_history_without_replaying_foreign_thinkin
     ]);
     let followup = build_request_body(&config, false);
     assert_eq!(
-        followup["messages"][5]["content"][0]["thinking"],
+        followup["messages"][1]["content"][0]["thinking"],
         "native thinking"
     );
-    assert_eq!(followup["messages"][5]["content"][1]["type"], "tool_use");
+    assert_eq!(followup["messages"][1]["content"][1]["type"], "tool_use");
     assert_eq!(
-        followup["messages"][6]["content"][0]["tool_use_id"],
+        followup["messages"][2]["content"][0]["tool_use_id"],
         "read-2"
     );
-    assert_eq!(followup["messages"][6]["content"][0]["is_error"], true);
+    assert_eq!(followup["messages"][2]["content"][0]["is_error"], true);
 
     config.thinking_level = ThinkingLevel::Off;
     let off = build_request_body(&config, false);

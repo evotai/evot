@@ -12,6 +12,7 @@ use super::config::AgentLoopConfig;
 use super::doom_loop::DoomLoopDetector;
 use super::doom_loop::DoomLoopIntervention;
 use super::incomplete_steps_guard::IncompleteStepsGuard;
+use super::inline_tool_call_guard::InlineToolCallGuard;
 use super::steer_framing;
 use super::thinking_only_guard::ThinkingOnlyGuard;
 use crate::event::AgentErrorInfo;
@@ -51,6 +52,7 @@ pub type StopHookFn = Arc<dyn Fn(&StopHookContext<'_>) -> Option<AgentMessage> +
 pub(crate) struct RunnerHooks {
     doom_detector: DoomLoopDetector,
     thinking_only_guard: ThinkingOnlyGuard,
+    inline_tool_call_guard: InlineToolCallGuard,
     incomplete_steps_guard: IncompleteStepsGuard,
     stop_hooks: Vec<StopHookFn>,
 }
@@ -60,6 +62,7 @@ impl RunnerHooks {
         Self {
             doom_detector: DoomLoopDetector::new(3),
             thinking_only_guard: ThinkingOnlyGuard::new(),
+            inline_tool_call_guard: InlineToolCallGuard::new(),
             incomplete_steps_guard: IncompleteStepsGuard::new(),
             stop_hooks,
         }
@@ -75,6 +78,8 @@ impl RunnerHooks {
         &mut self,
         tool_calls: &[(String, String, serde_json::Value)],
     ) -> Option<DoomLoopIntervention> {
+        // A real tool call ends a streak of calls written as text.
+        self.inline_tool_call_guard.reset();
         self.doom_detector.check(tool_calls)
     }
 
@@ -112,7 +117,9 @@ impl RunnerHooks {
     /// PostInvocation hooks:
     /// 1. `ThinkingOnlyGuard` — retry once if model emitted only reasoning, or
     ///    fail visibly when retries are exhausted.
-    /// 2. Background task notifications — drain completions belonging to the
+    /// 2. `InlineToolCallGuard` — retry when the model wrote a tool call as
+    ///    text instead of calling the tool, or fail visibly when exhausted.
+    /// 3. Background task notifications — drain completions belonging to the
     ///    current request before evaluating stop hooks or queued follow-ups.
     pub(crate) fn post_invocation_check(
         &mut self,
@@ -130,6 +137,20 @@ impl RunnerHooks {
                 kind: AgentErrorKind::Runtime,
                 message: "The model produced only internal reasoning and no visible \
                           answer after retries. Retry the turn, or switch models."
+                    .into(),
+            });
+        }
+
+        if let Some(nudge) = self.inline_tool_call_guard.check(assistant_message) {
+            return HookDecision::Inject(vec![nudge]);
+        }
+        if self.inline_tool_call_guard.exhausted()
+            && super::inline_tool_call_guard::is_inline_tool_call(assistant_message)
+        {
+            return HookDecision::Fail(AgentErrorInfo {
+                kind: AgentErrorKind::Runtime,
+                message: "The model kept writing tool calls as plain text instead of calling \
+                          the tools, so nothing was executed. Retry the turn, or switch models."
                     .into(),
             });
         }
