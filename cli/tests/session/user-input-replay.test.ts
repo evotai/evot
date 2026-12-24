@@ -87,3 +87,37 @@ test('runtime reminders reach neither the suggestion context nor resumed user bu
   expect(messages.map(m => [m.role, m.text])).toEqual([['user', 'Run the tests'], ['assistant', 'All green.']])
   expect(messages.some(m => m.role === 'system')).toBe(false)
 })
+
+test('raw transcript provenance hides runtime-only parts without display_parts', () => {
+  const steer = {
+    type: 'user',
+    text: '怎么这么慢啊\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.',
+    content: [
+      { type: 'text', text: '怎么这么慢啊' },
+      { type: 'text', text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.' },
+    ],
+    provenance: {
+      schema_version: 1,
+      mid_run: true,
+      delivery: 'steer',
+      sources: [
+        { source: 'user' },
+        { source: 'runtime', kind: 'steer_notice' },
+      ],
+    },
+  }
+  const messages = transcriptToMessages([steer as unknown as TranscriptItem])
+  expect(messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['怎么这么慢啊'])
+  expect(messages.some(m => m.text.includes('SYSTEM_MESSAGE'))).toBe(false)
+  expect(replayUserInput(steer)).toEqual([{ kind: 'user', text: '怎么这么慢啊' }])
+
+  const visibleRuntime = {
+    ...steer,
+    content: [{ type: 'text', text: 'model-only context' }],
+    provenance: {
+      schema_version: 1,
+      sources: [{ source: 'runtime', kind: 'example_context', display: 'Runtime context restored' }],
+    },
+  }
+  expect(replayUserInput(visibleRuntime)).toEqual([{ kind: 'command-notice', text: 'Runtime context restored' }])
+})

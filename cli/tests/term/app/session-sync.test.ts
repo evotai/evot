@@ -222,6 +222,70 @@ describe('SessionTranscriptSync', () => {
     expect(toolBlock?.type === 'tool_call' && toolBlock.toolCall.status).toBe('done')
   })
 
+  test('projects raw provenance instead of showing runtime-only transcript text', () => {
+    const root = makeRoot()
+    const sid = '01a1a11d-b2cc-7c71-aa68-c43c4346c6f1'
+    sessionDir(root, sid)
+    const received: TranscriptSyncBatch[] = []
+    const sync = new SessionTranscriptSync({
+      root,
+      isBusy: () => false,
+      onBatch: batch => received.push(batch),
+      pollMs: 0,
+    })
+    syncers.push(sync)
+    sync.bind(sid)
+    appendBatch(root, sid, [
+      entry(sid, 1, {
+        type: 'user',
+        text: '怎么这么慢啊\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user.',
+        content: [
+          { type: 'text', text: '怎么这么慢啊' },
+          { type: 'text', text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.' },
+        ],
+        provenance: {
+          schema_version: 1,
+          mid_run: true,
+          delivery: 'steer',
+          sources: [
+            { source: 'user' },
+            { source: 'runtime', kind: 'steer_notice' },
+          ],
+        },
+      } as unknown as StoredTranscriptEntry['item']),
+    ])
+    const projected = projectSyncedBatch(sync.syncNow()!)
+    expect(projected.messages.map(m => [m.role, m.text])).toEqual([['user', '怎么这么慢啊']])
+    expect(projected.compactLines.map(l => stripAnsi(l.text)).join('\n')).not.toContain('SYSTEM_MESSAGE')
+  })
+
+  test('absorbs a late local flush during the interrupt grace window', async () => {
+    const root = makeRoot()
+    const sid = '01a1a11d-b2cc-7c71-aa68-c43c4346c6f2'
+    sessionDir(root, sid)
+    const file = join(sessionDir(root, sid), 'transcript.jsonl')
+    writeFileSync(file, '')
+    const received: TranscriptSyncBatch[] = []
+    const sync = new SessionTranscriptSync({
+      root,
+      isBusy: () => false,
+      onBatch: batch => received.push(batch),
+      debounceMs: 10,
+      pollMs: 30,
+    })
+    syncers.push(sync)
+    sync.bind(sid)
+    sync.absorbAfterInterrupt(sid)
+    appendBatch(root, sid, [entry(sid, 1, { type: 'user', text: 'late local prompt' })])
+    expect(sync.syncNow()).toBeNull()
+    await Bun.sleep(350)
+    expect(received).toHaveLength(0)
+    expect(sync.syncNow()).toBeNull()
+    // Normal external sync resumes after the grace window.
+    appendBatch(root, sid, [entry(sid, 2, { type: 'user', text: 'from another window' })])
+    expect(sync.syncNow()?.entries.map(e => e.seq)).toEqual([2])
+  })
+
   test('waits for trailing newline on partial writes and skips sync while busy', () => {
     const root = makeRoot()
     const sid = '01a1a11d-b2cc-7c71-aa68-c43c4346c6ed'

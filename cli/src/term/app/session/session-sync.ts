@@ -411,7 +411,9 @@ export class SessionTranscriptSync {
 
   /** Synchronously check for and emit any newly appended external entries. */
   syncNow(): TranscriptSyncBatch | null {
-    if (this.disposed || !this.sessionId || this.isBusy()) return null
+    // A late local flush after an interrupt is the interrupted turn's own
+    // transcript, not an external turn: hold it until the grace timer absorbs it.
+    if (this.disposed || !this.sessionId || this.isBusy() || this.interruptAbsorbTimer !== null) return null
     const batch = this.readDelta(this.sessionId)
     if (!batch) return null
     this.onBatch(batch)
