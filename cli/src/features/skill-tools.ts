@@ -6,7 +6,7 @@ import { join } from 'node:path'
 // Only this release-owned catalog can authorize installs. A downloaded SKILL.md
 // may declare requires.bins, but cannot select a package or installation command.
 const tools = new Map([
-  ['bendbox', 'bendbox@0.1.0'],
+  ['bendbox', 'bendbox@0.2.6'],
   ['opencli', '@jackwener/opencli@2.1.0'],
   ['agent-browser', 'agent-browser@0.45.1'],
 ])
