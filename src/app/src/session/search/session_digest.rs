@@ -209,6 +209,71 @@ fn excerpt(text: &str, max: usize) -> String {
     format!("{head}{marker}{tail}")
 }
 
+/// Canonical heading form for matching summary sections across prompt
+/// versions: no markdown decoration, no leading numbering, lowercase, single
+/// spaces, no trailing colon.
+fn normalize_heading(line: &str) -> String {
+    let trimmed = line.trim().trim_start_matches('#').trim();
+    let trimmed = trimmed
+        .trim_matches(|c: char| matches!(c, '*' | '_' | '`' | ' '))
+        .replace(['*', '_', '`'], "");
+    let without_number = strip_leading_number(trimmed.trim());
+    let normalized = without_number
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    normalized.trim_end_matches([':', '：']).to_string()
+}
+
+/// Drop a leading section number such as `1.`, `2)`, `3:` or `4、` only when
+/// it is separated from the title. `3D printing` keeps its meaning.
+fn strip_leading_number(text: &str) -> &str {
+    let mut end = 0;
+    let mut saw_digit = false;
+    for (index, ch) in text.char_indices() {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+            end = index + ch.len_utf8();
+        } else if saw_digit && matches!(ch, '.' | ')' | ':' | '：' | '、') {
+            end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if !saw_digit {
+        return text;
+    }
+    let rest = &text[end..];
+    if rest.chars().next().is_none_or(char::is_whitespace) {
+        rest.trim_start()
+    } else {
+        text
+    }
+}
+
+/// Selected sections of the current 7-section summary plus headings from
+/// older summary formats and split-turn prefixes. The digest describes the
+/// session's main work and where it stopped, not the whole summary.
+fn is_relevant_heading(heading: &str) -> bool {
+    matches!(
+        heading,
+        // Current summary prompt: Task Overview, Progress, Key Findings, Next Steps
+        "task overview"
+            | "progress"
+            | "key findings"
+            | "next steps"
+            // Legacy summary formats and split-turn prefixes
+            | "goal"
+            | "original request"
+            | "key decisions"
+            | "current work"
+            | "early progress"
+            | "summary"
+            | "outcome"
+    )
+}
+
 fn compact_excerpt(summary: &str) -> String {
     // Section names are hints, not a schema. Unknown summary formats still
     // contribute a representative excerpt instead of disappearing.
@@ -216,22 +281,12 @@ fn compact_excerpt(summary: &str) -> String {
     let mut current = String::new();
     let mut relevant = false;
     for line in summary.lines() {
-        if line.starts_with('#') {
+        if line.trim_start().starts_with('#') {
             if relevant && !current.trim().is_empty() {
                 sections.push(std::mem::take(&mut current));
             }
             current.clear();
-            let heading = line.trim_start_matches('#').trim().to_lowercase();
-            relevant = matches!(
-                heading.as_str(),
-                "goal"
-                    | "original request"
-                    | "key decisions"
-                    | "current work"
-                    | "early progress"
-                    | "summary"
-                    | "outcome"
-            );
+            relevant = is_relevant_heading(&normalize_heading(line));
         }
         if relevant {
             current.push_str(line);

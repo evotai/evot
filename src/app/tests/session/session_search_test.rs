@@ -134,6 +134,99 @@ fn digest_uses_two_newest_nonempty_compacts_and_subsequent_turns() -> TestResult
 }
 
 #[test]
+fn digest_keeps_current_numbered_summary_sections() -> TestResult {
+    let summary = "\
+<summary>
+## 1. Task Overview
+Fix session search digest sections
+## 2. Progress
+Matched legacy headings only
+## 3. Key Findings
+Filter used exact heading names
+## 4. Errors & Fixes
+Transient upload timeout was retried
+## 5. Active Context
+Search module under test
+## 6. Next Steps
+Add current heading aliases
+## 7. Commitments & Constraints
+Keep digests bounded
+</summary>";
+    let digest = SessionDigest::build(
+        &meta("session", "2026-03-10T00:00:00Z"),
+        &entries(vec![user("Fix search digest"), compact(summary)]),
+    )
+    .ok_or("missing digest")?;
+    let text = digest.compacts.first().ok_or("missing compact")?;
+    for kept in [
+        "Fix session search digest sections",
+        "Matched legacy headings only",
+        "Filter used exact heading names",
+        "Add current heading aliases",
+    ] {
+        assert!(text.contains(kept), "missing {kept} in {text}");
+    }
+    for skipped in [
+        "Transient upload timeout was retried",
+        "Search module under test",
+        "Keep digests bounded",
+    ] {
+        assert!(!text.contains(skipped), "unexpected {skipped} in {text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn digest_matches_decorated_and_unnumbered_summary_headings() -> TestResult {
+    let summary = "\
+### **2) Key Findings**
+Root cause confirmed
+## Task Overview
+Ship the digest fix
+## 6: Next Steps
+Run the release checks
+## 4. Errors & Fixes
+Ignored noise";
+    let digest = SessionDigest::build(
+        &meta("session", "2026-03-10T00:00:00Z"),
+        &entries(vec![user("Fix search digest"), compact(summary)]),
+    )
+    .ok_or("missing digest")?;
+    let text = digest.compacts.first().ok_or("missing compact")?;
+    assert!(text.contains("Root cause confirmed"));
+    assert!(text.contains("Ship the digest fix"));
+    assert!(text.contains("Run the release checks"));
+    assert!(!text.contains("Ignored noise"));
+    Ok(())
+}
+
+#[test]
+fn digest_section_selection_tracks_current_summary_prompt_headings() -> TestResult {
+    use evot_engine::context::compaction::summarizer::prompt::SUMMARY_SECTION_HEADINGS;
+
+    for heading in SUMMARY_SECTION_HEADINGS {
+        let summary =
+            format!("## 1. Task Overview\nkeeper\n## 2. {heading}\nsection-body-{heading}");
+        let digest = SessionDigest::build(
+            &meta("session", "2026-03-10T00:00:00Z"),
+            &entries(vec![user("Request"), compact(&summary)]),
+        )
+        .ok_or("missing digest")?;
+        let text = digest.compacts.first().ok_or("missing compact")?;
+        let selected = matches!(
+            heading,
+            "Task Overview" | "Progress" | "Key Findings" | "Next Steps"
+        );
+        assert_eq!(
+            text.contains(&format!("section-body-{heading}")),
+            selected,
+            "unexpected selection for {heading}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn digest_falls_back_for_unknown_summary_format_and_empty_prune() -> TestResult {
     let session = meta("session", "2026-03-10T00:00:00Z");
     let unknown = SessionDigest::build(

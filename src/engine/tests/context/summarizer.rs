@@ -1,6 +1,16 @@
 //! Tests for the summarizer subsystem.
 
 #[test]
+fn prompt_format_uses_declared_section_headings() {
+    use evotengine::context::compaction::summarizer::prompt::SUMMARY_SECTION_HEADINGS;
+    let format = prompt::format_initial("conversation", None);
+    for (index, heading) in SUMMARY_SECTION_HEADINGS.iter().enumerate() {
+        let expected = format!("## {}. {heading}", index + 1);
+        assert!(format.contains(&expected), "missing {expected}");
+    }
+}
+
+#[test]
 fn summary_preserves_background_context_without_attributing_events_to_the_user() {
     let system = evotengine::context::compaction::summarizer::prompt::SYSTEM_PROMPT;
     assert!(system.contains("Distinguish user requests from automated <task-notification> events"));

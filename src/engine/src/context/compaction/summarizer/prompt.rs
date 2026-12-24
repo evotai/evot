@@ -11,6 +11,19 @@ Distinguish user requests from automated <task-notification> events, even when \
 both use the user role. Preserve background-task IDs, descriptions, status, and \
 output locations alongside pending work. Preserve the user's language preferences.";
 
+/// Section headings of the current 7-section summary format, without their
+/// `## N. ` numbering. Readers of summaries (session search digests) match
+/// against these, so a prompt format change must update this list too.
+pub const SUMMARY_SECTION_HEADINGS: [&str; 7] = [
+    "Task Overview",
+    "Progress",
+    "Key Findings",
+    "Errors & Fixes",
+    "Active Context",
+    "Next Steps",
+    "Commitments & Constraints",
+];
+
 /// Shared output format aligned with agy's 7-section high-fidelity handoff.
 /// Preserves multi-track objectives, exhaustive errors/fixes, pending user
 /// handoffs, and standing constraints across repeated compactions.
