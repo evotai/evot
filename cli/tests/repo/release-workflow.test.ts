@@ -1,8 +1,11 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// These tests spawn Python and tar subprocesses; macOS CI runners need more than Bun's 5s default.
+setDefaultTimeout(30_000)
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const verifier = join(root, '.github/scripts/verify-release-assets.py')
