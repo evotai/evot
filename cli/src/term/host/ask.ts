@@ -3,7 +3,7 @@ import type { OutputLine } from '../../render/output.js'
 import type { SessionHook } from '../../session/hook.js'
 import { prefixedAskLines } from '../app/run/ask-user.js'
 import type { ScrollbackController } from './scrollback.js'
-import type { ReplState } from './state.js'
+import type { PendingQuestion, ReplState } from './state.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import { type AskQuestion, askResponses, createAskState, handleAskKeyEvent } from '../../ui/ask.js'
 import type { KeyEvent } from '../../ui/keys.js'
@@ -22,19 +22,54 @@ export interface AskController {
   handleAskKey(event: KeyEvent): void
   answerRequest(id: string, answers: string[]): boolean
   readonly presentAskQuestions: (questions: AskQuestion[], resumeState?: "idle" | "working", transient?: boolean, owner?: symbol | undefined) => Promise<AskUserAnswer[] | null>
+  pendingCount(): number
+  hasPendingAsk(): boolean
+  activeAsk(): PendingQuestion | null
+  reopenPendingAsk(): boolean
+  minimizePendingAsk(): boolean
+  cancelActiveAsk(): boolean
   resolvePendingAsk(): void
 }
 
-/** The ask-user overlay: promise bridges for host tools and its keyboard handling. */
+/** The ask-user question queue: promise bridges for host tools and its keyboard handling. */
 export function createAskController(st: ReplState, deps: AskDeps): AskController {
-  /** Resolve any awaiting ask-user overlay as cancelled. Safe to call
-   *  on every teardown path (interrupt, cancel, overlay close, re-present) so a
-   *  suspended host-tool dispatch never strands the run loop. */
-  function resolvePendingAsk() {
-    if (st.pendingAsk) {
-      st.pendingAsk(null)
-      st.pendingAsk = null
+  function show(entry: PendingQuestion) {
+    deps.sessionHook.state('blocked')
+    st.overlay = { kind: 'ask-user', state: entry.state }
+    deps.freezeTerminalTitle('?')
+    deps.renderer.requestRender()
+  }
+
+  /** Resolve the oldest pending question (either answered or cancelled). */
+  function finishActive(answers: AskUserAnswer[] | null) {
+    const entry = st.pendingQuestions.shift()
+    if (!entry) return
+    const wasVisible = st.overlay.kind === 'ask-user'
+    deps.sessionHook.state(entry.resumeState)
+    entry.resolve(answers)
+    if (st.pendingQuestions.length > 0) {
+      if (wasVisible) show(st.pendingQuestions[0]!)
+      else deps.renderer.requestRender()
+      return
     }
+    if (st.overlay.kind === 'ask-user') st.overlay = { kind: 'none' }
+    deps.unfreezeTerminalTitle()
+    deps.renderer.requestRender()
+  }
+
+  /** Resolve every awaiting ask-user question as cancelled. Safe to call on
+   *  every teardown path (interrupt, cancel, cleanup) so a suspended
+   *  host-tool dispatch never strands the run loop. */
+  function resolvePendingAsk() {
+    const pending = st.pendingQuestions.splice(0)
+    if (pending.length === 0) return
+    if (st.overlay.kind === 'ask-user') st.overlay = { kind: 'none' }
+    deps.unfreezeTerminalTitle()
+    for (const entry of pending) {
+      deps.sessionHook.state(entry.resumeState)
+      entry.resolve(null)
+    }
+    deps.renderer.requestRender()
   }
 
   function presentAskQuestions(
@@ -44,18 +79,21 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
     owner?: symbol,
     requestId?: string,
   ): Promise<AskUserAnswer[] | null> {
-    // Only one ask overlay can be active at a time; resolve any prior one as
-    // cancelled before opening the next.
-    resolvePendingAsk()
-    deps.sessionHook.state('blocked')
-    st.overlay = { kind: 'ask-user', state: { ...createAskState(questions), transient, owner, requestId } }
-    deps.freezeTerminalTitle('?')
-    deps.renderer.requestRender()
     return new Promise(resolve => {
-      st.pendingAsk = answers => {
-        deps.sessionHook.state(resumeState)
-        resolve(answers)
+      const entry: PendingQuestion = {
+        id: requestId ?? crypto.randomUUID(),
+        questions,
+        state: { ...createAskState(questions), transient, owner, requestId },
+        transient,
+        owner,
+        requestId,
+        resumeState,
+        resolve,
       }
+      const first = st.pendingQuestions.length === 0
+      st.pendingQuestions.push(entry)
+      // Later questions queue behind the active one instead of cancelling it.
+      if (first) show(entry)
     })
   }
 
@@ -69,20 +107,19 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
     )
 
   function answerRequest(id: string, answers: string[]): boolean {
-    if (st.overlay.kind !== 'ask-user' || st.overlay.state.requestId !== id || !st.pendingAsk) return false
-    const qs = st.overlay.state.questions
-    if (qs.length !== answers.length) return false
-    submitAnswers(qs.map((q, i) => ({ header: q.header, question: q.question, answer: answers[i]! })), false)
+    const entry = st.pendingQuestions[0]
+    if (!entry || entry.requestId !== id) return false
+    if (entry.questions.length !== answers.length) return false
+    submitAnswers(entry, entry.questions.map((q, i) => ({
+      header: q.header,
+      question: q.question,
+      answer: answers[i]!,
+    })))
     return true
   }
 
-  function submitAnswers(response: AskUserAnswer[], transient: boolean) {
-    const resolve = st.pendingAsk
-    st.pendingAsk = null
-    st.overlay = { kind: 'none' }
-    resolve?.(response)
-    deps.unfreezeTerminalTitle()
-    if (!transient) {
+  function submitAnswers(entry: PendingQuestion, response: AskUserAnswer[]) {
+    if (!entry.transient) {
       const answerLines: OutputLine[] = response.flatMap((r, i) => [
         ...prefixedAskLines(r.question, '  • ').map((text, row) => ({ id: `sys-ask-${i}-question-${row}`, kind: 'system' as const, text })),
         ...prefixedAskLines(r.answer, '    → ').map((text, row) => ({ id: `sys-ask-${i}-answer-${row}`, kind: 'system' as const, text })),
@@ -90,11 +127,12 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
       st.conversationTail.append('notice', answerLines.map(l => l.text).join('\n'))
       deps.scrollback.commitLines(answerLines)
     }
-    deps.renderer.requestRender()
+    finishActive(response)
   }
 
   function handleAskKey(event: KeyEvent) {
-    if (st.overlay.kind !== 'ask-user') return
+    const entry = st.pendingQuestions[0]
+    if (!entry) return
 
     const extra = event.type === 'char'
       ? event.char
@@ -106,32 +144,61 @@ export function createAskController(st: ReplState, deps: AskDeps): AskController
     const eventType = event.type === 'ctrl' && (event.key === 'n' || event.key === 'p')
       ? `ctrl+${event.key}`
       : event.type
-    const transient = st.overlay.state.transient === true
-    const result = handleAskKeyEvent(st.overlay.state, eventType, extra)
+    const result = handleAskKeyEvent(entry.state, eventType, extra)
 
     switch (result.action) {
       case 'cancel':
         // Resolve the awaiting host tool as cancelled; the tool maps this to a
         // tool error so the engine's run continues rather than hanging.
-        resolvePendingAsk()
-        st.overlay = { kind: 'none' }
-        deps.unfreezeTerminalTitle()
-        if (!transient) {
+        if (!entry.transient) {
           const text = '  ⏺ Cancelled.'
           st.conversationTail.append('notice', text)
           deps.scrollback.commitSystem('sys-ask-cancel', text)
         }
-        deps.renderer.requestRender()
+        finishActive(null)
         return
       case 'submit':
-        submitAnswers(askResponses(result.state), transient)
+        submitAnswers(entry, askResponses(result.state))
         return
       case 'update':
-        st.overlay = { kind: 'ask-user', state: result.state }
+        entry.state = result.state
+        st.overlay = { kind: 'ask-user', state: entry.state }
         deps.renderer.requestRender()
         return
     }
   }
 
-  return { answerRequest, collectAskUserAnswers, handleAskKey, presentAskQuestions, resolvePendingAsk }
+  function cancelActiveAsk(): boolean {
+    if (st.pendingQuestions.length === 0) return false
+    finishActive(null)
+    return true
+  }
+
+  function minimizePendingAsk(): boolean {
+    if (st.overlay.kind !== 'ask-user' || st.pendingQuestions.length === 0) return false
+    st.overlay = { kind: 'none' }
+    deps.unfreezeTerminalTitle()
+    deps.renderer.requestRender()
+    return true
+  }
+
+  function reopenPendingAsk(): boolean {
+    if (st.overlay.kind === 'ask-user' || st.pendingQuestions.length === 0) return false
+    show(st.pendingQuestions[0]!)
+    return true
+  }
+
+  return {
+    answerRequest,
+    collectAskUserAnswers,
+    handleAskKey,
+    presentAskQuestions,
+    pendingCount: () => st.pendingQuestions.length,
+    hasPendingAsk: () => st.pendingQuestions.length > 0,
+    activeAsk: () => st.pendingQuestions[0] ?? null,
+    reopenPendingAsk,
+    minimizePendingAsk,
+    cancelActiveAsk,
+    resolvePendingAsk,
+  }
 }

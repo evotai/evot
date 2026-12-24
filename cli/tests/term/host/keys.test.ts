@@ -33,7 +33,13 @@ function harness(text = 'future task') {
     runInteraction: { clear: () => {}, snapshot: () => resolveRunInteraction({ active: st.isLoading, owner: st.streamRef }) },
     runCtl: { runInteractionInput: () => ({}) },
     selectorKeys: { handleSelectorKey: (event: { type: string }) => { calls.push(`selector:${event.type}`) } },
-    asks: { handleAskKey: (event: { type: string }) => { calls.push(`ask:${event.type}`) } },
+    asks: {
+      handleAskKey: (event: { type: string }) => { calls.push(`ask:${event.type}`) },
+      pendingCount: () => 0,
+      reopenPendingAsk: () => false,
+      minimizePendingAsk: () => false,
+      cancelActiveAsk: () => false,
+    },
     withDraftImages: (submit: () => void) => submit(),
   } as unknown as KeysDeps
   return { st, calls, keys: createKeysController(st, deps), edit: () => { editing = true } }

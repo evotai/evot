@@ -721,7 +721,7 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     queuedMessages: () => pendingQueue.visible(currentQueueTarget(st)).length,
     // An ask overlay is the agent waiting on the user: seizing the turn would
     // answer a question they have not answered yet.
-    overlayBlocking: () => st.overlay.kind === 'ask-user',
+    overlayBlocking: () => asks.hasPendingAsk(),
     awaitedTaskIds: () => st.isLoading
       ? awaitedTaskIds(assistantToolCalls(st.streamMachine?.appState.currentAssistantContent ?? []))
       : [],

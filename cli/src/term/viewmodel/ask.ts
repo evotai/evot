@@ -5,6 +5,7 @@ import { prefixedAskLines } from '../app/run/ask-user.js'
 import { CURSOR_MARKER } from '../screen/render-frame.js'
 import { getTheme } from '../../ui/theme/index.js'
 import { rowMarker } from './selector-row.js'
+import { truncateToWidth } from './width.js'
 import { line, block, plain, dim, bold, colored, inverse, ansi, type ViewBlock, type StyledSpan, type StyledLine } from './types.js'
 
 /** A question line that arrives already painted (a diff, say) is shown as
@@ -135,4 +136,21 @@ export function buildAskBlocks(state: AskState, _columns: number): ViewBlock[] {
     : (isMulti ? '↑↓ navigate · ←→ switch tab · enter select · esc cancel' : '↑↓ navigate · enter select · esc cancel')
   result.push(line(dim(hint + remoteHint)))
   return [block(result, 1)]
+}
+
+export const PENDING_QUESTION_CHORD = 'Ctrl+Q'
+
+/** Fixed reminder above the composer while a question waits out of view. */
+export function buildPendingQuestionBlocks(count: number, columns: number): ViewBlock[] {
+  const width = Math.max(1, Number.isFinite(columns) ? Math.floor(columns) : 80)
+  const label = count > 1 ? `Questions waiting (${count})` : 'Question waiting'
+  const hint = ` · Press ${PENDING_QUESTION_CHORD} to view and answer`
+  const text = truncateToWidth(label + hint, width)
+  const mine = text.startsWith(label) ? label : text
+  const rest = text.slice(mine.length)
+  const theme = getTheme()
+  return [block([line(
+    { text: mine, hex: theme.accentHex },
+    { text: rest, hex: theme.mutedHex },
+  )], 1)]
 }

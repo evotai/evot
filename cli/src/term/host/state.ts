@@ -13,6 +13,7 @@ import { createAdSlotState } from '../viewmodel/ad-slot.js'
 import { createActiveItemsNavState, type ActiveItemsNavState } from '../app/background/active-items.js'
 import { liveProgressFrom, type LiveProgressTracker, type StepItem } from '../app/progress/step-tray.js'
 import type { AskUserAnswer } from '../../features/host-tools.js'
+import type { AskQuestion, AskState } from '../../ui/ask.js'
 import type { ServiceHost } from '../../features/remote/service-host.js'
 import type { ConfigInfo, ForkedAgent, QueryStream, SessionMeta } from '../../native/index.js'
 import type { UIAssistantBlock } from '../../render/message-types.js'
@@ -35,6 +36,18 @@ import type { SpinnerState } from '../widgets/spinner.js'
 import type { EnhancedKeyboardSession } from '../../ui/keys.js'
 import type { PreviewViewport } from '../../ui/preview-scroll.js'
 import type { SelectorState } from '../../ui/selector.js'
+
+export interface PendingQuestion {
+  id: string
+  questions: AskQuestion[]
+  /** The editable question UI state (answers, tabs, cursor), preserved while hidden. */
+  state: AskState
+  transient: boolean
+  owner?: symbol
+  requestId?: string
+  resumeState: 'idle' | 'working'
+  resolve: (answers: AskUserAnswer[] | null) => void
+}
 
 export type CommandWindowPreview =
   | { kind: 'selector'; trigger: 'model' | 'resume' | 'skill' | 'sandbox' | 'share'; sourceText: string; generation: number; state: SelectorState }
@@ -135,9 +148,9 @@ export interface ReplState {
   explicitResumeSelectorGeneration: number
   // Assigned after configInfo below, which decides the premium intake filter.
   adSlot: AdSlotState
-  // Promise-based bridge for ask-user overlays (host tools).
-  // Resolves with the collected answers, or null when the user cancels/skips.
-  pendingAsk: ((answers: AskUserAnswer[] | null) => void) | null
+  /** Questions waiting for the user, oldest first. The front entry is the
+   * active question; it may be hidden while another view owns the screen. */
+  pendingQuestions: PendingQuestion[]
   streamMachine: StreamMachineState | null
   /** Installed skill inventory shared by completion, dispatch and the skill window. */
   skillEntries: SkillEntry[]
@@ -287,7 +300,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     preloadedSessions: [],
     explicitResumeSelectorGeneration: 0,
     adSlot: createAdSlotState([]),
-    pendingAsk: null,
+    pendingQuestions: [],
     streamMachine: null,
     skillEntries: [],
     expanded: false,

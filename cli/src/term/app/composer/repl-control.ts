@@ -14,6 +14,7 @@ export type ReplControlInput = {
   exitHint: boolean
   hasQueuedPrompt: boolean
   isCompacting?: boolean
+  pendingAskCount?: number
   /**
    * Something is waiting on a background task that ctrl+b can release without
    * killing it: a shell watched in the foreground, or a blocking `task_output`
@@ -34,6 +35,8 @@ export type ReplControlAction =
   | { kind: 'close-completion' }
   | { kind: 'clear-exit-hint' }
   | { kind: 'cancel-ask' }
+  | { kind: 'minimize-ask' }
+  | { kind: 'reopen-ask' }
   | { kind: 'clear-selector-query' }
   | { kind: 'close-overlay' }
   | { kind: 'help-page'; delta: -1 | 1 }
@@ -68,6 +71,11 @@ export function decideReplControl(input: ReplControlInput): ReplControlAction[] 
   }
 
   if (exitHint) actions.push({ kind: 'clear-exit-hint' })
+
+  // Ctrl+Q shows or hides the active waiting question without cancelling it.
+  if (event.type === 'ctrl' && event.key === 'q' && (input.pendingAskCount ?? 0) > 0) {
+    return actions.concat({ kind: overlay.kind === 'ask-user' ? 'minimize-ask' : 'reopen-ask' })
+  }
 
   if (event.type === 'escape') {
     if (overlay.kind !== 'none') {

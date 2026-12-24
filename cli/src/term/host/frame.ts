@@ -29,7 +29,7 @@ import type { RenderWakeup } from '../screen/render-wakeup.js'
 import type { TermRenderer } from '../screen/renderer.js'
 import { buildAdSlotBlocks, nextAdSlotRenderDelay, tickAdSlot } from '../viewmodel/ad-slot.js'
 import type { HistoryRenderCache } from '../viewmodel/history-cache.js'
-import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, buildQueuedMessageBlocks, parseQueuedMessageLabel, updateLiveHeight } from '../viewmodel/index.js'
+import { type PromptVMInput, type ViewBlock, blocksToLines, buildOutputBlocks, buildPendingQuestionBlocks, buildQueuedMessageBlocks, parseQueuedMessageLabel, updateLiveHeight } from '../viewmodel/index.js'
 import { promptFromSnapshot } from '../viewmodel/prompt-snapshot.js'
 import { buildRunStatusBlock } from '../viewmodel/run-status.js'
 import { activeItemsRowCount, hasBreathingDot } from '../viewmodel/active-items.js'
@@ -334,8 +334,13 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       compacting: Boolean(deps.runInteractionInput().compacting),
     })
     const queuedRows = queuedBlocks.reduce((total, b) => total + b.lines.length, 0)
+    const pendingQuestionBlocks = st.pendingQuestions.length > 0 && st.overlay.kind !== 'ask-user'
+      ? buildPendingQuestionBlocks(st.pendingQuestions.length, cols)
+      : []
+    const pendingQuestionRows = pendingQuestionBlocks.reduce(
+      (total, b) => total + b.lines.length + (b.marginTop ?? 0), 0)
     const adDelay = nextAdSlotRenderDelay(st.adSlot, adSlotTick, adSlotNow,
-      slots.card === 'idle' && queuedRows === 0 && deps.renderer.termCols >= 30)
+      slots.card === 'idle' && queuedRows === 0 && pendingQuestionRows === 0 && deps.renderer.termCols >= 30)
     // During a turn the spinner already repaints the strip. While idle, share
     // one wakeup across the ad slot, breathing dots, and live schedule
     // countdowns so ticks stay phase-locked to second boundaries.
@@ -378,7 +383,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     })
     const hasPreQueueBlock = Boolean(spinnerBlock || slots.steps || (btwState && slots.card === 'btw') || updateNotice)
     const queuedHeight = queuedRows > 0 ? queuedRows + (hasPreQueueBlock ? 0 : 1) : 0
-    const reserved = 8 + stripRows + queuedHeight
+    const reserved = 8 + stripRows + queuedHeight + pendingQuestionRows
       + (spinnerBlock ? 1 + (spinnerBlock.marginTop ?? 0) : 0)
     const room = Math.max(0, prompt.rows - reserved)
     const sideCard = btwState && slots.card === 'btw'
@@ -392,7 +397,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       }))
     }
     // The ad slot is an idle-time surface: hidden while a task, `/btw` card, or queued prompt is visible.
-    if (adSlotTick.content && slots.card === 'idle' && !updateNotice && queuedRows === 0) {
+    if (adSlotTick.content && slots.card === 'idle' && !updateNotice && queuedRows === 0 && pendingQuestionRows === 0) {
       preEditorBlocks.push(...buildAdSlotBlocks(st.adSlot, adSlotTick, deps.renderer.termCols, adSlotNow))
     }
     if (updateNotice) {
@@ -402,6 +407,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
       const marginTop = preEditorBlocks.length > 0 ? 0 : 1
       preEditorBlocks.push(...queuedBlocks.map((b, i) => i === 0 ? { ...b, marginTop } : b))
     }
+    if (pendingQuestionBlocks.length > 0) preEditorBlocks.push(...pendingQuestionBlocks)
 
     if (st.overlay.kind === 'transcript-scroll') {
       const pager = st.overlay.pager ??= new TranscriptPager(st.overlay.top)

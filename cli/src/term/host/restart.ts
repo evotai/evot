@@ -62,7 +62,7 @@ export function createRestartController(st: ReplState, deps: RestartDeps) {
     try { undeliveredResults = session ? deps.agent.pendingProcessWakeNotifications(session) : 0 } catch { undeliveredResults = 1 }
     return {
       interaction: deps.manualCompaction.active ? 'compacting' : resolveRunInteraction(deps.runCtl.runInteractionInput()).kind,
-      question: st.pendingAsk !== null,
+      question: st.pendingQuestions.length > 0,
       undeliveredResults,
       queueBusy: st.queueDispatchId !== null || st.pendingEnqueue !== null || deps.pendingImages.awaiting
         || st.queueEditState !== null || st.pendingQueue.blocked,

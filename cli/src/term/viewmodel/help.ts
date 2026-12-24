@@ -17,6 +17,7 @@ const KEYS: Entry[] = [
   ['Esc', 'Dismiss / Pull back pending prompt / Clear input / Interrupt (×2)'],
   [backgroundChordLabel(), 'Run in background, keeping the work alive'],
   ['Ctrl+G', 'Manage pending prompts / explicitly resume paused work'],
+  ['Ctrl+Q', 'Show/hide a waiting question'],
   ['↓ / Ctrl+T', 'Background task panel when shells are running'],
   ['↑ / ↓', 'History navigation / multi-line'],
   ['Tab', 'Complete locally / send draft after the running turn'],

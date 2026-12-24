@@ -153,8 +153,10 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
   }
   function inputState() {
     const running = st.isLoading && !!st.streamMachine
-    const q = st.overlay.kind === 'ask-user' ? st.overlay.state : null
-    const ask = running && st.pendingAsk && q?.requestId ? { id: q.requestId, questions: q.questions } : null
+    const activeAsk = deps.asks.activeAsk()
+    const ask = running && activeAsk?.requestId
+      ? { id: activeAsk.requestId, questions: activeAsk.questions }
+      : null
     const local =
       st.overlay.kind !== 'none' ||
       st.foregroundCommand ||
@@ -421,7 +423,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     try { return profile().scope } catch { return null }
   }
   function windowStatus(): Pick<SessionBadge, 'phase' | 'runState'> {
-    if (st.pendingAsk && st.overlay.kind === 'ask-user') return { phase: 'input' }
+    if (deps.asks.hasPendingAsk()) return { phase: 'input' }
     // Use the TUI's own run classification, without loading a transcript, spinner
     // label, task title or tool arguments for any of the windows in the list.
     const { kind } = resolveRunInteraction(deps.runCtl.runInteractionInput())
@@ -564,7 +566,7 @@ export function createRemoteController(st: ReplState, deps: RemoteDeps) {
     st.remoteParkTimer.unref?.()
   }
   function locallyIdle() {
-    return windowStatus().phase === 'idle' && !st.foregroundCommand && !st.pendingAsk
+    return windowStatus().phase === 'idle' && !st.foregroundCommand && !deps.asks.hasPendingAsk()
       && !st.pendingQueue.entries.length && !st.pendingQueue.blocked && !st.queueDispatchId && !st.pendingEnqueue && !st.queueEditState
       && !deps.pendingImages.awaiting && !deps.pendingImages.size && !st.pendingModelHandoff
   }

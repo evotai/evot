@@ -247,6 +247,7 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
       exitHint: st.exitHint,
       hasQueuedPrompt: deps.queueEdit.entries().length > 0,
       isCompacting: deps.manualCompaction.active,
+      pendingAskCount: deps.asks.pendingCount(),
       interaction: deps.runInteraction.snapshot(deps.runCtl.runInteractionInput()),
     })
 
@@ -341,6 +342,14 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         deps.idle.unfreezeTerminalTitle()
         deps.runCtl.interruptStream('sys-ask-cancel', '  ⏺ Cancelled.')
         return true
+      case 'minimize-ask':
+        deps.asks.minimizePendingAsk()
+        deps.renderer.requestRender()
+        return true
+      case 'reopen-ask':
+        if (!deps.asks.reopenPendingAsk()) return false
+        deps.renderer.requestRender()
+        return true
       case 'clear-selector-query':
         if (st.overlay.kind === 'selector') st.overlay = { kind: 'selector', state: selectorClearQuery(st.overlay.state) }
         deps.renderer.requestRender()
@@ -398,16 +407,13 @@ export function createKeysController(st: ReplState, deps: KeysDeps): KeysControl
         const closesCommandWindow = st.focusedCommandWindowGeneration !== null
           && st.overlay.kind === 'selector'
           && isCommandSelector(st.overlay.state)
-        // Ask overlays froze the tab title on a '?'. Every way of leaving them
-        // must release it, or the glyph outlives the prompt and no later
-        // overlay or run can repaint the title.
-        if (st.overlay.kind === 'ask-user') {
-          deps.asks.resolvePendingAsk()
-          deps.idle.unfreezeTerminalTitle()
-        }
-        deps.sessionCtl.invalidateExplicitResumeSelector()
-        st.overlay = { kind: 'none' }
+        // An ask overlay cancels only its own question; a queued question may
+        // take its place without closing the overlay here.
+        const wasAsk = st.overlay.kind === 'ask-user'
+        if (wasAsk) deps.asks.cancelActiveAsk()
+        else st.overlay = { kind: 'none' }
         st.focusedCommandWindowGeneration = null
+        deps.sessionCtl.invalidateExplicitResumeSelector()
         deps.commandWindow.cancelResumeSearchEnrichment()
         deps.commandWindow.nextCommandWindowGeneration()
         if (closesCommandWindow) deps.composer.clearAll()

@@ -11,6 +11,7 @@ import { HistoryRenderCache } from '../../../src/term/viewmodel/history-cache.js
 import { BannerCache } from '../../../src/term/widgets/banner-cache.js'
 import { SELECTOR_OWNER } from '../../../src/ui/selector-identity.js'
 import { createSelectorState } from '../../../src/ui/selector.js'
+import { createAskState } from '../../../src/ui/ask.js'
 import { draft } from '../../helpers/prompt-queue.js'
 import { ScreenHarness } from '../../helpers/screen.js'
 
@@ -173,4 +174,35 @@ test('idle frameWakeup schedules phase-locked countdown ticks for daemon cron sc
   }
   frames.buildFrame()
   expect(scheduled.at(-1)).toBeNull()
+})
+
+test('hidden waiting questions render a fixed reminder above the composer', () => {
+  const st = createReplState('test', '/tmp')
+  const empty = () => undefined
+  const frames = createFrameController(st, {
+    taskIdentity: { signedIn: false },
+    renderer: { termCols: 90, termRows: 30, frameStartsInScrollback: false, invalidateScrollback: empty, requestRender: empty },
+    compactLines: [], compactHistoryCache: new HistoryRenderCache(),
+    expandedLines: [], expandedHistoryCache: new HistoryRenderCache(),
+    bannerCache: new BannerCache('/tmp', [], () => ({ skills: { units: [], total: 0 }, contextFiles: [] })),
+    agent: { cwd: '/tmp', model: 'test' }, appVersion: 'test',
+    activity: { current: empty },
+    commandWindow: { commandWindowMounted: () => false }, frameWakeup: { replace: empty },
+    suggestions: { reconcile: empty, completing: empty, text: empty, position: empty, replacing: empty, feedback: empty, isExplicit: empty },
+    suggestionTicker: { sync: empty }, suggest: { suggestionInventory: empty }, gitInfo: { getBranch: empty },
+    backgroundTerminals: { runningCount: () => 0 }, runInteraction: { snapshot: resolveRunInteraction },
+    runInteractionInput: () => ({ active: false, owner: null }),
+  } as unknown as FrameDeps)
+
+  st.pendingQuestions = [{ id: 'q1' } as never]
+  let lines = frames.buildFrame().lines.map(l => stripAnsi(l))
+  expect(lines.some(l => l.includes('Question waiting · Press Ctrl+Q to view and answer'))).toBe(true)
+
+  st.pendingQuestions = [{ id: 'q1' } as never, { id: 'q2' } as never]
+  lines = frames.buildFrame().lines.map(l => stripAnsi(l))
+  expect(lines.some(l => l.includes('Questions waiting (2) · Press Ctrl+Q to view and answer'))).toBe(true)
+
+  st.overlay = { kind: 'ask-user', state: createAskState([{ header: 'Q', question: 'Continue?', options: [{ label: 'Yes' }] }]) }
+  lines = frames.buildFrame().lines.map(l => stripAnsi(l))
+  expect(lines.some(l => l.includes('Press Ctrl+Q to view and answer'))).toBe(false)
 })
