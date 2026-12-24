@@ -51,8 +51,9 @@ async function main() {
   // periodic background job, so a session left open stays current too.
   if (opts.command === 'login' || opts.command === 'prompt') {
     try {
-      const { startOfficialSkillMaintenance } = await import('./commands/skill/index.js')
+      const { startOfficialSkillMaintenance, startCompanionMaintenance } = await import('./commands/skill/index.js')
       void startOfficialSkillMaintenance().catch(() => { /* never block launch on skill sync */ })
+      void startCompanionMaintenance().catch(() => { /* never block launch on companion sync */ })
     } catch { /* never block launch on skill sync bookkeeping */ }
   }
 

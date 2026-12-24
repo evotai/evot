@@ -112,12 +112,34 @@ export async function handleSkillCommand(ctx: ReplCommandContext, args: string):
     const status = progressLine()
     status.update(skill.renderProgress(`updating ${name || 'official catalog and installed skills'}...`))
     try {
-      const outcome = await skill.skillUpdate(name || undefined, {
-        progress: (msg) => status.update(skill.renderProgress(msg)),
-      })
+      if (name === 'sandbox') {
+        const companion = await skill.startCompanionMaintenance({ force: true })
+        const parts: string[] = []
+        if (companion.skill?.kind === 'synced') parts.push('sandbox skill updated')
+        else if (companion.skill?.kind === 'current' || companion.skill?.kind === 'fresh') parts.push('sandbox skill up to date')
+        for (const tool of companion.tools?.updated ?? []) parts.push(`${tool.name} ${tool.from} → ${tool.to}`)
+        if (companion.errors.length && !parts.length) {
+          status.finish(layoutCommandNotice({ state: 'error', message: `update failed: ${companion.errors.join('; ')}` }))
+        } else {
+          status.finish(skill.renderNotice(parts.join(' · ') || 'sandbox up to date'))
+        }
+        return
+      }
+      const [outcome, companion] = await Promise.all([
+        skill.skillUpdate(name || undefined, {
+          progress: (msg) => status.update(skill.renderProgress(msg)),
+        }),
+        name ? Promise.resolve(null) : skill.startCompanionMaintenance({ force: true }).catch(() => null),
+      ])
       status.finish(
         'view' in outcome ? skill.renderOperation(outcome.view) : skill.renderNotice(outcome.notice),
       )
+      if (companion) {
+        const parts: string[] = []
+        if (companion.skill?.kind === 'synced') parts.push('sandbox skill synced')
+        for (const tool of companion.tools?.updated ?? []) parts.push(`${tool.name} ${tool.from} → ${tool.to}`)
+        if (parts.length) commitStyled('sys-skill-companion', skill.renderNotice(parts.join(' · ')))
+      }
     } catch (err) {
       status.finish(layoutCommandNotice({ state: 'error', message: `update failed: ${(err as { message?: string })?.message ?? err}` }))
     }

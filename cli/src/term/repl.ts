@@ -50,7 +50,9 @@ import { InputImageHistory } from './input/image-history.js'
 import { createServiceController } from './host/services.js'
 import { ownedDashboardPort } from './app/server.js'
 import { BackgroundScheduler } from './app/background/scheduler.js'
-import { findPreviousSession, shouldPreloadStartupSessions, type StartupSelection } from '../session/session-view.js'
+import { shouldPreloadStartupSessions, type StartupSelection } from '../session/session-view.js'
+import { lookupTerminalSession, selectContinueSession } from '../session/terminal-session.js'
+import { listOccupiedSessions } from '../features/restart/client.js'
 import { ShareNotices } from '../session/share-notices.js'
 import { CloudSessionSync, cloudLabel } from '../session/cloud-sessions.js'
 import { AuthWatcher } from './app/auth/auth-watch.js'
@@ -66,7 +68,7 @@ import { BackgroundTerminals } from './app/background/background-terminals.js'
 import { awaitedTaskIds } from './app/background/background-panel.js'
 import { FileCompletion } from './app/composer/file-completion-controller.js'
 import { completeAtFile } from '../commands/file-completion.js'
-import { OFFICIAL_SYNC_INTERVAL_MS, startOfficialSkillMaintenance } from '../commands/skill/index.js'
+import { OFFICIAL_SYNC_INTERVAL_MS, startCompanionMaintenance, startOfficialSkillMaintenance } from '../commands/skill/index.js'
 import { GitInfoProvider } from './git-info.js'
 import { ResumeSessionCache } from './app/session/resume-cache.js'
 import { ResumeItemCache } from './app/session/resume-items.js'
@@ -748,7 +750,10 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     const wanted = opts.forkFrom.sessionId
     const source = wanted
       ? st.preloadedSessions.find(s => s.session_id === wanted || s.session_id.startsWith(wanted))
-      : findPreviousSession(st.preloadedSessions, agent.cwd)
+      : selectContinueSession(st.preloadedSessions, agent.cwd, {
+          terminalSessionId: lookupTerminalSession(agent.cwd),
+          occupiedSessionIds: await listOccupiedSessions(),
+        }).session
     if (!source) {
       scrollback.commitSystem('sys-fork-err', renderErrorNotice(wanted ? `Session not found: ${wanted}` : 'No session in this directory to fork'))
       cleanup()
@@ -763,7 +768,10 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       }
     }
   } else if (opts.continueLatest) {
-    const match = findPreviousSession(st.preloadedSessions, agent.cwd)
+    const { session: match } = selectContinueSession(st.preloadedSessions, agent.cwd, {
+      terminalSessionId: lookupTerminalSession(agent.cwd),
+      occupiedSessionIds: await listOccupiedSessions(),
+    })
     if (match) {
       await resumeAtStartup(match)
     } else {
@@ -869,11 +877,18 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
     intervalMs: OFFICIAL_SYNC_INTERVAL_MS,
     initialDelayMs: 1_500,
     run: async () => {
-      const outcome = await startOfficialSkillMaintenance().catch(error => {
-        if (!st.destroyed) cloudCtl.noteOfficialSkillSync()
-        throw error
-      })
-      if (!st.destroyed) cloudCtl.noteOfficialSkillSync(outcome.kind === 'synced' ? outcome.result : undefined)
+      const [official, companion] = await Promise.allSettled([
+        startOfficialSkillMaintenance(),
+        startCompanionMaintenance(),
+      ])
+      if (!st.destroyed) {
+        const result = official.status === 'fulfilled' && official.value.kind === 'synced'
+          ? official.value.result
+          : undefined
+        cloudCtl.noteOfficialSkillSync(result)
+      }
+      if (official.status === 'rejected') throw official.reason
+      if (companion.status === 'rejected') throw companion.reason
     },
   }))
   const services = createServiceController(st, {

@@ -404,6 +404,40 @@ fn fs_skill_overrides_builtin() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn runtime_skill_overrides_builtin_and_yields_to_user_skills(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let state = TempDir::new()?;
+    let builtin = ensure_builtin_skills_dir(state.path())?;
+    let runtime = state.path().join("runtime-skills");
+    let user = state.path().join("skills");
+    create_skill(&runtime, "sandbox", "Live synced sandbox");
+
+    let synced = load_skills(&[builtin.clone(), runtime.clone(), user.clone()])?;
+    let sandbox = synced
+        .iter()
+        .find(|s| s.name == "sandbox")
+        .ok_or("sandbox should be present")?;
+    assert_eq!(sandbox.description, "Live synced sandbox");
+    assert_eq!(
+        sandbox.file_path,
+        runtime.join("sandbox/SKILL.md").canonicalize()?
+    );
+
+    create_skill(&user, "sandbox", "User custom sandbox");
+    let overridden = load_skills(&[builtin, runtime, user.clone()])?;
+    let sandbox = overridden
+        .iter()
+        .find(|s| s.name == "sandbox")
+        .ok_or("sandbox should be present")?;
+    assert_eq!(sandbox.description, "User custom sandbox");
+    assert_eq!(
+        sandbox.file_path,
+        user.join("sandbox/SKILL.md").canonicalize()?
+    );
+    Ok(())
+}
+
+#[test]
 fn filesystem_skill_error_does_not_drop_builtins_or_valid_siblings(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let state = TempDir::new()?;

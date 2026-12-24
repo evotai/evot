@@ -34,6 +34,10 @@ pub fn default_env_file_path() -> Result<PathBuf> {
     Ok(state_root_dir()?.join("evot.env"))
 }
 
+pub fn runtime_skills_dir() -> Result<PathBuf> {
+    Ok(state_root_dir()?.join("runtime-skills"))
+}
+
 pub fn skills_dir() -> Result<PathBuf> {
     Ok(state_root_dir()?.join("skills"))
 }

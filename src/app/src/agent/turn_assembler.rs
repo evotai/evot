@@ -75,10 +75,14 @@ impl TurnAssembler {
             .map_err(|error| {
                 EvotError::Agent(format!("cannot initialize builtin skills: {error}"))
             })?;
+        // Live companion skills synced in the background (e.g. sandbox from
+        // box.evot.ai/skill.md) override the compiled-in fallback while still
+        // yielding to user/catalog skills in `~/.evotai/skills`.
+        let runtime = config.storage.fs.root_dir.join("runtime-skills");
         Ok(Self {
             system_prompt_sections: RwLock::new(Vec::new()),
             limits: RwLock::new(ExecutionLimits::default()),
-            skills_dirs: RwLock::new(vec![builtin]),
+            skills_dirs: RwLock::new(vec![builtin, runtime]),
             skill_names: RwLock::new(None),
             memory_dir: config.storage.fs.root_dir.join("memory"),
             spill_root: Some(config.storage.fs.root_dir.clone()),

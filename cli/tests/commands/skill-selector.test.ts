@@ -4,7 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import stripAnsi from 'strip-ansi'
 import stringWidth from 'string-width'
-import { builtinSkillsRoot } from '../../src/commands/skill/paths.js'
+import { builtinSkillsRoot, runtimeSkillsRoot } from '../../src/commands/skill/paths.js'
 import { createSkillSelectorState } from '../../src/term/app/selector/skill-window.js'
 import { handleSelectorControl } from '../../src/term/app/selector/selector-control.js'
 import { parseSkillDescription } from '../../src/commands/skill/frontmatter.js'
@@ -49,9 +49,11 @@ describe('skill browser', () => {
     const hidden = createSkillSelectorState([...entries,
       { name: 'memory', dir: join(builtinSkillsRoot(), 'memory') },
       { name: 'session-search', dir: join(builtinSkillsRoot(), 'session-search') },
+      { name: 'sandbox', dir: join(runtimeSkillsRoot(), 'sandbox') },
     ])
-    expect(hidden.items.some(item => item.id === 'memory' || item.id === 'session-search')).toBe(false)
+    expect(hidden.items.some(item => item.id === 'memory' || item.id === 'session-search' || item.id === 'sandbox')).toBe(false)
     expect(selectorType(hidden, 'memory').items).toEqual([])
+    expect(selectorType(hidden, 'sandbox').items).toEqual([])
     const next = selectorDown(selectorFocusOn(state, item => item.id === 'opencli'))
     expect(next.items[next.focusIndex]?.id).toBe('group:lark')
     const opened = handleSelectorControl(next, { type: 'enter' })

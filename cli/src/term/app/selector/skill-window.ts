@@ -1,12 +1,12 @@
 import { readFileSync } from 'fs'
-import { dirname, isAbsolute, join, relative } from 'path'
+import { dirname, join } from 'path'
 import stripAnsi from 'strip-ansi'
 import type { SkillEntry } from '../../../commands/skill/index.js'
 import { readSkillDisplay } from '../../../commands/skill/display.js'
 import { parseSkillDescription } from '../../../commands/skill/frontmatter.js'
 import { readSourceRecord } from '../../../commands/skill/install.js'
 import { skillOriginLabel, skillUpdatedDate, skillVersionLabel } from '../../../commands/skill/list.js'
-import { builtinSkillsRoot } from '../../../commands/skill/paths.js'
+import { isInternalSkillDir } from '../../../commands/skill/paths.js'
 import { tildify } from '../../../commands/skill/render.js'
 import { isOfficialRepo, type SourceRecord } from '../../../commands/skill/source.js'
 import { selectorExpandItems, selectorFocusOn, type SelectorItem, type SelectorState } from '../../../ui/selector.js'
@@ -56,10 +56,8 @@ function skillMeta(
 
 /** Snapshot metadata when opening the window, never during frame rendering. */
 export function createSkillSelectorState(entries: SkillEntry[]): SelectorState {
-  const sorted = entries.filter(entry => {
-    const path = relative(builtinSkillsRoot(), entry.dir)
-    return path === '..' || path.startsWith('../') || isAbsolute(path)
-  }).sort((a, b) => Number(Boolean(a.group)) - Number(Boolean(b.group)) || a.name.localeCompare(b.name))
+  const sorted = entries.filter(entry => !isInternalSkillDir(entry.dir))
+    .sort((a, b) => Number(Boolean(a.group)) - Number(Boolean(b.group)) || a.name.localeCompare(b.name))
   const items: SelectorItem[] = []
   const add = (entry: SkillEntry, groupMeta?: ReturnType<typeof skillMeta>): void => {
     const unitDir = entry.group ? dirname(entry.dir) : entry.dir

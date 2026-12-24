@@ -3,7 +3,7 @@ import { dirname, join } from 'path'
 
 import { readSourceRecord } from './install.js'
 import { readSkillDisplay } from './display.js'
-import { builtinSkillsRoot, resolveSkillsDirs } from './paths.js'
+import { isInternalSkillDir, resolveSkillsDirs } from './paths.js'
 import { renderSkillList, tildify, type SkillListView, type SkillUnitView } from './render.js'
 import { getSkillEntries, type SkillEntry } from './scan.js'
 import { isOfficialRepo, type SourceRecord } from './source.js'
@@ -74,7 +74,7 @@ export function skillOriginLabel(
   unitDir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  if (unitDir.startsWith(builtinSkillsRoot())) return 'builtin'
+  if (isInternalSkillDir(unitDir)) return 'builtin'
   if (record) {
     const version = skillVersionLabel(record)
     if (isOfficialRepo(record.repo, env)) return version ?? record.repo
@@ -98,8 +98,8 @@ export function skillListView(
 
   for (const entry of getSkillEntries(dirs)) {
     const unitDir = unitDirOf(entry)
-    // Builtins are internal commands, not catalog units users can manage.
-    if (unitDir.startsWith(builtinSkillsRoot())) continue
+    // Builtins and synced runtime companions are internal, not user-managed catalog units.
+    if (isInternalSkillDir(unitDir)) continue
 
     total += 1
     const record = readSourceRecord(unitDir)

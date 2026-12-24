@@ -1,4 +1,4 @@
-export { resolveSkillsDirs } from './paths.js'
+export { resolveSkillsDirs, runtimeSkillsRoot, isInternalSkillDir } from './paths.js'
 export { getSkillEntries, type SkillEntry } from './scan.js'
 export { skillList, skillListFromDirs, skillListView, type SkillListOptions } from './list.js'
 export {
@@ -13,6 +13,22 @@ export {
   type OfficialMaintenance,
   type OfficialSyncResult,
 } from './manage.js'
+export {
+  DEFAULT_SANDBOX_SKILL_URL,
+  SANDBOX_SYNC_INTERVAL_MS,
+  SANDBOX_SYNC_STAMP_FILE,
+  composeSandboxSkill,
+  extractBendboxReference,
+  maintainSandboxCompanion,
+  readSandboxSyncStamp,
+  startCompanionMaintenance,
+  syncSandboxSkill,
+  type CompanionMaintenanceOptions,
+  type CompanionMaintenanceResult,
+  type SandboxSyncOptions,
+  type SandboxSyncOutcome,
+  type SandboxSyncStamp,
+} from './sandbox-sync.js'
 export {
   renderNotice,
   renderOperation,

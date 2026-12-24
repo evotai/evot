@@ -62,6 +62,7 @@ fn bootstrap_initializes_application_without_gateway() -> TestResult {
             assert!(agent.system_prompt().contains(agent.cwd()));
             assert_eq!(agent.skills_dirs(), vec![
                 root.join("builtin-skills"),
+                root.join("runtime-skills"),
                 root.join("skills"),
                 home.join("project-skills"),
             ]);
