@@ -2,6 +2,7 @@ import { sandboxGuide, type SandboxProgress } from '../../features/sandbox/guide
 import { HOST_TOOL_SPECS, type AskUserParams, type HostToolExtension, dispatchHostToolCall } from '../../features/host-tools.js'
 import { currentModelSpec, formatModelLabel, selectModelOption } from '../../features/models/options.js'
 import { isHostToolEvent, isKnownRunEvent, type KnownRunEvent } from '../../native/contracts/query-event.js'
+import { recordTerminalSession } from '../../session/terminal-session.js'
 import type { Agent, QueryStream } from '../../native/index.js'
 import type { RunThinking } from '../../render/run-thinking.js'
 import type { CloudSessionSync } from '../../session/cloud-sessions.js'
@@ -282,6 +283,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       deps.queueLifecycle.started(stream, st.sessionId ?? undefined)
       if (st.pendingEnqueue?.target === startupTarget && st.pendingEnqueue.chain === queueChain) st.pendingEnqueue.target = st.sessionId
       if (st.sessionId) {
+        recordTerminalSession(st.sessionId, deps.agent.cwd)
         deps.sessionHook.startSession(st.sessionId, deps.agent.cwd)
         // The query may have just persisted a formerly unbound first session,
         // and every run can change its title, turn count, and recency.

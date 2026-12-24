@@ -12,6 +12,7 @@ import type { SessionHook } from '../../session/hook.js'
 import { formatRankedSessionItems, formatSessionItems, isInteractiveSession, normalizeResumeQuery, sessionLineTitle, shortenSessionCwd } from '../../session/resume.js'
 import { lastAssistantText, parseSessionSearchResults } from '../../session/session-search.js'
 import { reloadResumeModel, resumeElidedLine, selectResumeMessages, type StartupSelection } from '../../session/session-view.js'
+import { recordTerminalSession } from '../../session/terminal-session.js'
 import type { SuggestionTrigger } from '../app/composer/composer-guidance.js'
 import type { PrivacyFeed } from '../app/privacy-feed.js'
 import { latestChecklistFromMessages, liveProgressFrom } from '../app/progress/step-tray.js'
@@ -185,6 +186,7 @@ export function createSessionController(st: ReplState, deps: SessionDeps): Sessi
       st.conversationTail.replace(messages, Date.parse(session.updated_at) || 0)
       if (notice?.length) st.conversationTail.commitCommand(notice)
       st.sessionId = session.session_id
+      recordTerminalSession(session.session_id, deps.agent.cwd)
       deps.sessionHook.startSession(session.session_id, deps.agent.cwd)
       deps.sessionHook.state('idle')
       deps.rendererTrace.bind(session.session_id)

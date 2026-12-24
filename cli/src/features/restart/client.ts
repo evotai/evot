@@ -12,17 +12,17 @@ export interface WindowRow { terminal: string; session: string | null; status: R
 
 export interface RestartArgs { target?: string; list: boolean; cancel: boolean }
 
-const call = (dir: string, terminal: string, path: string, body?: unknown) => fetch('http://localhost' + path, {
+const call = (dir: string, terminal: string, path: string, body?: unknown, timeoutMs = 2000) => fetch('http://localhost' + path, {
   unix: join(dir, terminal + '.sock'),
   method: body ? 'POST' : 'GET',
   headers: body ? { 'Content-Type': 'application/json' } : {},
   body: body ? JSON.stringify(body) : undefined,
-  signal: AbortSignal.timeout(2000),
+  signal: AbortSignal.timeout(timeoutMs),
 } as RequestInit)
 
-async function describe(dir: string, terminal: string): Promise<WindowRow | null> {
+async function describe(dir: string, terminal: string, timeoutMs = 2000): Promise<WindowRow | null> {
   try {
-    const res = await call(dir, terminal, '/restart')
+    const res = await call(dir, terminal, '/restart', undefined, timeoutMs)
     if (res.ok) {
       const status = parseRestartStatus(await res.json())
       return status ? { terminal, session: status.session, status } : null
@@ -30,7 +30,7 @@ async function describe(dir: string, terminal: string): Promise<WindowRow | null
     await res.body?.cancel()
     if (res.status !== 404) return null
     // An older window still answers its badge with the session it holds.
-    const badge = await call(dir, terminal, '/badge')
+    const badge = await call(dir, terminal, '/badge', undefined, timeoutMs)
     const session = badge.ok ? ((await badge.json()) as { session?: unknown }).session : undefined
     return { terminal, session: typeof session === 'string' && session ? session : null, status: null }
   } catch {
@@ -38,10 +38,30 @@ async function describe(dir: string, terminal: string): Promise<WindowRow | null
   }
 }
 
-export async function listWindows(dir: string): Promise<WindowRow[]> {
+export async function listWindows(dir: string, timeoutMs = 2000): Promise<WindowRow[]> {
   const names = (await readdir(dir)).filter(name => name.endsWith('.sock')).map(name => name.slice(0, -5)).filter(validTerminal)
-  const rows = await Promise.all(names.map(terminal => describe(dir, terminal)))
+  const rows = await Promise.all(names.map(terminal => describe(dir, terminal, timeoutMs)))
   return rows.filter((row): row is WindowRow => row !== null)
+}
+
+/** Session IDs currently open in other live `evot` windows of this profile.
+ *  Bounded and best-effort so `-c` startup never stalls or fails. */
+export async function listOccupiedSessions(
+  dir?: string,
+  excludePid: number = process.pid,
+): Promise<Set<string>> {
+  try {
+    const socketDir = dir ?? privateSocketDirectory(remoteHome())
+    const rows = await listWindows(socketDir, 300)
+    const occupied = new Set<string>()
+    for (const row of rows) {
+      if (row.status?.pid === excludePid) continue
+      if (row.session) occupied.add(row.session)
+    }
+    return occupied
+  } catch {
+    return new Set()
+  }
 }
 
 /** pid → parent pid for every process this user can see. */

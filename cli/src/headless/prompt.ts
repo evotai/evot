@@ -3,7 +3,8 @@ import { Agent } from '../native/index.js'
 import type { CliOptions } from '../cli.js'
 import { createAgent } from '../cli.js'
 import { loadFileBlocks } from './file-loader.js'
-import { findPreviousSession } from '../session/session-view.js'
+import { listOccupiedSessions } from '../features/restart/client.js'
+import { lookupTerminalSession, recordTerminalSession, selectContinueSession } from '../session/terminal-session.js'
 import { SessionHook } from '../session/hook.js'
 import { errorText } from '../ui/format.js'
 
@@ -42,6 +43,7 @@ export async function runPrompt(opts: CliOptions) {
       undefined,
       contentJson,
     )
+    if (stream.sessionId) recordTerminalSession(stream.sessionId, agent.cwd)
     sessionHook.startSession(stream.sessionId, agent.cwd)
 
     for await (const event of stream) {
@@ -95,7 +97,10 @@ export async function resolveResumeSessionId(agent: Agent, opts: Pick<CliOptions
   if (!opts.continueLatest) return opts.resume
 
   const sessions = await agent.listSessions(0)
-  const session = findPreviousSession(sessions, agent.cwd)
+  const { session } = selectContinueSession(sessions, agent.cwd, {
+    terminalSessionId: lookupTerminalSession(agent.cwd),
+    occupiedSessionIds: await listOccupiedSessions(),
+  })
   if (!session) {
     emitLoadError('No conversation found to continue', opts.outputFormat)
     process.exit(1)
