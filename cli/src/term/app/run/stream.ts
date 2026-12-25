@@ -47,6 +47,7 @@ export interface StreamMachineState {
 interface DeferredRetry {
   commit: OutputLine[]
   notice: OutputLine[]
+  remote: OutputLine[][]
   /** The engine announced a retry; until then only that announcement holds. */
   retrying: boolean
 }
@@ -69,6 +70,8 @@ export interface StreamUpdate {
   writeLines: OutputLine[]
   /** Visible client-only lines: persisted separately, never rendered twice. */
   noticeLines: OutputLine[]
+  /** Grouped visible error/privacy notices mirrored to Remote UI (`ConversationTail`). */
+  remoteNotices: OutputLine[][]
   rerenderStatus: boolean
   /** The evot cloud gateway rejected this session after an admin sign-out. */
   sessionRevoked: boolean
@@ -132,7 +135,7 @@ function legacyRetry(payload: Record<string, unknown>) {
 }
 
 const PERMANENT_FAILURES: ReadonlySet<ProviderFailureKind> = new Set<ProviderFailureKind>([
-  'authentication', 'invalid-request', 'region-unavailable', 'cyber-policy', 'context-overflow', 'configuration', 'backend-version',
+  'authentication', 'invalid-request', 'region-unavailable', 'cyber-policy', 'safety-refusal', 'context-overflow', 'configuration', 'backend-version',
   'model-not-found', 'not-found', 'privacy-blocked', 'privacy-unavailable', 'quota',
 ])
 
@@ -167,6 +170,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   const commitLines: OutputLine[] = []
   const writeLines: OutputLine[] = []
   const noticeLines: OutputLine[] = []
+  const remoteNotices: OutputLine[][] = []
   let expandedCommitLines: OutputLine[] | undefined
   let rerenderStatus = false
   let sessionRevoked = false
@@ -205,10 +209,11 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     } else if (!holdsDeferredRetry(event, known, deferred.retrying)) {
       commitLines.push(...deferred.commit)
       noticeLines.push(...deferred.notice)
+      remoteNotices.push(...deferred.remote)
       deferred = null
     }
   }
-  const hold = (): DeferredRetry => (deferred ??= { commit: [], notice: [], retrying: false })
+  const hold = (): DeferredRetry => (deferred ??= { commit: [], notice: [], remote: [], retrying: false })
 
   let switchPrefix: ReturnType<typeof settleModelSwitch> | undefined
   let rejectedSwitch = false
@@ -229,13 +234,15 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
   // and compactions that changed context become cards; remaining observability
   // detail belongs in screen.log.
   const showRawError = ctx.cloudProvider === false
-  const routeVerbose = (event: EventText, target: { commit: OutputLine[]; write: OutputLine[] }) => {
+  const routeVerbose = (event: EventText, target: { commit: OutputLine[]; write: OutputLine[]; remote?: OutputLine[][] }) => {
     // Customer copy is intentionally shorter for hosted cloud gateways; retain
     // raw provider diagnostics in the log-only stream and surface them directly
     // on terminal cards for direct/OAuth providers.
     target.write.push(...buildVerboseEvent(event.text))
     if (!event.card || !isVisibleEvent(event)) return
-    target.commit.push(...buildEventCard(event.card, ctx.privacyDetail, { showRawError }))
+    const card = buildEventCard(event.card, ctx.privacyDetail, { showRawError })
+    target.commit.push(...card)
+    if (event.card.kind === 'llm' && event.card.mark === '✗') target.remote?.push(card)
     // Remember a failed call's message so a following `error` event with the
     // same text isn't rendered twice.
     const error = errorTailOf(event)
@@ -473,6 +480,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       const lines = buildSavedPrivacyCard(card)
       commitLines.push(...lines)
       if (expandedCommitLines) expandedCommitLines.push(...lines)
+      remoteNotices.push(lines)
     }
   }
 
@@ -498,7 +506,14 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       // terminal `error` event can still report the failure as a plain line.
       if (kind === 'connection' || revokedEvent || failedInsideStorm || switchRejection) writeLines.push(...buildVerboseEvent(evt.text))
       // A visible failure is held until the next event says whether it is retried.
-      else routeVerbose(evt, { commit: mayRetry ? hold().commit : commitLines, write: writeLines })
+      else {
+        const heldTarget = mayRetry ? hold() : null
+        routeVerbose(evt, {
+          commit: heldTarget ? heldTarget.commit : commitLines,
+          write: writeLines,
+          remote: heldTarget ? heldTarget.remote : remoteNotices,
+        })
+      }
     }
   }
 
@@ -584,7 +599,6 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
     state = flushed.state
     commitLines.push(...flushed.lines)
     mergeFlushExpanded(flushed)
-    writeLines.push(...flushed.lines)
     const message = known.payload.message
     if (revokedEvent) {
       // Keep raw gateway detail in screen.log; the TUI already has the single
@@ -599,12 +613,16 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       else {
         const failure = providerFailurePresentation({ error: message })
         const privacy = parsePrivacyStop(message)
+        const shownText = showRawError || failure.kind === 'unknown' ? message : failure.label
         const lines = privacy
           ? buildPrivacyCard(privacy, ctx.privacyDetail?.())
-          : buildError(showRawError || failure.kind === 'unknown' ? message : failure.label)
+          : buildError(shownText)
         commitLines.push(...lines)
         noticeLines.push(...lines)
-        writeLines.push(...buildError(message))
+        remoteNotices.push(lines)
+        // `commitLines` is already logged via `Committer.paint`; only append
+        // the raw error to `writeLines` when the visible copy differs.
+        if (privacy || shownText !== message) writeLines.push(...buildError(message))
       }
     }
   }
@@ -627,6 +645,7 @@ export function reduceRunEvent(prev: StreamMachineState, event: RunEvent, ctx: S
       : expandedCommitLines,
     writeLines,
     noticeLines,
+    remoteNotices,
     rerenderStatus,
     sessionRevoked,
   }
@@ -673,7 +692,7 @@ function settleModelSwitch(state: StreamMachineState, outcome: ModelSwitchOutcom
 }
 
 /** Final stream flush, including a switch that never reached a response. */
-export function finishStreaming(state: StreamMachineState, interrupted = false): ReturnType<typeof flushStreaming> {
+export function finishStreaming(state: StreamMachineState, interrupted = false): ReturnType<typeof flushStreaming> & { remoteNotices: OutputLine[][] } {
   const { phase, retryError } = state.spinnerState
   // A stream that closes during backoff without a terminal event leaves no
   // spinner to explain the failure. A user stop should not report an error.
@@ -681,15 +700,18 @@ export function finishStreaming(state: StreamMachineState, interrupted = false):
     && (phase === 'retrying' || phase === 'outage_waiting')
     && classifyProviderFailure(retryError ?? '') === 'connection'
   const held = state.deferredRetry?.commit ?? []
+  const heldRemote = state.deferredRetry?.remote ?? []
   const failure = lostConnection ? buildError(providerFailurePresentation({ kind: 'connection' }).label) : []
+  const remoteNotices = [...heldRemote, ...(failure.length ? [failure] : [])]
   const settled = settleModelSwitch({ ...state, deferredRetry: null }, interrupted ? 'interrupted' : state.pendingSwitch?.failure ?? 'unconfirmed')
   const final = flushStreaming(settled.state)
-  if (settled.lines.length === 0 && held.length === 0 && failure.length === 0) return final
+  if (settled.lines.length === 0 && held.length === 0 && failure.length === 0) return { ...final, remoteNotices }
   return {
     state: final.state,
     committedContent: [...settled.committedContent, ...final.committedContent],
     lines: [...held, ...settled.lines, ...final.lines, ...failure],
     expandedLines: [...held, ...(settled.expandedLines ?? settled.lines), ...(final.expandedLines ?? final.lines), ...failure],
+    remoteNotices,
   }
 }
 

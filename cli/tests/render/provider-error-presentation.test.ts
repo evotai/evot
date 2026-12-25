@@ -174,7 +174,7 @@ test('standard overload errors have fixed copy without provider details', () => 
 test('provider failures describe status without telling the user to control retry or model choice', () => {
   for (const kind of [
     'connection', 'timeout', 'dns', 'busy', 'overloaded', 'gateway', 'gateway-no-backend',
-    'rate-limit', 'quota', 'authentication', 'invalid-request', 'cyber-policy', 'context-overflow',
+    'rate-limit', 'quota', 'authentication', 'invalid-request', 'cyber-policy', 'safety-refusal', 'context-overflow',
     'configuration', 'backend-version', 'model-not-found', 'not-found', 'unknown',
   ] as const) {
     const copy = providerFailurePresentation({ kind })
@@ -217,4 +217,26 @@ test('region restriction classifies explicitly and raw error renders verbatim wh
     { showRawError: true },
   ).map(l => l.text).join('\n')
   expect(direct).toContain(raw)
+})
+
+test('safety refusals classify explicitly without hijacking actionable refusal recovery guidance', () => {
+  const label = 'Request refused by safety filter'
+  for (const error of [
+    "Provider ended the response with stop reason 'refusal' (safety filter / refusal)",
+    "Provider ended the response with stop reason 'sensitive' (safety filter / refusal)",
+    'Provider content filter rejected the request (safety filter / refusal): content_filter',
+  ]) {
+    const copy = providerFailurePresentation({ error })
+    expect(copy.kind).toBe('safety-refusal')
+    expect(copy.label).toBe(label)
+    const card = buildLlmCard('✗', error).map(l => l.text).join('\n')
+    expect(card).toContain(label)
+  }
+  // Actionable runtime recovery messages stay verbatim (`unknown`), never replaced by a generic label.
+  for (const recovery of [
+    'Refusal recovery failed: could not compact the context. Rephrase the request or remove the content that triggers the safety filter.',
+    'The provider refused the request again after compacting the context and retrying. Rephrase the request or remove the content that triggers the safety filter.',
+  ]) {
+    expect(providerFailurePresentation({ error: recovery }).kind).toBe('unknown')
+  }
 })

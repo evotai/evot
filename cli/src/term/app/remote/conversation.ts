@@ -151,11 +151,19 @@ function commandNotice(lines: readonly OutputLine[]): RemoteMessage | null {
   return { role: 'notice', text, command }
 }
 
+function errorNoticeMessage(message: string): RemoteMessage | null {
+  const clean = displayText(message.replace(/\r\n?/g, '\n')).trim()
+  if (!clean) return null
+  const body = clean.replace(/^Error:\s*/i, '').replace(/^✗\s*/, '')
+  if (!body) return null
+  return { role: 'notice', text: boundedText(`✗ ${body}`), tone: 'error' }
+}
+
 export class ConversationTail {
   openingTitle = ''
   updatedAt = 0
   hasConversation = false
-  outcome: 'Completed' | 'Stopped' | 'Run failed · see the TUI' | null = null
+  outcome: 'Completed' | 'Stopped' | 'Run failed' | 'Run failed · see the TUI' | null = null
   finishedRound: number | null = null
   offset = 0
   private rows: { compact: RemoteMessage; expanded: RemoteMessage; commandId?: string; markdown?: string }[] = []
@@ -220,6 +228,28 @@ export class ConversationTail {
     if (!row) return
     const message = commandNotice([{ id, text, kind: 'system', preStyled: row.compact.command?.styled, noticeSpans }])
     if (message) Object.assign(row, { compact: message, expanded: message })
+  }
+  appendError(message: string): boolean {
+    const row = errorNoticeMessage(message)
+    if (!row) return false
+    this.push(row)
+    return true
+  }
+  /** Mirror a live run notice (error card, privacy card, or standalone error) to Remote UI. */
+  commitRunNotice(lines: readonly OutputLine[]): boolean {
+    if (lines.length === 0) return false
+    const card = lines[0]?.toolCard
+    if (card) {
+      const message = commandNotice(lines)
+      if (!message) return false
+      this.push(message)
+      return card.state === 'error'
+    }
+    if (lines.every(line => line.kind === 'error')) {
+      return this.appendError(lines.map(line => line.text).join('\n'))
+    }
+    const text = displayText(lines.map(line => line.text).join('\n'))
+    return Boolean(this.append('notice', text))
   }
   appendNoticeCard(full: string, card: { state: 'error' | 'success'; summary: string }) {
     // Old phones render notice.text. New ones can fold long command/output rows

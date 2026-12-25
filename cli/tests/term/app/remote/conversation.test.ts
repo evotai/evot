@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { RemoteMessage } from '../../../../src/features/remote/protocol.js'
+import { buildError, buildEventCard } from '../../../../src/render/output.js'
 import { renderNoticeSpans } from '../../../../src/ui/command-notice.js'
 import { commandListText, layoutCommandNotice, noticeResult } from '../../../../src/ui/notice-layout.js'
 import { ConversationTail } from '../../../../src/term/app/remote/conversation.js'
@@ -97,4 +98,39 @@ test('a bounded assistant reply keeps its complete Markdown on the computer for 
   const stale = tail.offset + 1
   tail.replace([])
   expect(tail.markdownAt(stale)).toBeNull()
+})
+
+test('run error cards and standalone errors mirror into Remote UI notices', () => {
+  const tail = new ConversationTail()
+  const card = buildEventCard({
+    kind: 'llm',
+    mark: '✗',
+    title: 'claude-opus-5.5',
+    meta: ['turn 6', '2.9s'],
+    error: "Provider ended the response with stop reason 'refusal' (safety filter / refusal)",
+  })
+  expect(tail.commitRunNotice(card)).toBe(true)
+  expect(tail.messages[0]).toMatchObject({
+    role: 'notice',
+    blocks: [{ kind: 'tool', state: 'error' }],
+  })
+  expect(tail.messages[0]?.text).toContain('✦ llm  claude-opus-5.5')
+  expect(tail.messages[0]?.text).toContain('Request refused by safety filter')
+
+  const standalone = buildError('Refusal recovery failed: could not compact the context.')
+  expect(tail.commitRunNotice(standalone)).toBe(true)
+  expect(tail.messages[1]).toEqual({
+    role: 'notice',
+    text: '✗ Refusal recovery failed: could not compact the context.',
+    tone: 'error',
+  })
+
+  expect(tail.appendError('Error: Transport disconnected')).toBe(true)
+  expect(tail.messages[2]).toEqual({
+    role: 'notice',
+    text: '✗ Transport disconnected',
+    tone: 'error',
+  })
+  // Error notices do not masquerade as conversation turns for recency sorting.
+  expect([tail.hasConversation, tail.updatedAt]).toEqual([false, 0])
 })

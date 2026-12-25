@@ -553,27 +553,33 @@ pub(super) async fn stream_assistant_response(
         Ok(outcome) => {
             let response_model = outcome.served_model().map(str::to_string);
             let msg = outcome.message();
-            let (usage, stop_reason, content, response_id) = match msg {
+            let (usage, stop_reason, content, response_id, error) = match msg {
                 Message::Assistant {
                     usage,
                     stop_reason,
                     content,
                     response_id,
+                    error_message,
                     ..
                 } => (
                     usage.clone(),
                     stop_reason.clone(),
                     content.clone(),
                     response_id.clone(),
+                    (*stop_reason == StopReason::Error).then(|| {
+                        error_message
+                            .clone()
+                            .unwrap_or_else(|| "Unknown error".into())
+                    }),
                 ),
-                _ => (Usage::default(), StopReason::Stop, vec![], None),
+                _ => (Usage::default(), StopReason::Stop, vec![], None, None),
             };
 
             tx.send(AgentEvent::LlmCallEnd {
                 turn,
                 attempt,
                 usage,
-                error: None,
+                error,
                 metrics: collected_metrics,
                 context_window: budget.context_window,
                 stop_reason,

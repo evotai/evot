@@ -1970,4 +1970,83 @@ async fn test_repeated_refusal_stops_after_one_retry() {
         AgentEvent::Error { error }
             if error.message.contains("refused the request again after compacting")
     )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::LlmCallEnd {
+            stop_reason: StopReason::Error,
+            error: Some(err),
+            ..
+        } if evotengine::provider::error::is_refusal_message(err)
+    )));
+}
+
+/// A persisted refusal from a previous turn must not trigger a spurious
+/// `Refusal recovery failed` during `BeforePrompt` when the user sends a new
+/// prompt.
+#[tokio::test]
+async fn test_before_prompt_does_not_retrigger_stale_refusal_recovery() {
+    use evotengine::context::ContextConfig;
+
+    let mut config = make_config(MockProvider::text("fresh reply"));
+    config.retry_policy = evotengine::RetryPolicy::disabled();
+    config.context_config = Some(ContextConfig {
+        max_context_tokens: 100_000,
+        system_prompt_tokens: 0,
+        advertised_context_window: None,
+        reserve_tokens: Some(1_000),
+        trigger_tokens: None,
+        keep_recent_tokens: Some(20_000),
+    });
+
+    // Previous turn ended with a refusal that could not be compacted (sole
+    // user message) and was persisted in the transcript.
+    let stale_refusal = AgentMessage::Llm(Message::Assistant {
+        content: vec![],
+        stop_reason: StopReason::Error,
+        model: config.model.clone(),
+        provider: "openai".into(),
+        usage: Usage {
+            input: 500,
+            output: 0,
+            ..Default::default()
+        },
+        timestamp: evotengine::time::now_ms(),
+        error_message: Some(evotengine::provider::error::refusal_message("refusal")),
+        response_id: None,
+    });
+    let mut context = AgentContext {
+        system_prompt: "test".into(),
+        messages: vec![
+            AgentMessage::Llm(Message::user("old prompt")),
+            stale_refusal,
+        ],
+        tools: vec![],
+        cwd: std::path::PathBuf::new(),
+        path_guard: std::sync::Arc::new(evotengine::PathGuard::open()),
+        prompt_cache_key: None,
+    };
+    let (tx, rx) = event_channel();
+
+    let new_messages = agent_loop(
+        vec![AgentMessage::Llm(Message::user("rephrased prompt"))],
+        &mut context,
+        &config,
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    let events = collect_events(rx).await;
+
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error { error } if error.message.contains("Refusal recovery failed")
+        )),
+        "BeforePrompt must not emit Refusal recovery failed for a prior turn's refusal"
+    );
+    assert!(new_messages.iter().any(|message| matches!(
+        message,
+        AgentMessage::Llm(Message::Assistant { content, .. })
+            if content.iter().any(|block| matches!(block, Content::Text { text } if text == "fresh reply"))
+    )));
 }

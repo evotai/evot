@@ -443,27 +443,24 @@ impl CompactionController {
                 cancel.clone(),
             )
             .await;
-        if stats.is_none()
-            && !cancel.is_cancelled()
-            && matches!(
-                messages.last(),
-                Some(AgentMessage::Llm(crate::types::Message::ToolResult { .. }))
-            )
-        {
-            // The retained tail covers the whole context, typically one active
-            // tool turn whose output was refused. Summarize the complete turn
-            // deterministically so the refused output leaves the request.
-            let minimum_first_kept = messages.len();
-            stats = self
-                .summarize_compaction(
-                    messages,
-                    SummaryContexts::default(),
-                    request_overhead_tokens,
-                    LlmPolicy::Skip,
-                    minimum_first_kept,
-                    cancel.clone(),
-                )
-                .await;
+        if stats.is_none() && !cancel.is_cancelled() {
+            if let Some(minimum_first_kept) = self.refusal_fallback_minimum_first_kept(messages) {
+                // The retained tail already fits inside the ordinary post-compaction
+                // budget (for example right after a threshold compaction, or in a
+                // short session). Evict prior turns — or the whole active tool turn
+                // when ending on a tool result — deterministically so the refused
+                // content leaves the request.
+                stats = self
+                    .summarize_compaction(
+                        messages,
+                        SummaryContexts::default(),
+                        request_overhead_tokens,
+                        LlmPolicy::Skip,
+                        minimum_first_kept,
+                        cancel.clone(),
+                    )
+                    .await;
+            }
         }
 
         let retry = stats.is_some();
@@ -584,6 +581,54 @@ impl CompactionController {
         }
     }
 
+    fn find_context_summary_index(&self, messages: &[AgentMessage]) -> Option<usize> {
+        self.state
+            .context_summary_message
+            .as_deref()
+            .and_then(|summary| {
+                messages
+                    .iter()
+                    .position(|message| is_exact_user_text(message, summary))
+            })
+    }
+
+    /// Fallback cut point (in post-summary-removal coordinates) when refusal
+    /// recovery's ordinary retained-tail cut evicted nothing because the whole
+    /// history fits inside `retained_tail_budget`.
+    fn refusal_fallback_minimum_first_kept(&self, messages: &[AgentMessage]) -> Option<usize> {
+        let summary_index = self.find_context_summary_index(messages);
+        let mut non_summary_index = 0usize;
+        let mut last_non_ephemeral_is_tool_result = false;
+        let mut last_user = None;
+
+        for (index, message) in messages.iter().enumerate() {
+            if Some(index) == summary_index {
+                continue;
+            }
+            match message {
+                AgentMessage::Llm(crate::types::Message::User { provenance, .. }) => {
+                    if !provenance.as_ref().is_some_and(|p| p.is_ephemeral_guard()) {
+                        last_user = Some(non_summary_index);
+                        last_non_ephemeral_is_tool_result = false;
+                    }
+                }
+                AgentMessage::Llm(crate::types::Message::ToolResult { .. }) => {
+                    last_non_ephemeral_is_tool_result = true;
+                }
+                AgentMessage::Llm(crate::types::Message::Assistant { .. }) => {
+                    last_non_ephemeral_is_tool_result = false;
+                }
+                AgentMessage::Extension(_) => {}
+            }
+            non_summary_index += 1;
+        }
+
+        if last_non_ephemeral_is_tool_result && non_summary_index > 0 {
+            return Some(non_summary_index);
+        }
+        last_user.filter(|&index| index > 0)
+    }
+
     async fn summarize_compaction(
         &mut self,
         messages: &mut Vec<AgentMessage>,
@@ -603,14 +648,7 @@ impl CompactionController {
         // summarizer receives it once via `previous_summary`, not again as
         // ordinary conversation text.
         let removed_summary = self
-            .state
-            .context_summary_message
-            .as_deref()
-            .and_then(|summary| {
-                messages
-                    .iter()
-                    .position(|message| is_exact_user_text(message, summary))
-            })
+            .find_context_summary_index(messages)
             .map(|index| (index, messages.remove(index)));
 
         let retained_tail = self.config.retained_tail_budget(request_overhead_tokens);

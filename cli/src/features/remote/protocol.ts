@@ -19,6 +19,8 @@ export interface RemoteMessage {
   photoId?: string
   role: 'user' | 'assistant' | 'footer' | 'notice'
   text: string
+  /** Optional tone for standalone notices; earlier phones ignore it and render `text`. */
+  tone?: 'error'
   blocks?: RemoteBlock[]
   /** Optional presentation; earlier phones use `text`, `styled` and `link`. */
   command?: { styled?: true; link?: string; spans?: NoticeSpan[]; list?: CommandList }

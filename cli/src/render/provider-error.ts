@@ -4,7 +4,7 @@
  */
 import { parsePrivacyStop } from './privacy-notice.js'
 
-export type ProviderFailureKind = 'connection' | 'timeout' | 'dns' | 'busy' | 'overloaded' | 'gateway' | 'gateway-no-backend' | 'rate-limit' | 'quota' | 'authentication' | 'invalid-request' | 'region-unavailable' | 'cyber-policy' | 'context-overflow' | 'configuration' | 'backend-version' | 'model-not-found' | 'not-found' | 'privacy-blocked' | 'privacy-unavailable' | 'unknown'
+export type ProviderFailureKind = 'connection' | 'timeout' | 'dns' | 'busy' | 'overloaded' | 'gateway' | 'gateway-no-backend' | 'rate-limit' | 'quota' | 'authentication' | 'invalid-request' | 'region-unavailable' | 'cyber-policy' | 'safety-refusal' | 'context-overflow' | 'configuration' | 'backend-version' | 'model-not-found' | 'not-found' | 'privacy-blocked' | 'privacy-unavailable' | 'unknown'
 
 /** Who failed, when the gateway says so. Two parties only: the model
  * provider (the backend serving the model) or the gateway (the proxy in
@@ -33,6 +33,7 @@ export function classifyProviderFailure(error: string): ProviderFailureKind {
   // Policy codes survive OpenAI errors; the safe message carries the same
   // cause through code-less protocols and engine InvalidRequest strings.
   if (/\bcyber_policy\b|\bcybersecurity content policy\b|\bflagged for possible cybersecurity risk\b/.test(text)) return 'cyber-policy'
+  if (/\(safety filter \/ refusal\)|stop reason ['"]?(?:refusal|sensitive)['"]?|\bcontent_filter\b/.test(text)) return 'safety-refusal'
   const origin = classifyByOrigin(text, status)
   // The engine's permanent diagnosis beats a redacted provider-failure message.
   if (origin && !/^invalid request:/.test(text)) return origin
@@ -69,6 +70,7 @@ const labels: Record<ProviderFailureKind, string> = {
   authentication: 'Authentication failed', 'invalid-request': 'Invalid request',
   'region-unavailable': 'API not available in your current location',
   'cyber-policy': 'Request refused by cybersecurity content policy',
+  'safety-refusal': 'Request refused by safety filter',
   'context-overflow': 'Context limit exceeded',
   configuration: 'Configuration error', 'backend-version': 'The model provider requires a newer client version than the gateway uses.',
   'model-not-found': 'Model not found', 'not-found': 'Resource not found',

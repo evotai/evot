@@ -1679,6 +1679,54 @@ describe('term stream machine', () => {
     expect(terminal.writeLines.some(l => l.text.includes(msg))).toBe(true)
   })
 
+  test('safety refusal surfaces one card, mirrors both refusal and recovery failure to remote UI, and avoids duplicate screen log lines', () => {
+    const refusal = "Provider ended the response with stop reason 'refusal' (safety filter / refusal)"
+    const recoveryFailed = 'Refusal recovery failed: could not compact the context. Rephrase the request or remove the content that triggers the safety filter.'
+    const state = createStreamMachineState(createInitialState('claude-opus-5.5', '/tmp'), createSpinnerState())
+
+    const failed = reduceRunEvent(state, {
+      kind: 'llm_call_completed',
+      payload: { model: 'claude-opus-5.5', turn: 6, error: refusal, stop_reason: 'error', metrics: { duration_ms: 2900 } },
+    }, { termRows: 24, cloudProvider: true })
+    expect(failed.commitLines.map(l => l.text).join('\n')).toContain('Request refused by safety filter')
+    expect(failed.remoteNotices).toHaveLength(1)
+    expect(failed.remoteNotices[0]?.[0]?.toolCard?.state).toBe('error')
+
+    // Following terminal error with the same refusal text is deduplicated from both TUI and Remote UI.
+    const dupError = reduceRunEvent(failed.state, { kind: 'error', payload: { message: refusal } }, { termRows: 24, cloudProvider: true })
+    expect(dupError.commitLines).toEqual([])
+    expect(dupError.remoteNotices).toEqual([])
+    expect(dupError.writeLines.some(l => l.text.includes(refusal))).toBe(true)
+
+    // Actionable recovery failure is shown once in TUI (committed) and mirrored to Remote UI,
+    // without echoing a second identical line into writeLines.
+    const recovery = reduceRunEvent(dupError.state, { kind: 'error', payload: { message: recoveryFailed } }, { termRows: 24, cloudProvider: true })
+    expect(recovery.commitLines.map(l => l.text)).toEqual([`Error: ${recoveryFailed}`])
+    expect(recovery.writeLines).toEqual([])
+    expect(recovery.remoteNotices).toHaveLength(1)
+    expect(recovery.remoteNotices[0]?.map(l => l.text)).toEqual([`Error: ${recoveryFailed}`])
+  })
+
+  test('recovered transient retries do not leak held error cards into remoteNotices', () => {
+    const err = 'API error: HTTP 502: bad gateway'
+    let state = createStreamMachineState(createInitialState('claude-opus-5.5', '/tmp'), createSpinnerState())
+    const u1 = reduceRunEvent(state, {
+      kind: 'llm_call_completed',
+      payload: { model: 'claude-opus-5.5', turn: 1, error: err, metrics: { duration_ms: 1000 } },
+    }, { termRows: 24, cloudProvider: true })
+    expect(u1.remoteNotices).toEqual([])
+    const u2 = reduceRunEvent(u1.state, {
+      kind: 'llm_call_retry',
+      payload: { attempt: 1, max_retries: 3, retry_delay_ms: 2000, error: err },
+    }, { termRows: 24, cloudProvider: true })
+    expect(u2.remoteNotices).toEqual([])
+    const u3 = reduceRunEvent(u2.state, {
+      kind: 'llm_call_completed',
+      payload: { model: 'claude-opus-5.5', turn: 1, attempt: 1, metrics: { duration_ms: 800 } },
+    }, { termRows: 24, cloudProvider: true })
+    expect(u3.remoteNotices).toEqual([])
+  })
+
   test('direct providers surface the raw upstream error on terminal LLM failure cards', () => {
     const raw = 'Invalid request: HTTP 400 This API is not available in your current location. See https://ai.google.dev/gemini-api/docs/available-regions.'
     const state = createStreamMachineState(createInitialState('gemini-4-neon', '/tmp'), createSpinnerState())

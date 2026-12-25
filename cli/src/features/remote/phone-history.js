@@ -263,6 +263,16 @@ function copyBar() {
   bar.append(button);
   return bar;
 }
+function paintErrorNotice(body, text) {
+  body.dataset.tone = 'error';
+  const mark = /^(\s*)(✗)(\s+)(.*)$/s.exec(text);
+  if (!mark) { body.textContent = text; return; }
+  const glyph = body.ownerDocument.createElement('span');
+  glyph.className = 'notice-mark';
+  glyph.textContent = mark[2];
+  body.append(mark[1], glyph, mark[3], mark[4]);
+}
+
 export function renderHistory(root, s, photos, thumbnail) {
   const rows = [...s.messages];
   if (s.live || s.liveBlocks?.length) rows.push({ role: 'assistant', text: s.live, blocks: s.liveBlocks, live: true });
@@ -280,12 +290,13 @@ export function renderHistory(root, s, photos, thumbnail) {
     }
     if (m.role !== 'assistant' && !(m.role === 'notice' && m.blocks?.length)) {
       const images = m.role === 'user' && photos?.get(m.photoId);
-      const source = m.command || m.changes ? JSON.stringify([m.text, m.command, m.changes]) : m.text;
+      const source = m.command || m.changes || m.tone ? JSON.stringify([m.text, m.command, m.changes, m.tone]) : m.text;
       if (el.source === source && el.photos === images) return;
       el.photos = images; el.source = source;
       const body = document.createElement('div');
       body.className = m.role === 'user' ? 'bubble' : m.role === 'notice' ? 'terminal-notice' : 'turn-footer';
       if (m.role === 'notice' && m.command) paintCommandNotice(body, m.text, m.command);
+      else if (m.role === 'notice' && m.tone === 'error') paintErrorNotice(body, m.text);
       else body.textContent = m.role === 'footer' ? m.text.replace(/✳(?!\uFE0E)/g, '✳\uFE0E') : m.text;
       if (images) {
         const strip = document.createElement('div'); strip.className = 'bubble-images';

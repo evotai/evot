@@ -131,6 +131,21 @@ pub(super) async fn check_compaction(
         Some(usage) => usage,
         None => return false,
     };
+    // Refusal recovery belongs to the run that received the refusal (`RunEnd`).
+    // Before a later prompt or resume, a persisted refused assistant from a
+    // prior turn has already been handled — re-entering refusal recovery here
+    // would emit a spurious recovery failure before the new prompt is even sent.
+    // Still let the anchored-estimate path below size the history for the
+    // selected model's context window.
+    if phase != CompactionCheckPhase::RunEnd
+        && usage.stop_reason == StopReason::Error
+        && usage
+            .error_message
+            .as_deref()
+            .is_some_and(crate::provider::error::is_refusal_message)
+    {
+        usage.error_message = None;
+    }
     // The pre-prompt check runs before the turn loop records this request's
     // overhead; refresh it so the plausibility bound sees the same request.
     tracker.record_request_overhead(request_shape.system_prompt, request_shape.tools);

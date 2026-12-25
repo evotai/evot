@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { renderHistory } from '../../../src/features/remote/phone-history.js'
 import { paintCommandNotice } from '../../../src/features/remote/phone-notice.js'
 import type { RemoteMessage } from '../../../src/features/remote/protocol.js'
 import { layoutCommandNotice, noticeResult } from '../../../src/ui/notice-layout.js'
@@ -71,5 +72,47 @@ test('both contracts only create links from visible valid destinations', () => {
     const view = render(text, {spans:[{text,link:true}]})
     expect(view.root.text).toBe(text)
     expect(view.nodes.some(n => n.tag === 'a')).toBe(false)
+  }
+})
+
+test('standalone error notices render with an error tone and marked glyph in phone history', () => {
+  const prevDoc = globalThis.document
+  class HistoryEl extends Node {
+    className = ''
+    children: HistoryEl[] = []
+    source: unknown = null
+    photos: unknown = null
+    override append(...items: (Node | string)[]) {
+      for (const item of items) {
+        this.childNodes.push(item)
+        if (item instanceof HistoryEl) this.children.push(item)
+      }
+      return items.at(-1)
+    }
+    appendChild(child: HistoryEl) { this.append(child); return child }
+    replaceChildren(...items: (Node | string)[]) { this.childNodes = []; this.children = []; this.append(...items) }
+    get firstChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    get childElementCount() { return this.children.length }
+    remove() {}
+  }
+  const fakeDoc = { createElement: (tag: string) => { const el = new HistoryEl(tag); el.ownerDocument = fakeDoc; return el } }
+  ;(globalThis as unknown as { document: unknown }).document = fakeDoc
+  try {
+    const root = fakeDoc.createElement('div')
+    renderHistory(root, {
+      messageOffset: 0,
+      messages: [{ role: 'notice', text: '✗ Refusal recovery failed: could not compact the context.', tone: 'error' }],
+    })
+    const article = root.children[0]!
+    const body = article.children[0]!
+    expect(body.className).toBe('terminal-notice')
+    expect(body.dataset.tone).toBe('error')
+    expect(body.text).toBe('✗ Refusal recovery failed: could not compact the context.')
+    const mark = body.children[0]!
+    expect(mark.className).toBe('notice-mark')
+    expect(mark.textContent).toBe('✗')
+  } finally {
+    ;(globalThis as unknown as { document: unknown }).document = prevDoc
   }
 })

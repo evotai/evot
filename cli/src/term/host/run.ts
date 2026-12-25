@@ -260,6 +260,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
     let completed = false
     let terminalError = false
     let finished = false
+    let syncedError = false
     try {
       // A paired window records the tree before the agent can touch it, so the
       // phone can review exactly what this run changed.
@@ -402,6 +403,9 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         st.streamMachine = update.state
         st.appState = update.state.appState
         for (const content of update.committedContent) st.conversationTail.appendAssistant(content)
+        for (const lines of update.remoteNotices) {
+          if (st.conversationTail.commitRunNotice(lines)) syncedError = true
+        }
         deps.suggestionContext.observe(event)
         st.spinnerState = update.state.spinnerState
         if (['turn_started', 'error', 'llm_call_retry', 'quota_waiting', 'outage_waiting', 'context_compaction_started'].includes(event.kind)) deps.suggestions.cancelAutomatic()
@@ -477,7 +481,7 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       }
 
       if (!ownsRun(generation)) return false
-      flushStreamContent()
+      if (flushStreamContent()) syncedError = true
       // Safety net: commit only prompts the engine actually consumed. A prompt
       // queued during the final poll can still be pending when the run settles.
       deps.queueLifecycle.reconcile()
@@ -487,10 +491,11 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
       // revoked. Its interruption notice was already committed synchronously;
       // touching shared state here could flush or clear a newer run.
       if (!ownsRun(generation)) return false
-      flushStreamContent()
+      if (flushStreamContent()) syncedError = true
       const message = errorText(err)
       deps.suggestionContext.fail()
       deps.scrollback.commitSystem('sys-err', message, 'error')
+      if (st.conversationTail.appendError(message)) syncedError = true
       deps.sessionHook.runFailed(undefined, message)
       deps.queueLifecycle.reconcile()
     } finally {
@@ -508,7 +513,11 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
         st.pendingModelHandoff = null
         st.isLoading = false
         st.activePrompt = null
-        st.conversationTail.outcome = completed ? 'Completed' : 'Run failed · see the TUI'
+        st.conversationTail.outcome = completed
+          ? 'Completed'
+          : syncedError
+            ? 'Run failed'
+            : 'Run failed · see the TUI'
         st.conversationTail.finishedRound = generation + st.remoteEpoch
         st.appState = { ...st.appState, lastCallModel: undefined }
         st.streamMachine = null
@@ -576,18 +585,23 @@ export function createRunController(st: ReplState, deps: RunDeps): RunController
   }
 
   /** Flush pending output before retiring the stream, including on cancellation. */
-  function flushStreamContent(interrupted = false) {
-    if (!st.streamMachine) return
+  function flushStreamContent(interrupted = false): boolean {
+    if (!st.streamMachine) return false
     if (st.streamMachine.pendingSwitch) syncActiveModel()
     const flushed = finishStreaming(st.streamMachine, interrupted)
     st.streamMachine = flushed.state
     st.appState = flushed.state.appState
     for (const content of flushed.committedContent) st.conversationTail.appendAssistant(content)
+    let syncedError = false
+    for (const lines of flushed.remoteNotices) {
+      if (st.conversationTail.commitRunNotice(lines)) syncedError = true
+    }
     if (flushed.committedContent.length > 0 || st.progressTracker.steps !== st.progressTracker.baseSteps) {
       st.progressTracker = advanceLiveProgress(st.progressTracker, flushed.committedContent, [])
       st.liveSteps = st.progressTracker.steps
     }
     deps.scrollback.commitFlushResult(flushed)
+    return syncedError
   }
 
   function interruptStream(id: string, text: string) {

@@ -1503,6 +1503,111 @@ async fn refusal_on_single_tool_turn_summarizes_the_whole_turn() {
 }
 
 #[tokio::test]
+async fn refusal_after_compaction_with_trailing_user_and_steer_evicts_prior_turns() {
+    let mut ctrl = CompactionController::new(config_small());
+    // Seed a prior compaction summary so the retained tail fits comfortably
+    // inside `retained_tail_budget`, mirroring a refusal right after threshold
+    // compaction when the latest message is a user steer + ephemeral guard.
+    let mut initial = vec![user_msg(&big_text(200)), assistant_msg(&big_text(200))];
+    for _ in 0..10 {
+        initial.push(user_msg(&big_text(300)));
+        initial.push(assistant_msg(&big_text(300)));
+    }
+    assert!(ctrl
+        .force_compact(&mut initial, None, CancellationToken::new())
+        .await
+        .is_some());
+    let summary_msg = initial[0].clone();
+
+    let steer_notice = AgentMessage::Llm(Message::User {
+        content: vec![Content::Text {
+            text: "<SYSTEM_MESSAGE>steer notice</SYSTEM_MESSAGE>".into(),
+        }],
+        timestamp: 0,
+        provenance: Some(evotengine::InputProvenance::runtime(
+            1,
+            "steer_notice",
+            None,
+        )),
+    });
+    let mut messages = vec![
+        summary_msg,
+        user_msg("earlier request with refused web results"),
+        AgentMessage::Llm(Message::Assistant {
+            content: vec![Content::ToolCall {
+                id: "call_web".into(),
+                name: "web_fetch".into(),
+                arguments: serde_json::json!({"url": "https://example.test"}),
+                metadata: None,
+            }],
+            stop_reason: StopReason::ToolUse,
+            model: "test".into(),
+            provider: "test".into(),
+            usage: Usage::default(),
+            timestamp: 0,
+            error_message: None,
+            response_id: None,
+        }),
+        tool_result_msg("call_web", "fetched page that triggers refusal"),
+        user_msg("follow-up hint"),
+        steer_notice,
+        assistant_msg("refused"),
+    ];
+
+    let response = ctrl
+        .after_response(
+            &mut messages,
+            &refusal_usage(evotengine::time::now_ms() + 60_000),
+            &model_id(),
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(response.action, AfterResponseAction::Retry);
+    assert!(!response.overflow_recovery_failed);
+    assert!(response.stats.is_some());
+    // Tool results and earlier turns were evicted; summary + latest user + steer notice stay.
+    assert!(messages
+        .iter()
+        .all(|message| !matches!(message, AgentMessage::Llm(Message::ToolResult { .. }))));
+    assert_eq!(messages.len(), 3);
+    let kept_user_text: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::Llm(Message::User { content, .. }) => content.iter().find_map(|c| {
+                if let Content::Text { text } = c {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        })
+        .collect();
+    assert!(kept_user_text.contains(&"follow-up hint"));
+    assert!(kept_user_text.contains(&"<SYSTEM_MESSAGE>steer notice</SYSTEM_MESSAGE>"));
+}
+
+#[tokio::test]
+async fn refusal_on_sole_user_message_reports_recovery_failed() {
+    let mut ctrl = CompactionController::new(config_small());
+    let mut messages = vec![user_msg("sole prompt"), assistant_msg("refused")];
+
+    let response = ctrl
+        .after_response(
+            &mut messages,
+            &refusal_usage(evotengine::time::now_ms() + 60_000),
+            &model_id(),
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(response.action, AfterResponseAction::Continue);
+    assert!(response.overflow_recovery_failed);
+    assert!(response.stats.is_none());
+}
+
+#[tokio::test]
 async fn run_end_summarizes_above_post_turn_threshold_but_mid_run_waits() {
     use evotengine::context::compaction::summary::SummaryContexts;
     use evotengine::context::compaction::Checkpoint;

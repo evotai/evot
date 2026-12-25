@@ -347,6 +347,8 @@ html.remote-shell .remote-page .reason-card .reason-full.text-content,
 html.remote-shell .remote-page .reason-card .reason-full.text-content * { color:var(--muted); }
 .reason-tail { flex:1 1 100%; display:block; margin-top:2px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); font-size:13px; } .reason-card[open] .reason-tail { display:none; }
 .terminal-notice { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.5 ui-monospace,monospace; }
+.terminal-notice[data-tone='error'] { border-left:2px solid var(--red); border-radius:0 10px 10px 0; padding:7px 12px; background:var(--surface-subtle); color:var(--ink); font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
+.terminal-notice .notice-mark { color:var(--red); font-weight:600; }
 /* One in-flow result surface, from one-line notices to resource inventories. */
 .command-notice { box-sizing:border-box; min-width:0; max-width:100%; border:1px solid var(--border-subtle); border-radius:14px; padding:11px 14px; background:var(--surface-subtle); color:var(--ink); white-space:normal; font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
 .result-heading,.result-line { display:flex; align-items:baseline; gap:7px; }
