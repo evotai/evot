@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import {
   applyProxyToEnv,
   collectCandidates,
@@ -473,9 +473,13 @@ describe('probeReachable', () => {
     expect(await probeReachable('127.0.0.1', closed)).toBe(false)
   })
 
-  test('gives up on an unroutable address within its budget', async () => {
-    const started = Date.now()
-    expect(await probeReachable('10.255.255.1', 8080, 300)).toBe(false)
-    expect(Date.now() - started).toBeLessThan(2_000)
+  test('times out when the TCP handshake never completes', async () => {
+    const connect = spyOn(Bun, 'connect').mockImplementation(() => new Promise<never>(() => {}))
+    try {
+      expect(await probeReachable('proxy.invalid', 8080, 10)).toBe(false)
+      expect(connect).toHaveBeenCalledTimes(1)
+    } finally {
+      connect.mockRestore()
+    }
   })
 })
