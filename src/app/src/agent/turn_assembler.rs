@@ -7,8 +7,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use evot_engine::tools::PersistedMessage;
 use parking_lot::RwLock;
 
+use super::orphaned_tasks::delivered_completions;
 use super::processes::ProcessRegistry;
 use super::prompt::bind_workspace_sections;
 use super::prompt::dynamic_sections;
@@ -36,7 +38,9 @@ use crate::base::error::EvotError;
 use crate::base::error::Result;
 use crate::conf::Config;
 use crate::conf::LlmConfig;
+use crate::session::storage::Storage;
 use crate::session::Session;
+use crate::types::ListTranscriptEntries;
 
 pub struct TurnBuildRequest {
     pub input: Vec<evot_engine::Content>,
@@ -64,6 +68,41 @@ pub struct TurnAssembler {
     pub(super) provider_override: RwLock<Option<Arc<dyn evot_engine::provider::StreamProvider>>>,
     pub(super) processes: ProcessRegistry,
     pub(super) subagents: SubagentRegistry,
+}
+
+/// Drop saved completion notices whose result the transcript already contains.
+/// A save interrupted by a crash, or written by an older evot, can outlive the
+/// delivery it was waiting for. Senders that report repeatedly are kept: an
+/// earlier report says nothing about this one.
+async fn drop_delivered(
+    session_id: &str,
+    mut messages: Vec<PersistedMessage>,
+    storage: &dyn Storage,
+) -> Vec<PersistedMessage> {
+    if !messages.iter().any(|message| message.marks_sender_claimed) {
+        return messages;
+    }
+    // The whole transcript, since the delivery may predate a compaction.
+    let entries = storage
+        .list_entries(ListTranscriptEntries {
+            session_id: session_id.to_string(),
+            run_id: None,
+            after_seq: None,
+            limit: None,
+        })
+        .await;
+    match entries {
+        Ok(entries) => {
+            let delivered = delivered_completions(entries.iter().map(|entry| &entry.item));
+            messages.retain(|message| {
+                !(message.marks_sender_claimed && delivered.contains(&message.sender_id))
+            });
+        }
+        Err(error) => {
+            tracing::warn!(session_id = %session_id, %error, "failed to check pending messages against the transcript");
+        }
+    }
+    messages
 }
 
 impl TurnAssembler {
@@ -145,7 +184,7 @@ impl TurnAssembler {
     pub(super) async fn ensure_session_schedules_restored(
         &self,
         session_id: &str,
-        storage: &dyn crate::session::storage::Storage,
+        storage: &dyn Storage,
     ) -> Result<()> {
         if !self.processes.mark_schedules_restored(session_id) {
             return Ok(());
@@ -167,12 +206,13 @@ impl TurnAssembler {
         if saved_schedules.is_empty() && saved_messages.is_empty() {
             return Ok(());
         }
+        let undelivered = drop_delivered(session_id, saved_messages, storage).await;
         let manager = self.processes.acquire(session_id)?;
         if !saved_schedules.is_empty() {
             manager.restore_schedules(saved_schedules);
         }
-        if !saved_messages.is_empty() {
-            manager.restore_pending_messages(saved_messages);
+        if !undelivered.is_empty() {
+            manager.restore_pending_messages(undelivered);
         }
         Ok(())
     }
@@ -273,28 +313,10 @@ impl TurnAssembler {
             }
         }
         let process_manager = if policy.background_processes {
-            let manager = self.processes.acquire(session_id)?;
-            if self.processes.mark_schedules_restored(session_id) {
-                match session.load_schedules().await {
-                    Ok(saved) if !saved.is_empty() => {
-                        manager.restore_schedules(saved);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(session_id = %session_id, %error, "failed to load persisted session schedules");
-                    }
-                }
-                match session.load_pending_messages().await {
-                    Ok(saved) if !saved.is_empty() => {
-                        manager.restore_pending_messages(saved);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(session_id = %session_id, %error, "failed to load persisted pending messages");
-                    }
-                }
-            }
-            Some(manager)
+            // Read saved state first: a new manager starts by saving its empty queue.
+            self.ensure_session_schedules_restored(session_id, session.storage())
+                .await?;
+            Some(self.processes.acquire(session_id)?)
         } else {
             None
         };

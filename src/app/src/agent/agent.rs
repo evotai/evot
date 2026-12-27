@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::request::ExecutionLimits;
 use super::run::registry::RunRegistry;
+use super::snapshot_writer::SnapshotWriter;
 use super::turn_assembler::TurnAssembler;
 use super::variables::Variables;
 use crate::agent::models::ModelSelection;
@@ -87,17 +88,16 @@ impl Agent {
                     });
                 }
             }));
-            let msg_store = storage.clone();
-            assembler.processes.set_message_saver(Arc::new(move |sid, messages| {
-                let store = Arc::clone(&msg_store);
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        if let Err(error) = store.save_pending_messages(&sid, messages).await {
-                            tracing::warn!(session_id = %sid, %error, "failed to persist pending messages");
-                        }
-                    });
-                }
-            }));
+            let store = storage.clone();
+            let messages = SnapshotWriter::new("pending messages", move |sid, snapshot| {
+                let store = Arc::clone(&store);
+                Box::pin(async move { store.save_pending_messages(&sid, snapshot).await })
+            });
+            assembler
+                .processes
+                .set_message_saver(Arc::new(move |sid, snapshot| {
+                    messages.submit(sid, snapshot);
+                }));
         }
         Ok(Self {
             selection: Arc::new(ModelSelection::new(

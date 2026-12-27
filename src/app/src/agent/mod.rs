@@ -14,6 +14,7 @@ pub mod prompt;
 mod request;
 pub mod run;
 pub mod run_manager;
+pub mod snapshot_writer;
 pub mod subagents;
 pub mod tools;
 pub mod turn_assembler;

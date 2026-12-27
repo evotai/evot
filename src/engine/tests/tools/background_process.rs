@@ -5135,6 +5135,33 @@ async fn pending_messages_persist_and_restore_and_external_sender_cancels_timer(
     Ok(())
 }
 
+#[test]
+fn a_slow_message_save_cannot_overtake_the_claim_that_follows_it() -> Result<(), Box<dyn Error>> {
+    let saved = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let saved_ref = saved.clone();
+    let (saving_tx, saving_rx) = std::sync::mpsc::channel();
+    let manager = Arc::new(ProcessManager::for_session("sess-slow-message-save"));
+    manager.set_message_persister(Arc::new(move |items| {
+        if !items.is_empty() {
+            let _ = saving_tx.send(());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        *saved_ref.lock() = items;
+    }));
+
+    let publisher = manager.clone();
+    let publishing = std::thread::spawn(move || {
+        publisher.publish_external_notification("task-9", "finished".into(), true, true);
+    });
+    saving_rx.recv_timeout(Duration::from_secs(5))?;
+    manager.claim_notification("task-9");
+    publishing.join().map_err(|_| "publisher panicked")?;
+
+    assert_eq!(manager.pending_notifications(), 0);
+    assert!(saved.lock().is_empty(), "claimed notice was saved again");
+    Ok(())
+}
+
 #[tokio::test]
 async fn agy_scheduler_parity_early_cancel_guards_daemon_idle_nudge_and_teardown_persistence(
 ) -> Result<(), Box<dyn Error>> {

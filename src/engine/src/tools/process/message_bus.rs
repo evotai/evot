@@ -89,6 +89,7 @@ fn default_mid_turn() -> bool {
 }
 
 /// Callback invoked whenever the undelivered message queue changes.
+/// Calls are serialized, so it must return quickly and not touch the queue.
 pub type MessagePersister = Arc<dyn Fn(Vec<PersistedMessage>) + Send + Sync>;
 
 pub(super) struct BusMessage {
@@ -207,11 +208,13 @@ impl SessionMessageBus {
         restored
     }
 
+    /// Hand the current queue to the persister. The persister lock is held from
+    /// snapshot to hand-off so concurrent changes are saved in the order they
+    /// happened; an older snapshot must never be the last one handed over.
     fn sync_persisted(&self) {
-        let Some(persister) = self.persister.lock().clone() else {
-            return;
-        };
-        persister(self.snapshot_persisted());
+        if let Some(persister) = self.persister.lock().as_ref() {
+            persister(self.snapshot_persisted());
+        }
     }
 
     pub(super) fn close(&self) {

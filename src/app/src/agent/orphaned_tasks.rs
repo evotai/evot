@@ -17,12 +17,15 @@
 //! once per session, the same way completion notices are delivered.
 
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use evot_engine::tools::short_task_id;
 use evot_engine::tools::ProcessManager;
 use evot_engine::AgentMessage;
 use evot_engine::Content;
 use evot_engine::Message;
+
+use crate::types::TranscriptItem;
 
 /// How many orphans the notice names before summarising the rest. The
 /// point is to break a false belief about live watchers, not to inventory
@@ -80,6 +83,37 @@ pub fn announced_tasks(messages: &[AgentMessage]) -> Vec<AnnouncedTask> {
     }
     out.retain(|task| !ended.contains(&task.task_id));
     out
+}
+
+/// Task ids whose terminal result the transcript already handed to the model,
+/// through a tool result or a completion notice. An id that shows up unfinished
+/// afterwards belongs to a new task, whose result is still owed. Tool names are
+/// not consulted: they are recorded as the model saw them (`manage_task`,
+/// `ManageTask`, formerly `TaskOutput`), so only the structured status is stable.
+pub fn delivered_completions<'a>(
+    items: impl IntoIterator<Item = &'a TranscriptItem>,
+) -> HashSet<String> {
+    let mut delivered = HashSet::new();
+    for item in items {
+        match item {
+            TranscriptItem::ToolResult { details, .. } => {
+                let Some(task_id) = details["task_id"].as_str() else {
+                    continue;
+                };
+                let status = details["status"].as_str().unwrap_or_default();
+                if TERMINAL_STATUSES.contains(&status) {
+                    delivered.insert(task_id.to_string());
+                } else {
+                    delivered.remove(task_id);
+                }
+            }
+            TranscriptItem::User { text, .. } => {
+                delivered.extend(terminal_ids_in_notifications(text));
+            }
+            _ => {}
+        }
+    }
+    delivered
 }
 
 fn texts(content: &[Content]) -> impl Iterator<Item = &str> {
