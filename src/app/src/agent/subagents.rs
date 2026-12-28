@@ -682,14 +682,18 @@ async fn run_subagent_task(
         }
     }
 
+    // Queue the report first, so the subagent never looks finished without one.
+    if let Some(notice) = notification {
+        spawn_ctx.process_manager.publish_external_notification(
+            subagent_id.clone(),
+            notice,
+            true,
+            true,
+        );
+    }
     spawn_ctx
         .process_manager
         .unregister_external_sender(&subagent_id);
-    if let Some(notice) = notification {
-        spawn_ctx
-            .process_manager
-            .publish_external_notification(subagent_id, notice, true, true);
-    }
 }
 
 fn build_subagent_tools(readonly: bool, ctx: &SubagentSpawnContext) -> Vec<Box<dyn AgentTool>> {

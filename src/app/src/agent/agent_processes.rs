@@ -135,6 +135,15 @@ impl Agent {
             .pending_wake_notifications(session_id)
     }
 
+    /// Whether a session still has agent work that ends on its own and will
+    /// report back: a non-daemon background shell, a subagent, or a one-shot
+    /// timer. Recurring crons are excluded.
+    pub fn has_finite_background_work(&self, session_id: &str) -> bool {
+        self.assembler
+            .processes
+            .has_running_finite_agent_tasks(session_id)
+    }
+
     pub async fn wait_for_process_wake(
         &self,
         session_id: &str,

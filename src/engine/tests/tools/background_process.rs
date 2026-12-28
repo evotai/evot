@@ -1854,6 +1854,62 @@ async fn wake_notifications_exclude_cancellations_without_dropping_mixed_results
 }
 
 #[tokio::test]
+async fn finite_work_stays_pending_until_its_report_is_delivered() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(ProcessManager::new());
+    let bash = BashTool::new().with_process_manager(manager.clone());
+    let schedule = ScheduleTool::new(manager.clone());
+    let shell = bash
+        .execute(
+            serde_json::json!({"command": "exit 0", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    manager
+        .wait(task_id(&shell)?, Duration::from_secs(3))
+        .await
+        .ok_or("task disappeared")?;
+    assert!(!manager.has_running_agent_tasks());
+    assert!(manager.has_running_finite_agent_tasks());
+    assert!(
+        manager
+            .wait_for_wake_notification(Duration::ZERO, Duration::from_secs(3))
+            .await
+    );
+    manager.take_notifications();
+    assert!(!manager.has_running_finite_agent_tasks());
+
+    let timer = schedule
+        .execute(
+            serde_json::json!({"duration_seconds": 600, "prompt": "check"}),
+            context("schedule", dir.path()),
+        )
+        .await?;
+    let timer_id = task_id(&timer)?;
+    manager
+        .trigger_schedule_now(timer_id)?
+        .ok_or("missing timer")?;
+    assert!(!manager.has_running_agent_tasks());
+    assert!(manager.has_running_finite_agent_tasks());
+    manager.take_notifications();
+    assert!(!manager.has_running_finite_agent_tasks());
+
+    // A user stop never wakes the agent, so it leaves nothing to wait for.
+    let stopped = bash
+        .execute(
+            serde_json::json!({"command": "sleep 30", "run_in_background": true}),
+            context("bash", dir.path()),
+        )
+        .await?;
+    manager
+        .stop_by_user(task_id(&stopped)?)
+        .await
+        .ok_or("task disappeared")?;
+    assert!(!manager.has_running_finite_agent_tasks());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_model_stop_is_not_attributed_to_the_user() -> Result<(), Box<dyn Error>> {
     // The model issued this stop, so it already knows; attributing it to the
     // user would be a lie.

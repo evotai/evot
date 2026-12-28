@@ -9,6 +9,9 @@ import {
 const ESC = '\x1b'
 const BP_OPEN = '\x1b[200~'
 const BP_CLOSE = '\x1b[201~'
+const ESCAPE_IDLE_MS = 10
+const BURST_IDLE_MS = 30
+const PLAIN_TEXT_RE = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/
 
 export interface TerminalInputBufferOptions {
   onEmptyPaste?: () => void
@@ -31,6 +34,7 @@ export class TerminalInputBuffer {
   private readonly onControl: ((event: TerminalControlEvent) => void) | undefined
   private pending = ''
   private pasteContent: string | null = null
+  private burst = ''
 
   constructor(options: TerminalInputBufferOptions = {}) {
     this.onEmptyPaste = options.onEmptyPaste
@@ -38,26 +42,38 @@ export class TerminalInputBuffer {
   }
 
   get hasPending(): boolean {
-    return this.pending.length > 0 || this.pasteContent !== null
+    return this.pending.length > 0 || this.pasteContent !== null || this.burst.length > 0
   }
 
   get hasAmbiguousEscape(): boolean {
     return this.pasteContent === null && this.pending === ESC
   }
 
+  get flushDelayMs(): number | undefined {
+    if (this.burst) return BURST_IDLE_MS
+    return this.hasAmbiguousEscape ? ESCAPE_IDLE_MS : undefined
+  }
+
   write(chunk: Buffer | string): KeyEvent[] {
-    this.pending += typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
-    return this.drain(false)
+    const text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
+    if (this.pasteContent === null && !this.pending && PLAIN_TEXT_RE.test(text)
+      && (this.burst || (text.includes('\r') && /[^\r\n]/.test(text)))) {
+      this.burst += text
+      return []
+    }
+    const events = this.takeBurst()
+    this.pending += text
+    return events.concat(this.drain(false))
   }
 
   /** Resolve an ambiguous trailing escape as a bare Escape key. */
   flushPending(): KeyEvent[] {
-    return this.drain(true)
+    return this.takeBurst().concat(this.drain(true))
   }
 
   end(): KeyEvent[] {
     this.pending += this.decoder.end()
-    return this.drain(true)
+    return this.flushPending()
   }
 
   /** Drop incomplete input during teardown without emitting keys or paste callbacks. */
@@ -65,6 +81,16 @@ export class TerminalInputBuffer {
     this.decoder.end()
     this.pending = ''
     this.pasteContent = null
+    this.burst = ''
+  }
+
+  private takeBurst(): KeyEvent[] {
+    const text = this.burst
+    this.burst = ''
+    if (!text) return []
+    return text.slice(text.indexOf('\r')).trim()
+      ? [{ type: 'paste', text }]
+      : parseInput(Buffer.from(text, 'utf8'))
   }
 
   private drain(force: boolean): KeyEvent[] {

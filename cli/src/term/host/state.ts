@@ -106,7 +106,7 @@ export interface ReplState {
   disableRaw: (() => void) | null
   enhancedKeyboard: EnhancedKeyboardSession | null
   inputBuffer: TerminalInputBuffer | null
-  escapeFlushTimer: ReturnType<typeof setTimeout> | undefined
+  inputFlushTimer: ReturnType<typeof setTimeout> | undefined
   onInputData: ((data: Buffer | string) => void) | null
   sessionId: string | null
   /** Active user prompt while Turn 1 has not yet flushed to disk (mirrored to sibling windows). */
@@ -268,7 +268,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     disableRaw: null,
     enhancedKeyboard: null,
     inputBuffer: null,
-    escapeFlushTimer: undefined,
+    inputFlushTimer: undefined,
     onInputData: null,
     sessionId: null,
     activePrompt: null,

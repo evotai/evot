@@ -3,6 +3,8 @@ use evot::types;
 
 #[path = "surface/acp_config_reload_test.rs"]
 mod acp_config_reload_test;
+#[path = "surface/acp_errors_test.rs"]
+mod acp_errors_test;
 #[path = "surface/acp_image_cancel_test.rs"]
 mod acp_image_cancel_test;
 #[path = "surface/acp_image_test.rs"]
@@ -13,6 +15,8 @@ mod acp_mcp_test;
 mod acp_models_test;
 #[path = "surface/acp_session_lifecycle_test.rs"]
 mod acp_session_lifecycle_test;
+#[path = "surface/acp_tasks_test.rs"]
+mod acp_tasks_test;
 #[path = "surface/acp_test.rs"]
 mod acp_test;
 #[path = "agent/agent_prompt_test.rs"]

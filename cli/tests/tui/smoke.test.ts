@@ -877,6 +877,33 @@ describe.skipIf(!canRun)('evot binary smoke (PTY)', () => {
     }
   }, 60_000)
 
+  test('an unmarked multi-line paste waits for Enter and submits once', async () => {
+    const prompts: string[] = []
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async request => {
+      const body = JSON.stringify(await request.json())
+      if (!body.includes('SUGGESTION MODE')) prompts.push(body)
+      const chunk = { id: 'fixture', model: 'smoke-model', choices: [{ index: 0,
+        delta: { role: 'assistant', content: 'PASTE RECEIVED' }, finish_reason: 'stop' }] }
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    } })
+    let session: Session | undefined
+    try {
+      session = await startEvot(false, false, false, `http://127.0.0.1:${server.port}/v1`)
+      session.write('First line\r\rSecond line:\r```\rERROR: read-only\r```\rLast line')
+      await session.waitForScreen('[Pasted text #1 +6 lines]')
+      expect(prompts).toEqual([])
+      session.write('\r')
+      await session.waitForScreen('PASTE RECEIVED')
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('First line\\n\\nSecond line:\\n```\\nERROR: read-only\\n```\\nLast line')
+    } finally {
+      if (session) await session.kill()
+      await server.stop(true)
+    }
+  }, 60_000)
+
   test('without a published service suggestions use the current local provider and model', async () => {
     let chatRequests = 0
     let suggestionRequests = 0

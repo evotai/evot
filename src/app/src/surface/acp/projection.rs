@@ -136,6 +136,16 @@ impl TurnProjection {
         }
     }
 
+    /// Whether the turn so far ended normally, so a continuation may follow:
+    /// no error, and the model was neither cut off nor aborted.
+    pub(super) fn settled(&self) -> bool {
+        self.error.is_none()
+            && !matches!(
+                self.stop_reason.as_deref(),
+                Some("length" | "aborted" | "error")
+            )
+    }
+
     /// ACP stop reason for a turn that was not cancelled by the client, or the
     /// error that ended it.
     pub(super) fn finish(self) -> Result<acp::StopReason, String> {

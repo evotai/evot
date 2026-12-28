@@ -98,20 +98,22 @@ export function createTerminalController(st: ReplState, deps: TerminalDeps): Ter
     }
   }
   const inputHandler = (data: Buffer | string) => {
-    if (st.escapeFlushTimer) {
-      clearTimeout(st.escapeFlushTimer)
-      st.escapeFlushTimer = undefined
+    if (st.inputFlushTimer) {
+      clearTimeout(st.inputFlushTimer)
+      st.inputFlushTimer = undefined
     }
     dispatchInputEvents(deps.terminalInput.write(data))
-    if (deps.terminalInput.hasAmbiguousEscape) {
-      st.escapeFlushTimer = setTimeout(() => {
-        st.escapeFlushTimer = undefined
+    const delay = deps.terminalInput.flushDelayMs
+    if (delay !== undefined) {
+      st.inputFlushTimer = setTimeout(() => {
+        st.inputFlushTimer = undefined
         dispatchInputEvents(deps.terminalInput.flushPending())
-      }, 10)
+      }, delay)
     }
   }
 
   let moshMouseEnabled = false
+  const enableBracketedPaste = () => { process.stdout.write('\x1b[?2004h') }
 
   function acquire(): void {
     st.disableRaw = enableRawMode(process.stdin)
@@ -120,14 +122,16 @@ export function createTerminalController(st: ReplState, deps: TerminalDeps): Ter
     st.enhancedKeyboard = enableEnhancedKeyboard(process.stdout)
     moshMouseEnabled = isInsideMosh()
     process.stdout.write(`\x1b]11;?\x07\x1b[?996n\x1b[?2031h\x1b[?2004h${moshMouseEnabled ? ENABLE_MOSH_MOUSE : ''}`)
+    process.stdout.on('resize', enableBracketedPaste)
   }
   function release(): void {
-    if (st.escapeFlushTimer) { clearTimeout(st.escapeFlushTimer); st.escapeFlushTimer = undefined }
+    if (st.inputFlushTimer) { clearTimeout(st.inputFlushTimer); st.inputFlushTimer = undefined }
     if (st.onInputData) {
       process.stdin.off('data', st.onInputData)
       deps.terminalInput.discard()
     }
     st.onInputData = null
+    process.stdout.off('resize', enableBracketedPaste)
     process.stdout.write(`${moshMouseEnabled ? DISABLE_MOSH_MOUSE : ''}\x1b[?2004l\x1b[?2031l`)
     moshMouseEnabled = false
     st.enhancedKeyboard?.dispose()

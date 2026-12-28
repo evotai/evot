@@ -322,6 +322,11 @@ impl ProcessRegistry {
             .is_some_and(|manager| manager.has_active_wake_sources())
     }
 
+    pub fn has_running_finite_agent_tasks(&self, session_id: &str) -> bool {
+        self.get(session_id)
+            .is_some_and(|manager| manager.has_running_finite_agent_tasks())
+    }
+
     pub fn has_external_wake_watcher(&self, session_id: &str) -> bool {
         self.external_wake_watchers
             .lock()

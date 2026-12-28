@@ -24,6 +24,8 @@ use super::connection::to_value;
 use super::connection::write_frames;
 use super::connection::Connection;
 use super::connection::Inbound;
+use super::errors;
+use super::errors::internal;
 use super::history::history_updates;
 use super::mcp;
 use super::models::model_options;
@@ -31,6 +33,7 @@ use super::permission::AcpApprover;
 use super::projection::TurnProjection;
 use super::prompt::prepare_input;
 use super::prompt::prompt_input;
+use super::tasks;
 use super::AcpOptions;
 use crate::agent::models::unavailable_model_error;
 use crate::agent::models::ModelSelection;
@@ -135,12 +138,18 @@ struct SessionState {
     /// Tools the client chose to always allow in this session.
     always_allowed: Arc<Mutex<HashSet<String>>>,
     prompt: Option<Arc<ActivePrompt>>,
+    /// Ends the session's task notifications when the session leaves this
+    /// connection.
+    _watch: tokio_util::sync::DropGuard,
 }
 
 #[derive(Default)]
 struct ActivePrompt {
     cancel: CancellationToken,
     finished: CancellationToken,
+    /// Only an idle wait can yield. A new request and a background report
+    /// compete to take the same token; exactly one can start the next run.
+    idle: Mutex<Option<CancellationToken>>,
 }
 
 /// Reserved synchronously in wire order, before spawning or waiting on reload.
@@ -149,7 +158,8 @@ struct AdmittedPrompt {
     input: Vec<evot_engine::Content>,
     selection: Arc<ModelSelection>,
     always_allowed: Arc<Mutex<HashSet<String>>>,
-    finished: PromptFinished,
+    session_id: String,
+    active: Arc<ActivePrompt>,
 }
 
 struct Server {
@@ -172,16 +182,29 @@ impl Server {
         match Inbound::parse(line) {
             // Prompts run concurrently so cancel and other requests get through.
             Ok(Inbound::Request { id, method, params }) if method == "session/prompt" => {
-                match self.admit_prompt(params) {
+                match self.admit_prompt(params).await {
                     Ok(prompt) => {
                         let server = self.clone();
                         prompts.spawn(async move {
+                            let _finished = PromptFinished {
+                                server: server.clone(),
+                                session_id: prompt.session_id.clone(),
+                                active: prompt.active.clone(),
+                            };
                             let result = server.prompt(prompt).await;
                             server.connection.reply(id, result);
                         });
                     }
                     Err(error) => self.connection.error(id, error),
                 }
+            }
+            // Stopping waits for the process to exit; keep reading meanwhile.
+            Ok(Inbound::Request { id, method, params }) if method == tasks::STOP_METHOD => {
+                let server = self.clone();
+                prompts.spawn(async move {
+                    let result = server.stop_task(params).await;
+                    server.connection.reply(id, result);
+                });
             }
             Ok(Inbound::Request { id, method, params }) => {
                 let result = self.request(&method, params).await;
@@ -233,7 +256,8 @@ impl Server {
                             .resume(acp::SessionResumeCapabilities::new())
                             .close(acp::SessionCloseCapabilities::new())
                             .delete(acp::SessionDeleteCapabilities::new()),
-                    ),
+                    )
+                    .meta(tasks::capability()),
             )
             .agent_info(acp::Implementation::new(
                 "evot",
@@ -292,14 +316,7 @@ impl Server {
     ) -> RpcResult<Vec<acp::SessionConfigOption>> {
         // Dispatch admits prompts in wire order. No new prompt can start on this
         // connection between this check and registration.
-        if self
-            .sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(|state| state.prompt.is_some())
-        {
-            return Err(prompt_running());
-        }
+        self.release_idle_prompt(session_id).await?;
         let sessions = self.agent.sessions();
         let meta = sessions
             .find(session_id)
@@ -421,36 +438,44 @@ impl Server {
         ))
     }
 
-    fn admit_prompt(self: &Arc<Self>, params: Value) -> RpcResult<AdmittedPrompt> {
+    // Dispatch is serial. Only wait for a settled prompt to queue its reply,
+    // never for a running model or a tool that might need a client response.
+    async fn release_idle_prompt(&self, session_id: &str) -> RpcResult<()> {
+        let prompt = self
+            .sessions
+            .lock()
+            .get(session_id)
+            .and_then(|s| s.prompt.clone());
+        if let Some(prompt) = prompt {
+            prompt
+                .idle
+                .lock()
+                .take()
+                .ok_or_else(prompt_running)?
+                .cancel();
+            prompt.finished.cancelled().await;
+        }
+        Ok(())
+    }
+
+    async fn admit_prompt(&self, params: Value) -> RpcResult<AdmittedPrompt> {
         let request: acp::PromptRequest = parse(params)?;
         let session_id = request.session_id.0.to_string();
         let input = prompt_input(&request.prompt)?;
+        self.release_idle_prompt(&session_id).await?;
+        let mut sessions = self.sessions.lock();
+        let state = sessions
+            .get_mut(&session_id)
+            .ok_or_else(|| acp::Error::resource_not_found(None))?;
         let active = Arc::new(ActivePrompt::default());
-        let (selection, always_allowed, mcp_tools) = {
-            let mut sessions = self.sessions.lock();
-            let state = sessions
-                .get_mut(&session_id)
-                .ok_or_else(|| acp::Error::resource_not_found(None))?;
-            if state.prompt.is_some() {
-                return Err(prompt_running());
-            }
-            state.prompt = Some(active.clone());
-            (
-                state.selection.clone(),
-                state.always_allowed.clone(),
-                state.mcp_tools.clone(),
-            )
-        };
+        state.prompt = Some(active.clone());
         Ok(AdmittedPrompt {
-            mcp_tools,
+            mcp_tools: state.mcp_tools.clone(),
+            selection: state.selection.clone(),
+            always_allowed: state.always_allowed.clone(),
             input,
-            selection,
-            always_allowed,
-            finished: PromptFinished {
-                server: self.clone(),
-                session_id,
-                active,
-            },
+            session_id,
+            active,
         })
     }
 
@@ -460,11 +485,10 @@ impl Server {
             input,
             selection,
             always_allowed,
-            finished,
+            session_id,
+            active,
         } = prompt;
-        let session_id = finished.session_id.clone();
-        let cancel = finished.active.cancel.clone();
-        let _finished = finished;
+        let cancel = &active.cancel;
         // Admission reserved this prompt before dispatch read another frame.
         // Keep expensive image work off that path so cancel/close/disconnect
         // can drop preparation without waiting for a decoder to finish.
@@ -480,25 +504,37 @@ impl Server {
             return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled));
         }
         let llm = selection.snapshot();
+        if llm.provider.is_empty() {
+            return Err(errors::no_model());
+        }
         if selection.refuses(&llm) {
-            return Err(acp::Error::invalid_request().data(Value::from(
-                unavailable_model_error(&llm.provider, &llm.model).to_string(),
-            )));
+            return Err(errors::failure(
+                acp::Error::invalid_request(),
+                &unavailable_model_error(&llm.provider, &llm.model).to_string(),
+            ));
         }
-        let mut query = QueryRequest::with_input(input)
-            .session_id(Some(session_id.clone()))
-            .mode(self.options.mode)
-            .llm(llm)
-            .source("acp");
-        query.extra_tools = mcp_tools;
-        if self.options.asks_permission() {
-            query = query.approver(Arc::new(AcpApprover {
-                connection: self.connection.clone(),
-                session_id: session_id.clone(),
-                always_allowed,
-            }));
-        }
-        let mut run = match self.agent.submit(query).await.map_err(internal)? {
+        let build_query = |input: Vec<evot_engine::Content>| {
+            let mut query = QueryRequest::with_input(input)
+                .session_id(Some(session_id.clone()))
+                .mode(self.options.mode)
+                .llm(llm.clone())
+                .source("acp");
+            query.extra_tools = mcp_tools.clone();
+            if self.options.asks_permission() {
+                query = query.approver(Arc::new(AcpApprover {
+                    connection: self.connection.clone(),
+                    session_id: session_id.clone(),
+                    always_allowed: always_allowed.clone(),
+                }));
+            }
+            query
+        };
+        let mut run = match self
+            .agent
+            .submit(build_query(input))
+            .await
+            .map_err(internal)?
+        {
             SubmitOutcome::Run(run) => run,
             SubmitOutcome::Command(message) => {
                 let chunk = acp::ContentChunk::new(acp::ContentBlock::from(message));
@@ -507,28 +543,87 @@ impl Server {
                 return Ok(acp::PromptResponse::new(acp::StopReason::EndTurn));
             }
         };
-        // A cancel that raced submission found no run to abort.
-        if cancel.is_cancelled() {
-            self.agent.abort_run(&session_id);
-        }
 
         let mut projection = TurnProjection::new(self.options.asks_permission());
-        while let Some(event) = run.next().await {
-            if let Some(update) = projection.apply(&event) {
-                self.connection.update(&session_id, update);
+        loop {
+            // A cancel that raced submission found no run to abort.
+            if cancel.is_cancelled() {
+                self.agent.abort_run(&session_id);
             }
+            while let Some(event) = run.next().await {
+                if let Some(update) = projection.apply(&event) {
+                    self.connection.update(&session_id, update);
+                }
+            }
+            // ACP requires `cancelled` after session/cancel, whatever the run did.
+            if cancel.is_cancelled() {
+                return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled));
+            }
+            // ACP has no agent-initiated turns, and this server registers no
+            // idle wake handler. Keep the prompt open while background work
+            // that will report back is pending, and continue in the same turn
+            // once it does, instead of leaving its result for the next prompt.
+            if !projection.settled() || !self.await_background(&session_id, &active).await {
+                break;
+            }
+            run = match self
+                .agent
+                .submit(build_query(Vec::new()))
+                .await
+                .map_err(internal)?
+            {
+                SubmitOutcome::Run(run) => run,
+                SubmitOutcome::Command(_) => break,
+            };
         }
-        // ACP requires `cancelled` after session/cancel, whatever the run did.
         if cancel.is_cancelled() {
             return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled));
         }
         projection
             .finish()
             .map(acp::PromptResponse::new)
-            .map_err(|message| acp::Error::internal_error().data(Value::from(message)))
+            .map_err(|message| errors::run_failed(&message))
+    }
+
+    /// Wait until a wake notification for `session_id` is pending. False when
+    /// no finite background work remains to report, a new prompt superseded the
+    /// wait, or the prompt was cancelled.
+    async fn await_background(&self, session_id: &str, active: &ActivePrompt) -> bool {
+        const COALESCE_MS: u64 = 100;
+        // Work that ends without a wake (a user stop) is noticed only between
+        // slices, so this bounds how long the prompt outlives it.
+        const SLICE_MS: u64 = 500;
+        let idle = active.cancel.child_token();
+        *active.idle.lock() = Some(idle.clone());
+        while !idle.is_cancelled() {
+            // Read before the queue: work is dropped only after its report is
+            // queued, so a report cannot slip in between the two checks.
+            let working = self.agent.has_finite_background_work(session_id);
+            if self.agent.pending_process_wake_notifications(session_id) > 0 {
+                return active.idle.lock().take().is_some();
+            }
+            if !working {
+                return false;
+            }
+            tokio::select! {
+                biased;
+                _ = idle.cancelled() => break,
+                _ = self.agent.wait_for_process_wake(session_id, COALESCE_MS, SLICE_MS) => {}
+            }
+        }
+        false
     }
 
     fn register(&self, session_id: &str, selection: Arc<ModelSelection>, mcp_tools: mcp::Tools) {
+        let watch = CancellationToken::new();
+        // A session registered again replaces its state, whose guard ends the
+        // earlier watch.
+        tasks::watch(
+            self.agent.clone(),
+            self.connection.clone(),
+            session_id.to_string(),
+            watch.clone(),
+        );
         self.sessions
             .lock()
             .insert(session_id.to_string(), SessionState {
@@ -536,7 +631,29 @@ impl Server {
                 mcp_tools,
                 always_allowed: Arc::default(),
                 prompt: None,
+                _watch: watch.drop_guard(),
             });
+    }
+
+    /// `_evot/background_tasks/stop`: stop one running background task of a
+    /// session on this connection. `stopped` is false when it was not running.
+    async fn stop_task(&self, params: Value) -> RpcResult<Value> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StopTask {
+            session_id: String,
+            task_id: String,
+        }
+        let request: StopTask = parse(params)?;
+        if !self.sessions.lock().contains_key(&request.session_id) {
+            return Err(acp::Error::resource_not_found(None));
+        }
+        let stopped = self
+            .agent
+            .stop_background_process(&request.session_id, &request.task_id)
+            .await
+            .map_err(|error| acp::Error::invalid_params().data(Value::from(error.to_string())))?;
+        Ok(serde_json::json!({"stopped": stopped.is_some()}))
     }
 
     fn cancel_prompt(&self, session_id: &str) {
@@ -572,12 +689,12 @@ impl Server {
         self.agent.abort_run(session_id);
     }
 
-    /// Client disconnected: stop every running prompt.
+    /// Client disconnected: stop every running prompt and task notification.
     fn disconnect(&self) {
         self.connection.close();
-        for (session_id, state) in self.sessions.lock().iter() {
+        for (session_id, state) in self.sessions.lock().drain() {
             if let Some(prompt) = &state.prompt {
-                self.abort(session_id, prompt);
+                self.abort(&session_id, prompt);
             }
         }
     }
@@ -663,7 +780,6 @@ struct PromptFinished {
 impl Drop for PromptFinished {
     fn drop(&mut self) {
         if let Some(state) = self.server.sessions.lock().get_mut(&self.session_id) {
-            // Reopening is refused while active; close and delete wait for us.
             state.prompt = None;
         }
         self.active.finished.cancel();
@@ -677,10 +793,6 @@ fn prompt_running() -> acp::Error {
 fn parse<T: DeserializeOwned>(params: Value) -> RpcResult<T> {
     serde_json::from_value(params)
         .map_err(|error| acp::Error::invalid_params().data(Value::from(error.to_string())))
-}
-
-fn internal(error: EvotError) -> acp::Error {
-    acp::Error::internal_error().data(Value::from(error.to_string()))
 }
 
 /// ACP session paths must be absolute; evot also needs the directory to

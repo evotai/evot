@@ -1172,6 +1172,37 @@ impl ProcessManager {
                 .any(|schedule| !schedule.is_daemon && !schedule.state.lock().status.is_terminal())
     }
 
+    /// Like [`Self::has_running_agent_tasks`], but ignores recurring crons:
+    /// true only while work that ends on its own (a non-daemon agent shell, a
+    /// subagent, or a one-shot timer) still owes the agent a report. A task
+    /// turns terminal before its notice is queued, so ended work counts until
+    /// that notice is delivered. A user stop never wakes the agent.
+    pub fn has_running_finite_agent_tasks(&self) -> bool {
+        self.inner.tasks.read().values().any(|task| {
+            if task.origin != TaskOrigin::Agent || task.is_daemon {
+                return false;
+            }
+            let state = task.state.lock();
+            match state.status {
+                ProcessStatus::RunningForeground => false,
+                ProcessStatus::RunningBackground(_) => true,
+                _ => {
+                    state.notify_on_completion
+                        && !state.notification_claimed
+                        && !state.stopped_by_user
+                }
+            }
+        }) || !self.inner.external_senders.read().is_empty()
+            || self.inner.schedules.read().values().any(|schedule| {
+                if schedule.is_daemon || !matches!(schedule.config, ScheduleConfig::Timer { .. }) {
+                    return false;
+                }
+                let state = schedule.state.lock();
+                !state.status.is_terminal()
+                    || (!state.notification_claimed && !state.stopped_by_user)
+            })
+    }
+
     /// True if any background task, subagent, or active schedule — including
     /// `is_daemon == true` standing crons — can produce future wake
     /// notifications while the session is idle.

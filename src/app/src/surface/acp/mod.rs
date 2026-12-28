@@ -7,6 +7,7 @@
 
 mod config_reload;
 mod connection;
+mod errors;
 mod history;
 mod mcp;
 mod models;
@@ -15,6 +16,7 @@ mod permission;
 mod projection;
 mod prompt;
 mod server;
+mod tasks;
 
 pub use options::ask_permission;
 pub use options::tool_mode;

@@ -70,6 +70,67 @@ describe('TerminalInputBuffer', () => {
     expect(buffer.write(bytes('01~'))).toEqual([{ type: 'paste', text: 'content' }])
   })
 
+  test('keeps an unmarked multi-line paste as one event', () => {
+    for (const text of ['one\rtwo', 'one\r\r two\r', 'one\r\ntwo\r\n', '\rone', '一\r\t二\r```\r']) {
+      const buffer = new TerminalInputBuffer()
+      expect(buffer.write(bytes(text))).toEqual([])
+      expect(buffer.flushDelayMs).toBeGreaterThan(0)
+      expect(buffer.flushPending()).toEqual([{ type: 'paste', text }])
+      expect(buffer.hasPending).toBe(false)
+      expect(buffer.flushDelayMs).toBeUndefined()
+    }
+  })
+
+  test('joins an unmarked paste split at any byte after its first line', () => {
+    const text = '第一行\r第二行\r\rlast'
+    const encoded = bytes(text)
+    for (let split = bytes('第一行\r').length; split < encoded.length; split++) {
+      const buffer = new TerminalInputBuffer()
+      expect(buffer.write(encoded.subarray(0, split))).toEqual([])
+      expect(buffer.write(encoded.subarray(split))).toEqual([])
+      expect(buffer.flushPending()).toEqual([{ type: 'paste', text }])
+    }
+  })
+
+  test('submits text sent together with a trailing Enter', () => {
+    const buffer = new TerminalInputBuffer()
+    expect(buffer.write(bytes('hi\r'))).toEqual([])
+    expect(buffer.flushPending()).toEqual([
+      { type: 'char', char: 'h' },
+      { type: 'char', char: 'i' },
+      { type: 'enter' },
+    ])
+  })
+
+  test('does not delay ordinary typing or a lone Enter', () => {
+    const buffer = new TerminalInputBuffer()
+    expect(buffer.write(bytes('a'))).toEqual([{ type: 'char', char: 'a' }])
+    expect(buffer.write(bytes('\r'))).toEqual([{ type: 'enter' }])
+    expect(buffer.write(bytes('\r\r'))).toEqual([{ type: 'enter' }, { type: 'enter' }])
+    expect(buffer.flushDelayMs).toBeUndefined()
+  })
+
+  test('releases held text before a control sequence or a marked paste', () => {
+    const buffer = new TerminalInputBuffer()
+    expect(buffer.write(bytes('one\rtwo'))).toEqual([])
+    expect(buffer.write(bytes('\x1b[A'))).toEqual([{ type: 'paste', text: 'one\rtwo' }, { type: 'up' }])
+    expect(buffer.write(bytes('a\r'))).toEqual([])
+    expect(buffer.write(bytes('\x1b[200~b\rc\x1b[201~'))).toEqual([
+      { type: 'char', char: 'a' },
+      { type: 'enter' },
+      { type: 'paste', text: 'b\rc' },
+    ])
+  })
+
+  test('discards held text without emitting it', () => {
+    const buffer = new TerminalInputBuffer()
+    expect(buffer.write(bytes('one\rtwo'))).toEqual([])
+    expect(buffer.hasPending).toBe(true)
+    buffer.discard()
+    expect(buffer.hasPending).toBe(false)
+    expect(buffer.flushPending()).toEqual([])
+  })
+
   test('reports an empty paste without emitting a text event', () => {
     let emptyPastes = 0
     const buffer = new TerminalInputBuffer({ onEmptyPaste: () => { emptyPastes++ } })

@@ -72,3 +72,40 @@ test.skipIf(!canRun)('Ctrl-Z and external SIGTSTP release terminal ownership; SI
   expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' })
   expect(result.stdout).toContain('job control restored twice')
 }, 20_000)
+
+const pasteProbe = String.raw`
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], sys.argv[2]])
+output = b''
+def until(text):
+    global output
+    deadline = time.monotonic() + 5
+    while text not in output:
+        assert time.monotonic() < deadline, (text, output)
+        if select.select([fd], [], [], .02)[0]: output += os.read(fd, 65536)
+try:
+    until(b'JOB-CONTROL-READY')
+    output = b''
+    os.write(fd, b'one\rtwo\r')
+    until(b'PASTE:"one\\rtwo\\r"')
+    assert b'ENTER' not in output, output
+    os.write(fd, b'draft\r')
+    until(b'ENTER')
+    output = b''
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 90, 0, 0))
+    until(b'\x1b[?2004h')
+    print('unmarked paste kept whole')
+finally:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    os.close(fd)
+`
+
+test.skipIf(!canRun)('an unmarked paste stays one event, and a resize re-enables paste markers', () => {
+  const fixture = fileURLToPath(new URL('../../helpers/terminal-job-control.ts', import.meta.url))
+  const result = spawnSync('python3', ['-c', pasteProbe, process.execPath, fixture], { encoding: 'utf8', timeout: 15_000 })
+  expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' })
+  expect(result.stdout).toContain('unmarked paste kept whole')
+}, 20_000)

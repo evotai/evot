@@ -15,6 +15,8 @@ const terminal = createTerminalController(st, {
   renderer, terminalInput: new TerminalInputBuffer(), frames: { resetHistoryCache: () => {} },
   keys: { handleKey: (event: KeyEvent) => {
     if (event.type === 'ctrl' && event.key === 'z') terminal.suspend()
+    if (event.type === 'paste') process.stdout.write(`PASTE:${JSON.stringify(event.text)}\n`)
+    if (event.type === 'enter') process.stdout.write('ENTER\n')
     if (event.type === 'char' && event.char === '!') process.stdout.write(`CHECK:${getEditorText(st.editor)}:${process.stdin.isRaw}\n`)
     if (event.type === 'char' && event.char === 'q') { st.destroyed = true; terminal.stop(); renderer.destroy(); process.exit(0) }
   } },
