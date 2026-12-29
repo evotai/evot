@@ -40,7 +40,7 @@ Wrap your final summary in <summary></summary> tags. Use this EXACT 7-section st
 ## 3. Key Findings\n\
 - Technical constraints, requirements, root causes, and key decisions with rationale.\n\n\
 ## 4. Errors & Fixes\n\
-- Exhaustive list of errors, failed commands, or test/build failures encountered (both resolved and unresolved), their fixes/workarounds, and abandoned approaches so they are never repeated.\n\n\
+- Key errors, failed commands, or test/build failures that affect remaining work (unresolved blockers, non-obvious fixes, and abandoned approaches not to repeat); omit trivial resolved typos.\n\n\
 ## 5. Active Context\n\
 - Running or recently finished background tasks/timers/crons (with task IDs and output paths), live branches/environments, caches, and working assumptions.\n\n\
 ## 6. Next Steps\n\
@@ -49,6 +49,7 @@ Wrap your final summary in <summary></summary> tags. Use this EXACT 7-section st
 - Standing rules, user language preference, formatting requirements, promises made to the user, and boundaries on tools/approach/scope.\n\
 </summary>\n\n\
 Guidelines:\n\
+- Target under 800 words total using dense, high-signal bullets rather than prose; raw session history remains searchable on demand via search_transcript if exact historical lines are needed later.\n\
 - Be concise but complete — err on the side of including concrete details needed to prevent duplicate work, omitted plan steps, repeated mistakes, or broken promises.\n\
 - Keep exact file paths, identifiers, commands, task IDs, and error messages; drop raw tool output otherwise.\n\
 - Omit truly obsolete detail that cannot affect remaining work.\n\

@@ -138,6 +138,7 @@ fn summarizer(provider: Arc<CapturingProvider>) -> CompactSummarizer {
         llm: test_llm(),
         reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
         timeout: None,
+        fallback: None,
     }
 }
 
@@ -182,6 +183,7 @@ async fn failed_llm_compaction_reports_deterministic_fallback() -> TestResult {
                 llm: test_llm(),
                 reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
                 timeout: None,
+                fallback: None,
             }),
             settings: settings(),
             observer: None,
@@ -221,6 +223,7 @@ async fn timed_out_llm_compaction_uses_deterministic_fallback() -> TestResult {
                 llm: test_llm(),
                 reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
                 timeout: Some(std::time::Duration::from_millis(10)),
+                fallback: None,
             }),
             settings: settings(),
             observer: None,
@@ -265,6 +268,7 @@ async fn cancelled_llm_compaction_does_not_write_a_marker() -> TestResult {
                     llm: test_llm(),
                     reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
                     timeout: None,
+                    fallback: None,
                 }),
                 settings: settings(),
                 observer: None,

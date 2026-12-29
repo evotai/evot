@@ -60,12 +60,13 @@ pub struct ManualCompactRequest {
 pub struct CompactSummarizer {
     pub provider: std::sync::Arc<dyn evot_engine::provider::StreamProvider>,
     pub llm: LlmConfig,
-    /// Maximum summary output. Split-turn prefix summaries use half this value.
+    /// Summary reserve budget for post-compaction envelope sizing.
     pub reserve_tokens: u32,
     /// Optional wall-clock bound per summary stage for explicit callers.
-    /// Interactive compaction has no deadline: it waits for completion unless
-    /// the user cancels. Explicit expiry may use the deterministic fallback.
     pub timeout: Option<std::time::Duration>,
+    /// Optional fallback summarizer (typically the active chat model when the
+    /// primary summarizer is routed to a dedicated fast model).
+    pub fallback: Option<Box<CompactSummarizer>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -168,21 +169,16 @@ pub async fn compact_session_with_status(
     let (mut app_context, mut engine_context, previous_state, expected_seq) =
         session.compaction_snapshot().await;
     // Capture the active checklist before dropping the prior summary message so
-    // chained manual compactions preserve `# Active Steps` if nothing replaced it.
+    // chained compactions preserve `# Active Steps` if nothing replaced it.
     let active_steps_snapshot = evot_engine::tools::format_active_steps_snapshot(&engine_context);
 
-    if let Some(summary_message) = previous_state
-        .as_ref()
-        .and_then(|state| state.context_summary_message.as_deref())
-    {
-        if let Some(index) = engine_context
-            .iter()
-            .position(|message| is_exact_user_text(message, summary_message))
-        {
-            engine_context.remove(index);
-            if index < app_context.len() {
-                app_context.remove(index);
-            }
+    if let Some(index) = evot_engine::context::compaction::memory::recorded_summary_index(
+        &engine_context,
+        previous_state.as_ref(),
+    ) {
+        engine_context.remove(index);
+        if index < app_context.len() {
+            app_context.remove(index);
         }
     }
 
@@ -215,7 +211,13 @@ pub async fn compact_session_with_status(
         return Ok(cancelled());
     }
 
-    // Run the shared summary chain.
+    // Run the shared summary chain. Threshold compactions require an LLM
+    // summary rather than degrading healthy history into an emergency stub;
+    // explicit manual `/compact` falls back to deterministic summarization.
+    let llm_policy = match request.reason {
+        CompactReason::Threshold => LlmPolicy::Required,
+        _ => LlmPolicy::PreferLlm,
+    };
     let has_summarizer = request.summarizer.is_some();
     let summary_override = request
         .summary_override
@@ -223,6 +225,12 @@ pub async fn compact_session_with_status(
         .filter(|s| !s.trim().is_empty());
     let deterministic_only = !has_summarizer && summary_override.is_none();
     let ctx = request.summarizer.as_ref().map(summarizer_context);
+    let fallback_ctx = request
+        .summarizer
+        .as_ref()
+        .and_then(|s| s.fallback.as_deref())
+        .map(summarizer_context);
+    let active_ctx = fallback_ctx.as_ref().or(ctx.as_ref());
     let evicted = slice_messages(&compact_entries, plan.summarize.clone());
     let turn_prefix = plan
         .turn_prefix
@@ -238,10 +246,10 @@ pub async fn compact_session_with_status(
             file_ops: plan.file_ops.clone(),
             override_text: summary_override,
         },
-        summary::SummaryContexts::same(ctx.as_ref()),
+        summary::SummaryContexts::separate(active_ctx, ctx.as_ref(), fallback_ctx.as_ref()),
         &config,
         summary::SummaryOptions {
-            llm_policy: LlmPolicy::PreferLlm,
+            llm_policy,
             timeout: request.summarizer.as_ref().and_then(|s| s.timeout),
             observer: observer.clone(),
             cancel: cancel.clone(),
@@ -251,28 +259,38 @@ pub async fn compact_session_with_status(
     {
         SummaryOutcome::Ready(result) => result,
         SummaryOutcome::Cancelled => return Ok(cancelled()),
-        // `PreferLlm` never aborts; guard against future policy changes.
+        SummaryOutcome::Aborted if llm_policy == LlmPolicy::Required => {
+            return Ok(CompactSessionOutcome {
+                status: CompactSessionStatus::NothingToCompact,
+                item: None,
+                used_fallback: false,
+            })
+        }
         SummaryOutcome::Aborted => {
             return Err(EvotError::Run(
                 "compaction summary chain aborted unexpectedly".into(),
             ))
         }
     };
-    let summary::SummaryResult {
-        text: summary,
-        used_fallback: llm_fell_back,
-    } = result;
-    let used_fallback = llm_fell_back || deterministic_only;
+    let used_fallback = result.used_fallback || deterministic_only;
 
     let auxiliary_context = evot_engine::context::combine_auxiliary_sections([
         request.auxiliary_snapshot.take(),
         active_steps_snapshot,
     ]);
-    let rendered_summary =
-        evot_engine::context::append_auxiliary_context(&summary, auxiliary_context.as_deref());
+    let assembled = evot_engine::context::compaction::memory::assemble_compacted_state(
+        &evicted,
+        turn_prefix.as_deref(),
+        previous_state.as_ref(),
+        Some(&plan.file_ops),
+        result.text,
+        auxiliary_context,
+        request.reason == CompactReason::Threshold && !used_fallback,
+        &config,
+    );
 
     // Assemble the compact item: summary message + retained tail.
-    let summary_item = compact_summary_item(&rendered_summary);
+    let summary_item = compact_summary_item(&assembled.rendered_summary);
     let summary_message = convert::agent_message_from_transcript(&summary_item);
 
     let mut new_context = vec![summary_item];
@@ -283,32 +301,17 @@ pub async fn compact_session_with_status(
     let tokens_after = evot_engine::context::total_tokens(&new_engine_context);
 
     let details = build_details(&previous_state, &plan);
-
-    // Cross-compaction state: accumulate file ops, chain the plain summary so
-    // stale live-task snapshots are never carried forward across compactions.
-    let mut state = previous_state.unwrap_or_default();
-    state
-        .file_ops
-        .read
-        .extend(plan.file_ops.read.iter().cloned());
-    state
-        .file_ops
-        .written
-        .extend(plan.file_ops.written.iter().cloned());
-    state
-        .file_ops
-        .edited
-        .extend(plan.file_ops.edited.iter().cloned());
-    state.timestamp = evot_engine::now_ms();
-    state.generation = state.generation.saturating_add(1);
-    state.last_summary = Some(summary);
-    state.context_summary_message = new_engine_context.first().and_then(exact_user_text);
+    let mut state = assembled.state;
+    state.context_summary_message = new_engine_context
+        .first()
+        .and_then(evot_engine::context::compaction::memory::exact_user_text)
+        .map(str::to_string);
 
     let mut item = TranscriptItem::Compact {
         id: crate::types::new_id(),
         created_at: state.timestamp,
         reason: request.reason,
-        summary: rendered_summary,
+        summary: assembled.rendered_summary,
         tokens_before: plan.tokens_before,
         tokens_after,
         messages_before: plan.messages_before,
@@ -408,20 +411,6 @@ fn slice_messages(
 
 fn notify_phase(observer: &Option<ManualCompactionObserver>, phase: ManualCompactionPhase) {
     evot_engine::context::compaction::types::notify_compaction_phase(observer, phase);
-}
-
-fn is_exact_user_text(message: &evot_engine::AgentMessage, expected: &str) -> bool {
-    exact_user_text(message).is_some_and(|text| text == expected)
-}
-
-fn exact_user_text(message: &evot_engine::AgentMessage) -> Option<String> {
-    let evot_engine::AgentMessage::Llm(evot_engine::Message::User { content, .. }) = message else {
-        return None;
-    };
-    match content.as_slice() {
-        [evot_engine::Content::Text { text }] => Some(text.clone()),
-        _ => None,
-    }
 }
 
 fn summarizer_context(summarizer: &CompactSummarizer) -> evot_engine::SummarizerContext {

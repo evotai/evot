@@ -120,7 +120,7 @@ async fn summary_caps_reasoning_without_changing_normal_turn_or_output_budget() 
         let requests = provider.requests.lock();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].thinking_level, summary);
-        assert_eq!(requests[0].max_tokens, Some(8000));
+        assert_eq!(requests[0].max_tokens, None);
     }
 }
 
@@ -172,12 +172,18 @@ async fn summary_consumes_live_deltas_and_resets_activity_for_split_turn() {
     };
     assert!(output.summary.contains("authoritative summary"));
     assert!(!output.summary.contains("partial text"));
-    assert_eq!(activities.lock().as_slice(), [
+    let observed_activities = activities.lock().clone();
+    assert_eq!(observed_activities.as_slice(), [
         CompactionActivity::Waiting,
         CompactionActivity::Generating,
-        CompactionActivity::Waiting,
         CompactionActivity::Generating,
     ]);
+    assert!(
+        !observed_activities
+            .windows(2)
+            .any(|pair| pair == [CompactionActivity::Generating, CompactionActivity::Waiting]),
+        "concurrent split-turn streams must never regress activity from Generating back to Waiting"
+    );
     assert_eq!(provider.requests.lock().len(), 2);
     assert!(provider.retained_sender.lock().is_some());
 }

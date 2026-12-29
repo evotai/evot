@@ -201,6 +201,256 @@ async fn auto_compaction_persists_structured_compact_item() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn post_turn_compaction_runs_non_blocking_in_background_after_run_finished() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut config = Config::new(dir.path().to_path_buf());
+    config.providers.insert("test".into(), ProviderProfile {
+        protocol: Protocol::OpenAi,
+        api_key: "test-key".into(),
+        base_url: "http://localhost".into(),
+        models: vec!["gpt-4o".into()],
+        compat_caps: Default::default(),
+        route_capabilities: Default::default(),
+        thinking_level: None,
+        context_window: Some(128_000),
+        max_tokens: None,
+        supports_image: None,
+    });
+    config.llm.provider = "test".into();
+
+    let summary_started = Arc::new(tokio::sync::Notify::new());
+    let summary_release = Arc::new(tokio::sync::Notify::new());
+    let started_clone = Arc::clone(&summary_started);
+    let release_clone = Arc::clone(&summary_release);
+    let provider = evot_engine::provider::mock::fn_provider(move |req, tx, _cancel| {
+        let started_clone = Arc::clone(&started_clone);
+        let release_clone = Arc::clone(&release_clone);
+        async move {
+            let is_summary = req
+                .system_prompt
+                .contains("context summarization assistant");
+            if is_summary {
+                started_clone.notify_waiters();
+                release_clone.notified().await;
+                let msg = evot_engine::Message::Assistant {
+                    content: vec![evot_engine::Content::Text {
+                        text: "BACKGROUND PRE-COMPACTED SUMMARY".into(),
+                    }],
+                    stop_reason: evot_engine::StopReason::Stop,
+                    model: req.model,
+                    provider: "test".into(),
+                    usage: Usage::default(),
+                    timestamp: evot_engine::now_ms(),
+                    error_message: None,
+                    response_id: None,
+                };
+                let _ = tx
+                    .send(evot_engine::provider::StreamEvent::Done {
+                        message: msg.clone(),
+                    })
+                    .await;
+                return Ok(evot_engine::provider::StreamOutcome::complete(msg));
+            }
+            // Normal turn returns 105k tokens (82% of 128k: above the 80%
+            // proactive background watermark, below the ~111.6k blocking threshold).
+            let msg = evot_engine::Message::Assistant {
+                content: vec![evot_engine::Content::Text {
+                    text: "instant foreground reply".into(),
+                }],
+                stop_reason: evot_engine::StopReason::Stop,
+                model: "gpt-4o".into(),
+                provider: "test".into(),
+                usage: Usage {
+                    input: 105_000,
+                    output: 50,
+                    cache_read: 0,
+                    cache_write: 0,
+                    total_tokens: 105_050,
+                    reasoning_output: 0,
+                },
+                timestamp: evot_engine::now_ms(),
+                error_message: None,
+                response_id: None,
+            };
+            let _ = tx
+                .send(evot_engine::provider::StreamEvent::Done {
+                    message: msg.clone(),
+                })
+                .await;
+            Ok(evot_engine::provider::StreamOutcome::complete(msg))
+        }
+    });
+
+    let storage = Arc::new(MemoryStorage::new());
+    let agent = Agent::new_with_provider_for_test(&config, "/work", storage, provider)?;
+    let session = agent.create_session("test").await?;
+    let loaded = agent
+        .load_session(&session.session_id)
+        .await?
+        .ok_or_else(|| std::io::Error::other("missing session"))?;
+
+    loaded
+        .write_items(vec![
+            user(&"old context payload ".repeat(15_000)),
+            assistant("old reply one"),
+            user(&"more old context ".repeat(15_000)),
+            assistant("old reply two"),
+        ])
+        .await?;
+
+    let outcome = agent
+        .submit_to_session(QueryRequest::text("finish the turn"), loaded.clone())
+        .await?;
+    let mut run = match outcome {
+        evot::agent::SubmitOutcome::Run(run) => run,
+        evot::agent::SubmitOutcome::Command(msg) => {
+            return Err(std::io::Error::other(format!("unexpected command: {msg}")).into())
+        }
+    };
+
+    // Foreground run must emit RunFinished without waiting for the blocked
+    // background summarizer!
+    let mut saw_finished = false;
+    while let Some(event) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), run.next()).await?
+    {
+        if matches!(event.payload, RunEventPayload::RunFinished { .. }) {
+            saw_finished = true;
+        }
+    }
+    assert!(
+        saw_finished,
+        "foreground run must finish immediately without blocking on 80% compaction"
+    );
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        summary_started.notified(),
+    )
+    .await?;
+    summary_release.notify_waiters();
+    agent
+        .wait_for_background_compaction(&session.session_id)
+        .await;
+
+    let entries = loaded.load_all_entries().await?;
+    let bg_summary = entries.iter().find_map(|entry| match &entry.item {
+        TranscriptItem::Compact { summary, .. } => Some(summary.as_str()),
+        _ => None,
+    });
+    assert!(
+        bg_summary.is_some_and(|s| s.contains("BACKGROUND PRE-COMPACTED SUMMARY")),
+        "expected background pre-compaction summary in transcript, got {bg_summary:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cloud_compaction_routes_to_evot_fast_and_falls_back_to_active_model() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut config = Config::new(dir.path().to_path_buf());
+    config.providers.insert("evot-pro".into(), ProviderProfile {
+        protocol: Protocol::Anthropic,
+        api_key: "evot.test.key".into(),
+        base_url: "http://localhost".into(),
+        models: vec!["claude-opus-5.5".into(), "evot-fast".into()],
+        compat_caps: Default::default(),
+        route_capabilities: Default::default(),
+        thinking_level: None,
+        context_window: None,
+        max_tokens: None,
+        supports_image: None,
+    });
+    config.cloud_providers.insert("evot-pro".into());
+    config.llm.provider = "evot-pro".into();
+    config.llm.model_override = Some("claude-opus-5.5".into());
+
+    let seen_models = Arc::new(parking_lot::Mutex::new(Vec::<(
+        String,
+        evot_engine::ThinkingLevel,
+    )>::new()));
+    let seen_clone = Arc::clone(&seen_models);
+    let provider = evot_engine::provider::mock::fn_provider(move |req, tx, _cancel| {
+        let seen_clone = Arc::clone(&seen_clone);
+        async move {
+            seen_clone
+                .lock()
+                .push((req.model.clone(), req.thinking_level));
+            if req.model == "evot-fast" {
+                return Err(evot_engine::provider::ProviderError::Api(
+                    "fast endpoint unavailable".into(),
+                ));
+            }
+            let msg = evot_engine::Message::Assistant {
+                content: vec![evot_engine::Content::Text {
+                    text: "ACTIVE FALLBACK SUMMARY".into(),
+                }],
+                stop_reason: evot_engine::StopReason::Stop,
+                model: req.model,
+                provider: "evot-pro".into(),
+                usage: Usage::default(),
+                timestamp: evot_engine::now_ms(),
+                error_message: None,
+                response_id: None,
+            };
+            let _ = tx
+                .send(evot_engine::provider::StreamEvent::Done {
+                    message: msg.clone(),
+                })
+                .await;
+            Ok(evot_engine::provider::StreamOutcome::complete(msg))
+        }
+    });
+
+    let storage = Arc::new(MemoryStorage::new());
+    let agent = Agent::new_with_provider_for_test(&config, "/work", storage, provider)?;
+    let session = agent.create_session("test").await?;
+    let loaded = agent
+        .load_session(&session.session_id)
+        .await?
+        .ok_or_else(|| std::io::Error::other("missing session"))?;
+
+    loaded
+        .write_items(vec![
+            user(&"early session work ".repeat(12_000)),
+            assistant("early assistant answer"),
+            user(&"middle retained work ".repeat(10_000)),
+            assistant("middle assistant answer"),
+            user("recent user message"),
+            assistant("recent assistant answer"),
+        ])
+        .await?;
+
+    let outcome = agent
+        .compact(
+            &session.session_id,
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+    match outcome {
+        evot::session::compact::orchestrator::ManualCompactionOutcome::Compacted {
+            summary,
+            used_fallback,
+            ..
+        } => {
+            assert!(!used_fallback);
+            assert!(summary.contains("ACTIVE FALLBACK SUMMARY"), "{summary}");
+        }
+        other => return Err(std::io::Error::other(format!("unexpected {other:?}")).into()),
+    }
+
+    let calls = seen_models.lock().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0],
+        ("evot-fast".to_string(), evot_engine::ThinkingLevel::Off)
+    );
+    assert_eq!(calls[1].0, "claude-opus-5.5");
+    Ok(())
+}
+
 fn user(text: &str) -> TranscriptItem {
     TranscriptItem::User {
         provenance: None,

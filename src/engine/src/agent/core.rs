@@ -17,6 +17,7 @@ use crate::provider::ModelConfig;
 use crate::provider::StreamProvider;
 use crate::runner::AfterTurnFn;
 use crate::runner::BeforeTurnFn;
+use crate::runner::PostTurnCompaction;
 use crate::runner::ThinkingLevelFn;
 use crate::spill::FsSpill;
 use crate::types::PathGuard;
@@ -53,6 +54,7 @@ pub struct Agent {
     pub(super) compaction_context: Option<crate::context::SummarizerContext>,
     /// Cross-compaction state restored from a persisted session.
     pub(super) compaction_state: Option<crate::context::CompactionState>,
+    pub(super) post_turn_compaction: PostTurnCompaction,
     pub(super) context_management_disabled: bool,
     pub(super) execution_limits: Option<ExecutionLimits>,
     pub(super) turn_offset: usize,
@@ -114,6 +116,7 @@ impl Agent {
             context_config: None,
             compaction_context: None,
             compaction_state: None,
+            post_turn_compaction: PostTurnCompaction::Inline,
             context_management_disabled: false,
             execution_limits: Some(ExecutionLimits::default()),
             turn_offset: 0,
@@ -225,6 +228,13 @@ impl Agent {
         state: Option<crate::context::CompactionState>,
     ) -> Self {
         self.compaction_state = state;
+        self
+    }
+
+    /// Configure whether proactive post-turn compaction runs inline before
+    /// `AgentEnd` or out-of-band in the background after `RunFinished`.
+    pub fn with_post_turn_compaction(mut self, policy: PostTurnCompaction) -> Self {
+        self.post_turn_compaction = policy;
         self
     }
 

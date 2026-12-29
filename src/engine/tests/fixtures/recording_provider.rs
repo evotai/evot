@@ -32,6 +32,8 @@ use tokio_util::sync::CancellationToken;
 pub enum Reply {
     /// Return an assistant text message that stops normally.
     Text(String),
+    /// Return an assistant text message truncated at `StopReason::Length`.
+    Length(String),
     /// Return an assistant message with `StopReason::Error` and the given message.
     Error(String),
     /// Cancel the provided token, then return an (ignored) text message.
@@ -46,6 +48,10 @@ pub enum Reply {
 impl Reply {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
+    }
+
+    pub fn length(text: impl Into<String>) -> Self {
+        Self::Length(text.into())
     }
 
     pub fn error(message: impl Into<String>) -> Self {
@@ -97,6 +103,7 @@ impl StreamProvider for RecordingProvider {
 
         let message = match reply {
             Reply::Text(text) => assistant_text(text, StopReason::Stop, None),
+            Reply::Length(text) => assistant_text(text, StopReason::Length, None),
             Reply::Error(message) => {
                 assistant_text(String::new(), StopReason::Error, Some(message))
             }

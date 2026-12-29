@@ -16,7 +16,6 @@ use super::run::runtime::TurnFactory;
 use super::turn_factory::AgentTurnFactory;
 use crate::base::error::EvotError;
 use crate::base::error::Result;
-use crate::conf::Protocol;
 use crate::session::Session;
 use crate::session::SessionSelection;
 
@@ -72,6 +71,7 @@ impl Agent {
     /// Abort the active run for a session.
     pub fn abort_run(&self, session_id: &str) {
         self.cancel_backend_idle_wake(session_id);
+        self.bg_compactor.cancel(session_id);
         self.assembler.processes.stop_idle_nudge(session_id);
         self.active_runs.abort(session_id);
     }
@@ -80,6 +80,45 @@ impl Agent {
         if let Some(cancel) = self.wake_tasks.lock().remove(session_id) {
             cancel.cancel();
         }
+    }
+
+    /// Wait for any in-flight background pre-compaction for `session_id` to finish.
+    pub async fn wait_for_background_compaction(&self, session_id: &str) -> bool {
+        self.bg_compactor.wait(session_id).await
+    }
+
+    fn spawn_background_compaction(
+        weak_agent: &std::sync::Weak<Self>,
+        session_id: &str,
+        session: &Arc<Session>,
+        llm: &crate::conf::LlmConfig,
+    ) {
+        let Some(agent) = weak_agent.upgrade() else {
+            return;
+        };
+        let busy_agent = weak_agent.clone();
+        let busy_sid = session_id.to_string();
+        let is_busy: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            let Some(agent) = busy_agent.upgrade() else {
+                return true;
+            };
+            agent.has_active_run(&busy_sid)
+                || agent
+                    .assembler
+                    .processes
+                    .pending_wake_notifications(&busy_sid)
+                    > 0
+        });
+        let job = crate::session::compact::background::BackgroundCompactJob {
+            session_id: session_id.to_string(),
+            session: Arc::clone(session),
+            active_llm: llm.clone(),
+            summarizer: agent.compact_summarizer_for(llm),
+            system_prompt_tokens: evot_engine::context::estimate_tokens(&agent.system_prompt()),
+            auxiliary_snapshot: agent.session_auxiliary_snapshot(session_id),
+            is_busy,
+        };
+        agent.bg_compactor.spawn(job);
     }
 
     fn arm_backend_idle_wake(
@@ -363,6 +402,7 @@ impl Agent {
                 let _lifecycle = self.session_lifecycle_gate(&session_id).lock().await;
                 self.abort_run_and_wait_for_completion(&session_id).await?;
                 self.cancel_backend_idle_wake(&session_id);
+                self.bg_compactor.cancel_and_reset(&session_id).await;
                 self.assembler.processes.retire(&session_id).await;
                 session.write_clear_marker().await?;
                 session.save().await?;
@@ -399,6 +439,18 @@ impl Agent {
 
     // -- run execution (private) ----------------------------------------------
 
+    fn session_auxiliary_snapshot(&self, session_id: &str) -> Option<String> {
+        let tasks_snapshot = self
+            .assembler
+            .processes
+            .get(session_id)
+            .and_then(|manager| manager.format_running_tasks_snapshot());
+        let logs_snapshot = self.assembler.sessions_dir().map(|dir| {
+            evot_engine::tools::format_conversation_logs_snapshot(&dir.join(session_id))
+        });
+        evot_engine::context::combine_auxiliary_sections([tasks_snapshot, logs_snapshot])
+    }
+
     async fn compact_resolved_session(
         &self,
         session: &Arc<Session>,
@@ -410,22 +462,15 @@ impl Agent {
             return Ok(crate::session::compact::orchestrator::ManualCompactionOutcome::Cancelled);
         }
         let session_id = session.session_id().await;
-        let tasks_snapshot = self
-            .assembler
-            .processes
-            .get(&session_id)
-            .and_then(|manager| manager.format_running_tasks_snapshot());
-        let logs_snapshot = self.assembler.sessions_dir().map(|dir| {
-            evot_engine::tools::format_conversation_logs_snapshot(&dir.join(&session_id))
-        });
-        let auxiliary_snapshot =
-            evot_engine::context::combine_auxiliary_sections([tasks_snapshot, logs_snapshot]);
+        self.bg_compactor.cancel_and_wait(&session_id).await;
+        let auxiliary_snapshot = self.session_auxiliary_snapshot(&session_id);
         let context_window = self.resolved_context_window() as usize;
+        let active_llm = self.selection.snapshot();
         let request = crate::session::compact::orchestrator::ManualCompactRequest {
             reason: crate::types::CompactReason::Manual,
             custom_instructions,
             summary_override: None,
-            summarizer: Some(self.compact_summarizer()),
+            summarizer: Some(self.compact_summarizer_for(&active_llm)),
             settings: crate::session::compact::orchestrator::CompactSettings {
                 context_window,
                 ..Default::default()
@@ -436,21 +481,34 @@ impl Agent {
         crate::session::compact::service::compact(session, request, cancel).await
     }
 
-    fn llm_provider(&self, protocol: &Protocol) -> Arc<dyn evot_engine::provider::StreamProvider> {
-        match self.assembler.provider_override.read().clone() {
-            Some(provider) => crate::agent::models::transport::overridden(provider),
-            None => crate::agent::models::transport::for_protocol(protocol),
-        }
-    }
-
-    fn compact_summarizer(&self) -> crate::session::compact::orchestrator::CompactSummarizer {
-        let llm = self.selection.snapshot();
-        let provider = self.llm_provider(&llm.protocol);
+    fn build_compact_summarizer(
+        &self,
+        llm: crate::conf::LlmConfig,
+        fallback: Option<Box<crate::session::compact::orchestrator::CompactSummarizer>>,
+    ) -> crate::session::compact::orchestrator::CompactSummarizer {
+        let override_provider = self.assembler.provider_override.read().clone();
+        let provider = crate::agent::models::transport::for_llm(&llm, override_provider);
         crate::session::compact::orchestrator::CompactSummarizer {
             provider,
             llm,
             reserve_tokens: evot_engine::DEFAULT_SUMMARY_RESERVE_TOKENS,
             timeout: None,
+            fallback,
+        }
+    }
+
+    fn compact_summarizer_for(
+        &self,
+        active_llm: &crate::conf::LlmConfig,
+    ) -> crate::session::compact::orchestrator::CompactSummarizer {
+        let active = self.build_compact_summarizer(active_llm.clone(), None);
+        match self
+            .model_catalog_config
+            .read()
+            .compaction_llm_for(active_llm)
+        {
+            Some(fast_llm) => self.build_compact_summarizer(fast_llm, Some(Box::new(active))),
+            None => active,
         }
     }
 
@@ -475,6 +533,7 @@ impl Agent {
         let session_id = session.meta().await.session_id.clone();
         let _lifecycle = self.session_lifecycle_gate(&session_id).lock().await;
         self.abort_run_and_wait_for_completion(&session_id).await?;
+        self.bg_compactor.settle_for_run(&session_id).await;
         let run_id = crate::types::new_id();
         session
             .set_run_model_selection(
@@ -534,6 +593,8 @@ impl Agent {
                 extra_tools: wake_extra_tools.clone(),
                 approver: wake_approver.clone(),
             });
+        let bg_llm = llm.clone();
+        let bg_session = Arc::clone(&session);
         let sid = session_id.clone();
         let rid = run_id.clone();
         let completed_signal = completed.clone();
@@ -541,6 +602,7 @@ impl Agent {
             active_runs.complete(&sid, &rid, &completed_signal);
             if completed_cleanly {
                 assembler.processes.maybe_start_idle_nudge(&sid);
+                Self::spawn_background_compaction(&weak_agent, &sid, &bg_session, &bg_llm);
                 Self::arm_backend_idle_wake(
                     weak_agent.clone(),
                     sid.clone(),
@@ -552,9 +614,9 @@ impl Agent {
             }
         });
 
-        let model_catalog = (request.allow_model_handoff
-            && request.mode.policy().tools == super::run::policy::ToolAccess::Full)
-            .then(|| self.model_catalog_config.read().clone());
+        let allow_model_handoff = request.allow_model_handoff
+            && request.mode.policy().tools == super::run::policy::ToolAccess::Full;
+        let catalog = self.model_catalog_config.read().clone();
         let factory: Arc<dyn TurnFactory> = Arc::new(AgentTurnFactory {
             assembler: Arc::clone(&self.assembler),
             session: Arc::clone(&session),
@@ -564,7 +626,8 @@ impl Agent {
             selection: self.selection.clone(),
             live_thinking: request.live_thinking,
             previous_llm: self.selection.previous_llm(),
-            model_catalog,
+            catalog,
+            allow_model_handoff,
             host_tools: request.host_tools.clone(),
             extra_tools: request.extra_tools.clone(),
             approver: request.approver.clone(),

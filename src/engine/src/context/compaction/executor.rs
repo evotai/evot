@@ -115,30 +115,22 @@ pub async fn execute_with_contexts(
         return ExecutionResult::Skipped(messages);
     }
 
-    // Step 3: build cumulative cross-compaction state first so deterministic
-    // verbatim user objectives can ride into the auxiliary context for LLM
-    // summaries without duplicating emergency fallback's built-in request list
-    // or polluting `last_summary` used for chained updates.
-    let mut state = memory::build_state(evicted, turn_prefix, prev_state);
-    let verbatim_objectives = (!result.used_fallback)
-        .then(|| memory::format_user_objectives_snapshot(&state))
-        .flatten();
-    let combined_aux =
-        super::config::combine_auxiliary_sections([verbatim_objectives, options.auxiliary_context]);
-
-    // Assemble the summary and retained tail without replay repairs.
-    // These messages can be persisted in a compact snapshot. Missing-outcome
-    // placeholders and failed-turn filtering belong only to the outgoing view.
-    // The context message carries the same framing as a manual `/compact`.
-    let final_summary = super::config::truncate_summary(
-        &super::config::append_auxiliary_context(&result.text, combined_aux.as_deref()),
-        config.summary_max_bytes(),
+    // Step 3: build cumulative cross-compaction state and assemble the framed
+    // context summary message without replay repairs.
+    let assembled = memory::assemble_compacted_state(
+        evicted,
+        turn_prefix,
+        prev_state,
+        None,
+        result.text,
+        options.auxiliary_context,
+        !result.used_fallback,
+        config,
     );
-    let summary_text = super::config::compact_summary_text(&final_summary);
     let summary_message = AgentMessage::Llm(Message::User {
         provenance: None,
         content: vec![Content::Text {
-            text: summary_text.clone(),
+            text: assembled.context_summary_text,
         }],
         timestamp: crate::time::now_ms(),
     });
@@ -146,14 +138,8 @@ pub async fn execute_with_contexts(
     rebuilt.push(summary_message);
     rebuilt.extend_from_slice(&messages[plan.first_kept..]);
 
-    // Step 4: keep the un-augmented summary for chaining so stale live-task
-    // snapshots do not accumulate across compactions, while storing the exact
-    // rendered context message so dedupe matches verbatim.
-    state.last_summary = Some(result.text);
-    state.context_summary_message = Some(summary_text);
-
     let stats = CompactionStats {
-        summary: Some(final_summary),
+        summary: Some(assembled.rendered_summary),
         before_message_count,
         after_message_count: rebuilt.len(),
         before_tokens,
@@ -165,7 +151,7 @@ pub async fn execute_with_contexts(
 
     ExecutionResult::Compacted(Box::new(CompactionOutcome {
         messages: rebuilt,
-        state,
+        state: assembled.state,
         stats,
     }))
 }

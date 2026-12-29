@@ -189,7 +189,7 @@ async fn tiny_window_caps_summary_generation_and_storage() {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests.first().and_then(|request| request.max_tokens),
-        Some(500)
+        None
     );
     assert_eq!(result.text.len(), config.summary_max_bytes());
 }

@@ -126,3 +126,26 @@ fn unknown_window_uses_the_transport_ceiling() {
     let cfg = CompactionConfig::from_context_window(0);
     assert_eq!(cfg.summarizer_input_max_bytes(), SUMMARIZER_INPUT_MAX_BYTES);
 }
+
+#[test]
+fn post_turn_threshold_uses_background_headroom_on_large_windows() {
+    let medium = CompactionConfig {
+        context_window: 100_000,
+        reserve_tokens: 10_000,
+        ..CompactionConfig::from_context_window(100_000)
+    };
+    assert_eq!(medium.post_turn_trigger_threshold(), 80_000);
+
+    let claude = CompactionConfig::from_context_config(&ContextConfig::from_model(
+        &ModelConfig::anthropic("claude-sonnet-4-20250514", "Claude Sonnet 4"),
+        ThinkingLevel::High,
+    ));
+    assert_eq!(claude.trigger_threshold(), 180_000);
+    assert_eq!(claude.post_turn_trigger_threshold(), 160_000);
+
+    let large = CompactionConfig::from_context_window(922_000);
+    assert_eq!(
+        large.post_turn_trigger_threshold(),
+        large.trigger_threshold() - evotengine::context::DEFAULT_BACKGROUND_COMPACTION_TOKENS
+    );
+}

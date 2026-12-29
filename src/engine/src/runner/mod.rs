@@ -28,6 +28,7 @@ pub use driver::agent_loop_continue;
 pub(crate) use driver::agent_loop_continue_with_state;
 pub(crate) use driver::agent_loop_with_state;
 pub(crate) use driver::LoopProgress;
+pub use driver::PostTurnCompaction;
 pub use hooks::StopHookContext;
 pub use hooks::StopHookFn;
 pub use inline_tool_call_guard::InlineToolCallGuard;

@@ -15,19 +15,25 @@ use super::types::*;
 use crate::context::tokens::total_tokens;
 use crate::types::AgentMessage;
 
-/// Where in the run a compaction check happens. Run end may summarize earlier
-/// (`post_turn_trigger_threshold`) because nobody is waiting on the reply.
+/// Where in the run a compaction check happens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checkpoint {
+    /// Before a prompt/resume or between tool turns: compact at `trigger_threshold()`.
     MidRun,
+    /// End of a standalone run: compact proactively at `post_turn_trigger_threshold()`.
     RunEnd,
+    /// End of a host-managed run whose proactive threshold compaction executes
+    /// out-of-band in the background: only run synchronous compact-and-retry
+    /// recovery (overflow / refusal), never non-retry threshold compaction.
+    RunEndRecoveryOnly,
 }
 
 impl Checkpoint {
-    fn summary_threshold(self, config: &CompactionConfig) -> usize {
+    fn summary_threshold(self, config: &CompactionConfig) -> Option<usize> {
         match self {
-            Self::MidRun => config.trigger_threshold(),
-            Self::RunEnd => config.post_turn_trigger_threshold(),
+            Self::MidRun => Some(config.trigger_threshold()),
+            Self::RunEnd => Some(config.post_turn_trigger_threshold()),
+            Self::RunEndRecoveryOnly => None,
         }
     }
 }
@@ -154,16 +160,19 @@ impl CompactionController {
         match trigger::evaluate(&trigger_input, &self.config) {
             TriggerDecision::Skip => {
                 // Usage from another model is not a size for this context.
-                if usage.model == *current_model {
+                if let Some(threshold) = checkpoint
+                    .summary_threshold(&self.config)
+                    .filter(|_| usage.model == *current_model)
+                {
                     let context_tokens = trigger::calculate_context_tokens(usage);
-                    if context_tokens >= checkpoint.summary_threshold(&self.config) {
+                    if context_tokens >= threshold {
                         return self
                             .threshold_compact(
                                 messages,
                                 context_tokens,
                                 current_model,
                                 contexts,
-                                checkpoint,
+                                threshold,
                                 cancel,
                             )
                             .await;
@@ -176,6 +185,9 @@ impl CompactionController {
                 context_tokens,
                 will_retry,
             } => {
+                if !will_retry && checkpoint == Checkpoint::RunEndRecoveryOnly {
+                    return CompactionResponse::skip();
+                }
                 if will_retry
                     && matches!(
                         messages.last(),
@@ -300,12 +312,15 @@ impl CompactionController {
             },
 
             TriggerDecision::Threshold { context_tokens } => {
+                let Some(threshold) = checkpoint.summary_threshold(&self.config) else {
+                    return CompactionResponse::skip();
+                };
                 self.threshold_compact(
                     messages,
                     context_tokens,
                     current_model,
                     contexts,
-                    checkpoint,
+                    threshold,
                     cancel,
                 )
                 .await
@@ -346,7 +361,10 @@ impl CompactionController {
         if self.config.context_window == 0 {
             return CompactionResponse::skip();
         }
-        if estimated_tokens < checkpoint.summary_threshold(&self.config) {
+        let Some(threshold) = checkpoint.summary_threshold(&self.config) else {
+            return CompactionResponse::skip();
+        };
+        if estimated_tokens < threshold {
             self.clear_suppression_for(current_model);
             return CompactionResponse::skip();
         }
@@ -355,7 +373,7 @@ impl CompactionController {
             estimated_tokens,
             current_model,
             contexts,
-            checkpoint,
+            threshold,
             cancel,
         )
         .await
@@ -489,12 +507,12 @@ impl CompactionController {
         context_tokens: usize,
         current_model: &ModelId,
         contexts: SummaryContexts<'_>,
-        checkpoint: Checkpoint,
+        threshold: usize,
         cancel: CancellationToken,
     ) -> CompactionResponse {
         let key = ThresholdKey {
             model: current_model.clone(),
-            threshold: checkpoint.summary_threshold(&self.config),
+            threshold,
         };
         if self.threshold_suppression.as_ref() == Some(&key) {
             tracing::debug!(
@@ -582,14 +600,7 @@ impl CompactionController {
     }
 
     fn find_context_summary_index(&self, messages: &[AgentMessage]) -> Option<usize> {
-        self.state
-            .context_summary_message
-            .as_deref()
-            .and_then(|summary| {
-                messages
-                    .iter()
-                    .position(|message| is_exact_user_text(message, summary))
-            })
+        super::memory::recorded_summary_index(messages, Some(&self.state))
     }
 
     /// Fallback cut point (in post-summary-removal coordinates) when refusal
@@ -693,13 +704,6 @@ impl CompactionController {
             }
         }
     }
-}
-
-fn is_exact_user_text(message: &AgentMessage, expected: &str) -> bool {
-    let AgentMessage::Llm(crate::types::Message::User { content, .. }) = message else {
-        return false;
-    };
-    matches!(content.as_slice(), [crate::types::Content::Text { text }] if text == expected)
 }
 
 fn restore_removed_summary(

@@ -121,6 +121,7 @@ impl Agent {
             yield_before_request: self.yield_before_request.clone(),
             check_context: matches!(&kind, RunKind::Continue),
             stop_hooks: Vec::new(),
+            post_turn_compaction: self.post_turn_compaction,
         };
 
         let handle = tokio::spawn(async move {

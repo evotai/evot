@@ -1,10 +1,23 @@
 //! Trigger — decides whether compaction should run and why.
 
 use super::config::CompactionConfig;
+use super::types::CompactionState;
 use super::types::ModelId;
 use super::types::TriggerDecision;
 use super::types::UsageSnapshot;
+use crate::context::tokens::total_tokens;
+use crate::context::window::usage_is_plausible;
+use crate::types::AgentMessage;
+use crate::types::Message;
 use crate::types::StopReason;
+
+/// Eligibility of a settled message history for out-of-band background
+/// pre-compaction after a run completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundTrigger {
+    pub context_tokens: usize,
+    pub above_blocking_threshold: bool,
+}
 
 /// Input for trigger evaluation, collected from the agent loop.
 #[derive(Debug, Clone)]
@@ -128,6 +141,64 @@ pub fn context_tokens(usage: &UsageSnapshot) -> usize {
     } else {
         usage.input + usage.cache_read + usage.cache_write + usage.output
     }
+}
+
+/// Evaluate whether a settled conversation should start proactive background
+/// pre-compaction once the foreground run finishes.
+pub fn evaluate_background(
+    messages: &[AgentMessage],
+    prev_state: Option<&CompactionState>,
+    current_model: &ModelId,
+    request_overhead_tokens: usize,
+    config: &CompactionConfig,
+) -> Option<BackgroundTrigger> {
+    if config.context_window == 0 {
+        return None;
+    }
+    let (reported_tokens, model, provider, timestamp) =
+        messages.iter().rev().find_map(|msg| match msg {
+            AgentMessage::Llm(Message::Assistant {
+                usage,
+                stop_reason,
+                model,
+                provider,
+                timestamp,
+                ..
+            }) if !matches!(stop_reason, StopReason::Error | StopReason::Aborted) => Some((
+                usage.context_tokens() as usize,
+                model.as_str(),
+                provider.as_str(),
+                *timestamp,
+            )),
+            _ => None,
+        })?;
+
+    if prev_state
+        .is_some_and(|state| state.timestamp > 0 && timestamp > 0 && timestamp <= state.timestamp)
+    {
+        return None;
+    }
+    if (!model.is_empty() && model != current_model.model)
+        || (!provider.is_empty() && provider != current_model.provider)
+    {
+        return None;
+    }
+
+    let local_estimate = total_tokens(messages).saturating_add(request_overhead_tokens);
+    // Allow generous tool-schema margin when validating reported usage in a
+    // host context that estimates system prompt tokens without serializing tools.
+    let context_tokens = if reported_tokens > 0
+        && usage_is_plausible(reported_tokens, local_estimate.saturating_add(32_000))
+    {
+        reported_tokens
+    } else {
+        local_estimate
+    };
+
+    (context_tokens >= config.post_turn_trigger_threshold()).then(|| BackgroundTrigger {
+        context_tokens,
+        above_blocking_threshold: context_tokens >= config.trigger_threshold(),
+    })
 }
 
 /// Match provider error messages that indicate context overflow.

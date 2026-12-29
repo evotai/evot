@@ -39,6 +39,17 @@ use crate::event::AgentEvent;
 use crate::time::now_ms;
 use crate::types::*;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum PostTurnCompaction {
+    /// Standalone engine default: run proactive 80% compaction synchronously
+    /// before emitting `AgentEnd`.
+    #[default]
+    Inline,
+    /// Host executes proactive post-turn compaction asynchronously in the
+    /// background after `RunFinished`; only `will_retry` recovery runs inline.
+    Background,
+}
+
 #[derive(Default)]
 pub(crate) struct LoopProgress {
     pub(crate) turn_offset: usize,
@@ -49,6 +60,7 @@ pub(crate) struct LoopProgress {
     pub(crate) yield_before_request: tokio_util::sync::CancellationToken,
     pub(crate) check_context: bool,
     pub(crate) stop_hooks: Vec<StopHookFn>,
+    pub(crate) post_turn_compaction: PostTurnCompaction,
 }
 
 pub(crate) struct AgentLoopOutcome {
@@ -209,6 +221,7 @@ async fn run_loop(
         yield_before_request,
         check_context,
         stop_hooks,
+        post_turn_compaction,
     } = progress;
     let mut step_seq = initial_step_seq.unwrap_or(context.messages.len() as u64);
     if let Some(manager) = process_manager.as_ref() {
@@ -868,6 +881,10 @@ async fn run_loop(
         if yield_before_request.is_cancelled() {
             break; // No further work: keep the selection without another answer.
         }
+        let run_end_phase = match post_turn_compaction {
+            PostTurnCompaction::Inline => CompactionCheckPhase::RunEnd,
+            PostTurnCompaction::Background => CompactionCheckPhase::RunEndRecoveryOnly,
+        };
         let should_retry = check_compaction(
             &mut compaction_controller,
             &mut context_tracker,
@@ -882,7 +899,7 @@ async fn run_loop(
                     tools: &tool_defs,
                     prompt_cache_key: context.prompt_cache_key.as_deref(),
                 },
-                phase: CompactionCheckPhase::RunEnd,
+                phase: run_end_phase,
             },
             cancel.clone(),
             tx,

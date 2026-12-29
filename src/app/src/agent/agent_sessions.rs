@@ -32,6 +32,7 @@ impl Agent {
             active_runs: _,
             session_lifecycle_gates: _,
             wake_tasks: _,
+            bg_compactor: _,
             background_wake_handler: _,
         } = self.as_ref();
 
@@ -48,6 +49,7 @@ impl Agent {
             active_runs: Arc::new(RunRegistry::default()),
             session_lifecycle_gates: SessionGates::new(),
             wake_tasks: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            bg_compactor: Arc::new(crate::session::compact::background::BackgroundCompactor::new()),
             background_wake_handler: Arc::new(RwLock::new(None)),
         });
         Ok(ForkedAgent {
@@ -74,6 +76,7 @@ impl Agent {
     pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
         let _lifecycle = self.session_lifecycle_gate(session_id).lock().await;
         self.abort_run_and_wait_for_completion(session_id).await?;
+        self.bg_compactor.cancel_and_reset(session_id).await;
         self.assembler.processes.retire(session_id).await;
         self.storage.delete_session(session_id).await
     }
@@ -120,6 +123,7 @@ impl Agent {
                 "cannot fork while the session is running".into(),
             ));
         }
+        self.bg_compactor.cancel_and_wait(source_id).await;
         self.session_service().fork(source_id, title).await
     }
 

@@ -392,6 +392,51 @@ impl Config {
         Ok(llm)
     }
 
+    /// Resolve an optional fast dedicated compaction model for `active`.
+    ///
+    /// Precedence:
+    /// 1. Explicit `EVOT_COMPACTION_MODEL` (`"provider:model"` or `"model"`),
+    ///    when configured and currently servable.
+    /// 2. `"evot-fast"` on the same cloud provider when the live cloud catalog
+    ///    publishes it alongside `active`.
+    ///
+    /// Returns `None` when no distinct fast model is available; callers keep
+    /// `active` as the fallback model whenever `Some` is returned.
+    pub fn compaction_llm_for(&self, active: &LlmConfig) -> Option<LlmConfig> {
+        let candidate = if let Some(spec) = std::env::var("EVOT_COMPACTION_MODEL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            match self.resolve_model_spec(&spec) {
+                Ok((provider, Some(model))) if self.serves(&provider, &model) => {
+                    self.build_llm(&provider, Some(model)).ok()
+                }
+                _ if self.serves(&active.provider, &spec) => {
+                    self.build_llm(&active.provider, Some(spec)).ok()
+                }
+                _ => None,
+            }
+        } else if self.cloud_providers.contains(&active.provider)
+            && active.model != "evot-fast"
+            && self.serves(&active.provider, "evot-fast")
+        {
+            self.build_llm(&active.provider, Some("evot-fast".to_string()))
+                .ok()
+        } else {
+            None
+        };
+
+        let mut fast = candidate?;
+        if fast.provider == active.provider && fast.model == active.model {
+            return None;
+        }
+        fast.thinking_level = fast
+            .model_config
+            .effective_thinking_level(evot_engine::ThinkingLevel::Off);
+        Some(fast)
+    }
+
     /// Build an LlmConfig for a given provider name and optional model override.
     pub fn build_llm(
         &self,

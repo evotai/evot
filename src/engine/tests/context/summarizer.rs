@@ -126,6 +126,39 @@ fn serialize_messages_formats_tool_calls() {
 }
 
 #[test]
+fn serialize_messages_truncates_large_tool_call_arguments() {
+    let payload = format!("{}中文补丁TAIL_MARKER", "x".repeat(6_000));
+    let msg = AgentMessage::Llm(Message::Assistant {
+        content: vec![Content::ToolCall {
+            id: "c_write".into(),
+            name: "write".into(),
+            arguments: serde_json::json!({
+                "path": "/src/huge_module.rs",
+                "content": payload,
+            }),
+            metadata: None,
+        }],
+        stop_reason: StopReason::ToolUse,
+        model: "test".into(),
+        provider: "test".into(),
+        usage: Usage::default(),
+        timestamp: 0,
+        error_message: None,
+        response_id: None,
+    });
+    let text = serialize::serialize_messages(&[msg]);
+    assert!(text.contains("write("));
+    assert!(text.contains("/src/huge_module.rs"));
+    assert!(text.contains("TAIL_MARKER"));
+    assert!(text.contains("characters truncated"));
+    assert!(
+        text.len() < 2_500,
+        "serialized tool call was {} bytes",
+        text.len()
+    );
+}
+
+#[test]
 fn serialize_messages_truncates_long_tool_results() {
     let long_content = "x".repeat(5000);
     let messages = vec![tool_result_msg("c1", &long_content)];
@@ -636,7 +669,7 @@ async fn llm_summarize_bounds_complete_prompts() {
 }
 
 #[tokio::test]
-async fn llm_summarize_merges_turn_prefix_with_halved_budget() {
+async fn llm_summarize_merges_turn_prefix_without_artificial_output_cap() {
     let mut input = base_input("[User]: big request");
     input.turn_prefix = Some("[User]: prefix of the split turn".into());
     let (result, captured) = summarize_capturing(input, 4096, vec![
@@ -655,14 +688,12 @@ async fn llm_summarize_merges_turn_prefix_with_halved_budget() {
     let requests = captured.lock();
     assert_eq!(requests.len(), 2, "split turn issues two LLM calls");
     assert_eq!(
-        requests[0].max_tokens,
-        Some(4096),
-        "main budget uses the configured summary reserve"
+        requests[0].max_tokens, None,
+        "summary requests must not impose a low fixed max_tokens cap"
     );
     assert_eq!(
-        requests[1].max_tokens,
-        Some(2048),
-        "prefix budget is 50% of reserve"
+        requests[1].max_tokens, None,
+        "prefix requests must not impose a halved fixed max_tokens cap"
     );
 }
 
@@ -687,7 +718,7 @@ async fn llm_summarize_split_turn_without_history_skips_main_request() {
         1,
         "empty history must not issue a main call"
     );
-    assert_eq!(requests[0].max_tokens, Some(8192));
+    assert_eq!(requests[0].max_tokens, None);
 }
 
 #[tokio::test]
@@ -750,6 +781,8 @@ fn summary_prompts_ask_for_a_short_merged_handoff() {
         assert!(text.contains("## 6. Next Steps"));
         assert!(text.contains("## 7. Commitments & Constraints"));
         assert!(text.contains("Be concise but complete"));
+        assert!(text.contains("Target under 800 words"));
+        assert!(text.contains("search_transcript"));
         assert!(!text.contains("Play-by-Play"));
     }
     assert!(update.contains("merging rather than appending"));
@@ -844,4 +877,116 @@ async fn llm_summarize_requests_disable_prompt_caching() {
     let requests = captured.lock();
     assert!(!requests[0].cache_config.enabled);
     assert_eq!(requests[0].cache_config.strategy, CacheStrategy::Disabled);
+}
+
+#[tokio::test]
+async fn llm_summarize_rejects_length_truncated_output() {
+    let (result, captured) = summarize_capturing(base_input("[User]: fix the bug"), 4096, vec![
+        Reply::length("<summary>\n## 1. Task Overview\ntruncated mid-way"),
+        Reply::text("must not retry validation when already at model output limit"),
+    ])
+    .await;
+    match result {
+        Err(SummarizerError::Failed(msg)) => assert!(msg.contains("truncated"), "{msg}"),
+        other => panic!("expected length-truncation failure, got {other:?}"),
+    }
+    assert_eq!(captured.lock().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn llm_summarize_runs_split_turn_requests_concurrently() {
+    let delay = std::time::Duration::from_secs(5);
+    let provider =
+        evotengine::provider::mock::fn_provider(move |config, _tx, _cancel| async move {
+            tokio::time::sleep(delay).await;
+            let label = match config.messages.first() {
+            Some(Message::User { content, .. })
+                if content.iter().any(|c| {
+                    matches!(c, Content::Text { text } if text.contains("PREFIX of a turn"))
+                }) =>
+            {
+                "PREFIX_DONE"
+            }
+            _ => "HISTORY_DONE",
+        };
+            Ok(evotengine::provider::StreamOutcome::complete(
+                Message::Assistant {
+                    content: vec![Content::Text {
+                        text: label.to_string(),
+                    }],
+                    stop_reason: StopReason::Stop,
+                    model: "test".into(),
+                    provider: "test".into(),
+                    usage: Usage::default(),
+                    timestamp: 0,
+                    error_message: None,
+                    response_id: None,
+                },
+            ))
+        });
+    let ctx = SummarizerContext {
+        provider,
+        model: "test".into(),
+        api_key: "key".into(),
+        thinking_level: ThinkingLevel::Off,
+        system_prompt: String::new(),
+        tools: vec![],
+        max_tokens: None,
+        cache_config: CacheConfig::default(),
+        prompt_cache_key: None,
+        model_config: None,
+    };
+    let mut input = base_input("[User]: history turn");
+    input.turn_prefix = Some("[User]: split prefix".into());
+    let started = tokio::time::Instant::now();
+    let output = match llm::summarize(input, &ctx, 4096, CancellationToken::new()).await {
+        Ok(output) => output,
+        Err(error) => panic!("expected concurrent split summary: {error:?}"),
+    };
+    assert_eq!(
+        started.elapsed(),
+        delay,
+        "two 5s split-turn calls should complete concurrently in 5s, not 10s"
+    );
+    assert!(output.summary.contains("HISTORY_DONE"));
+    assert!(output.summary.contains("PREFIX_DONE"));
+}
+
+#[tokio::test]
+async fn llm_summarize_avoids_upward_reasoning_clamp_on_off_high_models() {
+    let model_config =
+        evotengine::provider::ModelConfig::resolve(evotengine::provider::ResolveModelRequest {
+            protocol: evotengine::provider::ApiProtocol::AnthropicMessages,
+            provider: "deepseek".into(),
+            model_id: "deepseek-v4-pro".into(),
+            base_url: "https://api.deepseek.com/anthropic".into(),
+            headers: Default::default(),
+            compat: None,
+            route_capabilities: Default::default(),
+            overrides: Default::default(),
+        });
+    let provider = Arc::new(RecordingProvider::new(vec![Reply::text("summary")]));
+    let captured = provider.captured();
+    let ctx = SummarizerContext {
+        provider,
+        model: "deepseek-v4-pro".into(),
+        api_key: "key".into(),
+        thinking_level: ThinkingLevel::High,
+        system_prompt: String::new(),
+        tools: vec![],
+        max_tokens: None,
+        cache_config: CacheConfig::default(),
+        prompt_cache_key: None,
+        model_config: Some(model_config),
+    };
+    let result = llm::summarize(
+        base_input("[User]: summarize"),
+        &ctx,
+        4096,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result.is_ok());
+    let requests = captured.lock();
+    assert_eq!(requests[0].thinking_level, ThinkingLevel::Off);
 }

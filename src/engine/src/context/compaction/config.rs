@@ -99,6 +99,10 @@ pub struct CompactionConfig {
 /// user is not waiting at run end, so compacting there hides the summary
 /// latency that a pre-prompt compaction would put in front of the next reply.
 pub const POST_TURN_TRIGGER_PERCENT: usize = 80;
+/// Headroom below `trigger_threshold()` where proactive background compaction
+/// arms (matching pi's `DEFAULT_BACKGROUND_TOKENS`). Prevents large-window
+/// models (500k–1M) from compacting hundreds of thousands of tokens early.
+pub const DEFAULT_BACKGROUND_COMPACTION_TOKENS: usize = 32_768;
 /// Tokens reserved for output + system prompt + tool defs. This is a fixed
 /// fallback for models without an explicit profile threshold.
 pub const DEFAULT_RESERVE_TOKENS: usize = 16_384;
@@ -202,8 +206,15 @@ impl CompactionConfig {
 
     /// Summary threshold applied when a run has finished: never above the
     /// mid-run threshold, so an explicit `trigger_tokens` stays authoritative.
+    /// On large windows, stays within `DEFAULT_BACKGROUND_COMPACTION_TOKENS` of
+    /// `trigger_threshold()` so 500k–1M models keep their warm prompt cache
+    /// instead of compacting 150k+ tokens early.
     pub fn post_turn_trigger_threshold(&self) -> usize {
-        (self.context_window / 100 * POST_TURN_TRIGGER_PERCENT).min(self.trigger_threshold())
+        let floor =
+            (self.context_window / 100 * POST_TURN_TRIGGER_PERCENT).min(self.trigger_threshold());
+        self.trigger_threshold()
+            .saturating_sub(DEFAULT_BACKGROUND_COMPACTION_TOKENS)
+            .max(floor)
     }
 
     /// Token threshold that triggers compaction.

@@ -24,7 +24,8 @@ pub(super) struct AgentTurnFactory {
     pub live_thinking: bool,
     /// Selection replaced by the latest model switch, for compaction.
     pub previous_llm: Option<LlmConfig>,
-    pub model_catalog: Option<Arc<Config>>,
+    pub catalog: Arc<Config>,
+    pub allow_model_handoff: bool,
     pub host_tools: Option<HostTools>,
     /// Run-scoped tools attached by a prepared command.
     pub extra_tools: Vec<Arc<dyn evot_engine::AgentTool>>,
@@ -62,11 +63,8 @@ impl TurnFactory for AgentTurnFactory {
                 Some(messages),
             ),
         };
-        let handoff = self
-            .model_catalog
-            .as_ref()
-            .filter(|_| allow_handoff)
-            .map(|config| Arc::new(ModelHandoff::new(config.clone(), &llm)));
+        let handoff = (self.allow_model_handoff && allow_handoff)
+            .then(|| Arc::new(ModelHandoff::new(self.catalog.clone(), &llm)));
         let mut extra_tools = self.extra_tools.clone();
         if let Some(tool) = &handoff {
             extra_tools.push(tool.clone());
@@ -89,6 +87,9 @@ impl TurnFactory for AgentTurnFactory {
                 resume,
             )
             .await?;
+        if turn.options.compaction_llm.is_none() {
+            turn.options.compaction_llm = self.catalog.compaction_llm_for(&llm);
+        }
         if let Some(messages) = submitted_messages {
             turn.resume = false;
             turn.submitted_messages = Some(messages);

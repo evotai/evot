@@ -53,32 +53,17 @@ pub(super) fn build_engine(
     let context_config =
         evot_engine::context::ContextConfig::from_model(&model_config, options.thinking_level);
     // Every transport, injected or built, goes through the privacy boundary.
-    let transport = |protocol: &Protocol| match &options.provider_override {
-        Some(provider) => crate::agent::models::transport::overridden(provider.clone()),
-        None => crate::agent::models::transport::for_protocol(protocol),
-    };
     let provider = crate::agent::models::transport::for_run(
         &options.protocol,
         options.provider_override.clone(),
     );
-    let compaction_context = options.compaction_llm.map(|previous| {
-        let provider = transport(&previous.protocol);
-        evot_engine::context::SummarizerContext {
-            provider: crate::auth::recovery::with_recovery(
-                provider,
-                &previous.provider,
-                &previous.model_config,
-            ),
-            model: previous.model,
-            api_key: previous.api_key,
-            thinking_level: previous.thinking_level,
-            system_prompt: options.system_prompt.clone(),
-            tools: vec![],
-            max_tokens: None,
-            cache_config: evot_engine::types::CacheConfig::default(),
-            prompt_cache_key: options.prompt_cache_key.clone(),
-            model_config: Some(previous.model_config),
-        }
+    let compaction_context = options.compaction_llm.as_ref().map(|compaction_llm| {
+        crate::agent::models::transport::summarizer_context(
+            compaction_llm,
+            options.provider_override.clone(),
+            options.system_prompt.clone(),
+            options.prompt_cache_key.clone(),
+        )
     });
     let provider_agent = evot_engine::Agent::new(crate::auth::recovery::with_recovery(
         provider,
@@ -99,6 +84,7 @@ pub(super) fn build_engine(
         .with_thinking(options.thinking_level)
         .with_compaction_state_opt(options.compaction_state)
         .with_compaction_context(compaction_context)
+        .with_post_turn_compaction(evot_engine::PostTurnCompaction::Background)
         .with_prompt_cache_key_opt(options.prompt_cache_key)
         .with_initial_step_seq(options.initial_step_seq)
         .with_spill_opt(

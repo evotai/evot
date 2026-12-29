@@ -44,6 +44,8 @@ pub struct Agent {
     pub(super) session_lifecycle_gates: SessionGates,
     /// Per-session cancellation tokens for armed backend idle wake waiters.
     pub(super) wake_tasks: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Out-of-band background pre-compaction supervisor.
+    pub(super) bg_compactor: Arc<crate::session::compact::background::BackgroundCompactor>,
     /// Optional subscriber invoked when the backend wakes an idle session.
     pub(super) background_wake_handler: Arc<RwLock<Option<BackgroundWakeHandler>>>,
 }
@@ -53,6 +55,7 @@ impl Drop for Agent {
         for (_, cancel) in self.wake_tasks.lock().drain() {
             cancel.cancel();
         }
+        self.bg_compactor.cancel_all();
     }
 }
 
@@ -113,6 +116,7 @@ impl Agent {
             active_runs: Arc::new(RunRegistry::default()),
             session_lifecycle_gates: SessionGates::new(),
             wake_tasks: Arc::new(Mutex::new(HashMap::new())),
+            bg_compactor: Arc::new(crate::session::compact::background::BackgroundCompactor::new()),
             background_wake_handler: Arc::new(RwLock::new(None)),
         })
     }

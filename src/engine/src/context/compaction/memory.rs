@@ -2,10 +2,84 @@
 //! compactions (file ops, environment facts, completed requests), read from
 //! the messages a compaction evicts.
 
+use super::config::append_auxiliary_context;
+use super::config::combine_auxiliary_sections;
+use super::config::compact_summary_text;
+use super::config::truncate_summary;
+use super::config::CompactionConfig;
 use super::types::CompactionState;
 use super::types::FileOps;
 use crate::time::now_ms;
 use crate::types::*;
+
+/// Finalized summary text and cumulative cross-compaction state, shared by the
+/// in-memory engine executor and session-level compaction orchestrators.
+pub struct AssembledCompaction {
+    pub rendered_summary: String,
+    pub context_summary_text: String,
+    pub state: CompactionState,
+}
+
+/// Locate the previously-injected compaction summary user message in `messages`
+/// so follow-up compactions feed the prior summary once via `previous_summary`.
+pub fn recorded_summary_index(
+    messages: &[AgentMessage],
+    prev_state: Option<&CompactionState>,
+) -> Option<usize> {
+    let expected = prev_state?.context_summary_message.as_deref()?;
+    messages
+        .iter()
+        .position(|message| exact_user_text(message) == Some(expected))
+}
+
+/// Extract plain text when `message` is a single-block user text message.
+pub fn exact_user_text(message: &AgentMessage) -> Option<&str> {
+    let AgentMessage::Llm(Message::User { content, .. }) = message else {
+        return None;
+    };
+    match content.as_slice() {
+        [Content::Text { text }] => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// Build cumulative `CompactionState`, merge auxiliary sections (including
+/// `# User Objectives (Verbatim)` when `include_verbatim_objectives` is true),
+/// and frame the context summary message.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_compacted_state(
+    evicted: &[AgentMessage],
+    split_prefix: Option<&[AgentMessage]>,
+    prev_state: Option<&CompactionState>,
+    extra_file_ops: Option<&FileOps>,
+    plain_summary: String,
+    auxiliary_context: Option<String>,
+    include_verbatim_objectives: bool,
+    config: &CompactionConfig,
+) -> AssembledCompaction {
+    let mut state = build_state(evicted, split_prefix, prev_state);
+    if let Some(extra) = extra_file_ops {
+        state.file_ops.read.extend(extra.read.iter().cloned());
+        state.file_ops.written.extend(extra.written.iter().cloned());
+        state.file_ops.edited.extend(extra.edited.iter().cloned());
+    }
+    let verbatim_objectives = include_verbatim_objectives
+        .then(|| format_user_objectives_snapshot(&state))
+        .flatten();
+    let combined_aux = combine_auxiliary_sections([verbatim_objectives, auxiliary_context]);
+    let rendered_summary = truncate_summary(
+        &append_auxiliary_context(&plain_summary, combined_aux.as_deref()),
+        config.summary_max_bytes(),
+    );
+    let context_summary_text = compact_summary_text(&rendered_summary);
+    state.last_summary = Some(plain_summary);
+    state.context_summary_message = Some(context_summary_text.clone());
+    AssembledCompaction {
+        rendered_summary,
+        context_summary_text,
+        state,
+    }
+}
 
 /// Build the cumulative state from evicted messages + previous state.
 pub fn build_state(

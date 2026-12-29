@@ -12,6 +12,11 @@ use crate::types::*;
 const SUMMARIZER_OMISSION_MARKER: &str = "[... middle messages omitted for summarization ...]";
 /// Max chars per tool result in detailed serialized output (prevents bloat).
 const TOOL_RESULT_MAX_CHARS: usize = 2000;
+/// Max bytes per serialized tool-call argument JSON in detailed output.
+/// Prevents large `write`/`edit` payloads from stuffing raw source code up to
+/// the 512 KiB summarizer ceiling while `<read-files>` / `<modified-files>`
+/// already preserve exact paths.
+const TOOL_CALL_ARGS_MAX_CHARS: usize = 1500;
 
 /// Controls provider-specific/tool-heavy message rendering. The abbreviated
 /// form is used only after a summarizer context-limit failure.
@@ -139,7 +144,10 @@ fn serialize_message_parts(
                             if options.abbreviate_tools {
                                 tool_calls.push(name.clone());
                             } else {
-                                let args_str = arguments.to_string();
+                                let args_str = truncate_for_summary(
+                                    &arguments.to_string(),
+                                    TOOL_CALL_ARGS_MAX_CHARS,
+                                );
                                 tool_calls.push(format!("{name}({args_str})"));
                             }
                         }

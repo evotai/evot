@@ -82,6 +82,9 @@ pub(super) enum CompactionCheckPhase {
     /// do.
     ToolTurn,
     RunEnd,
+    /// Host runs proactive post-turn compaction in the background after
+    /// `RunFinished`; only synchronous `will_retry` recovery runs inline.
+    RunEndRecoveryOnly,
 }
 
 pub(super) struct CompactionCheckInput<'a> {
@@ -114,12 +117,13 @@ pub(super) async fn check_compaction(
         request_shape,
         phase,
     } = input;
-    if phase == CompactionCheckPhase::RunEnd
-        && matches!(assistant_message, Message::Assistant {
-            stop_reason: StopReason::Aborted,
-            ..
-        })
-    {
+    if matches!(
+        phase,
+        CompactionCheckPhase::RunEnd | CompactionCheckPhase::RunEndRecoveryOnly
+    ) && matches!(assistant_message, Message::Assistant {
+        stop_reason: StopReason::Aborted,
+        ..
+    }) {
         return false;
     }
 
@@ -137,8 +141,10 @@ pub(super) async fn check_compaction(
     // would emit a spurious recovery failure before the new prompt is even sent.
     // Still let the anchored-estimate path below size the history for the
     // selected model's context window.
-    if phase != CompactionCheckPhase::RunEnd
-        && usage.stop_reason == StopReason::Error
+    if !matches!(
+        phase,
+        CompactionCheckPhase::RunEnd | CompactionCheckPhase::RunEndRecoveryOnly
+    ) && usage.stop_reason == StopReason::Error
         && usage
             .error_message
             .as_deref()
@@ -185,6 +191,7 @@ pub(super) async fn check_compaction(
     // takes over.
     let checkpoint = match phase {
         CompactionCheckPhase::RunEnd => Checkpoint::RunEnd,
+        CompactionCheckPhase::RunEndRecoveryOnly => Checkpoint::RunEndRecoveryOnly,
         CompactionCheckPhase::BeforePrompt
         | CompactionCheckPhase::BeforeResume
         | CompactionCheckPhase::ToolTurn => Checkpoint::MidRun,
