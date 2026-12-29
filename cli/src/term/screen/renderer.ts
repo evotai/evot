@@ -36,6 +36,22 @@ import { normalizeTerminalOutput, wrapTextWithAnsi, visibleWidth } from '../../u
 // --- Constants ---
 
 const MIN_RENDER_INTERVAL_MS = 16
+/**
+ * Upper bounds on physical lines and UTF-8 bytes replayed into terminal
+ * scrollback on a destructive `fullRender(true, ...)` (resize reflow, Ctrl+O,
+ * secret erase).
+ *
+ * Synchronized output (DEC mode 2026) enforces a ~1s safety timeout in
+ * xterm.js / VS Code Integrated Terminal, while `ptyHost` flow-controls heavy
+ * truecolor diff output at ~700 KiB–1 MiB/s. Replaying 20,000 rows (10–25 MB)
+ * blows past that timeout after ~1s, flashing back to early session history
+ * and spending 20–30s crawling down to the latest conversation. Dual bounds of
+ * 2,500 lines (~100 screens of plain diagnostic history) and 512 KiB (limiting
+ * dense truecolor ANSI diffs) keep every destructive repaint inside one atomic
+ * frame; full history remains accessible in `Ctrl+S` and `/log`.
+ */
+export const DEFAULT_MAX_FULL_RENDER_LINES = 2_500
+export const DEFAULT_MAX_FULL_RENDER_BYTES = 512 * 1024
 const SYNC_START = '\x1b[?2026h'
 const SYNC_END = '\x1b[?2026l'
 const CLEAR_LINE = '\x1b[2K'
@@ -132,6 +148,10 @@ export interface TermRendererOptions {
   stdout?: NodeJS.WriteStream
   trace?: (entry: RendererTraceEntry) => void
   onDiagnostic?: (diagnostic: RendererDiagnostic) => void
+  /** Maximum physical lines replayed when `fullRender` clears screen and scrollback. */
+  maxFullRenderLines?: number
+  /** Maximum UTF-8 bytes replayed when `fullRender` clears screen and scrollback. */
+  maxFullRenderBytes?: number
 }
 
 // --- Renderer ---
@@ -140,6 +160,8 @@ export class TermRenderer {
   private stdout: NodeJS.WriteStream
   private trace: ((entry: RendererTraceEntry) => void) | null
   private onDiagnostic: ((diagnostic: RendererDiagnostic) => void) | null
+  private maxFullRenderLines: number
+  private maxFullRenderBytes: number
   private traceWrites: string[] | null = null
   private pendingTraceWrites: string[] = []
   private frameNumber = 0
@@ -184,6 +206,8 @@ export class TermRenderer {
     this.stdout = opts?.stdout ?? process.stdout
     this.trace = opts?.trace ?? null
     this.onDiagnostic = opts?.onDiagnostic ?? null
+    this.maxFullRenderLines = opts?.maxFullRenderLines ?? DEFAULT_MAX_FULL_RENDER_LINES
+    this.maxFullRenderBytes = opts?.maxFullRenderBytes ?? DEFAULT_MAX_FULL_RENDER_BYTES
   }
 
   // --- Accessors ---
@@ -194,6 +218,10 @@ export class TermRenderer {
 
   get termCols(): number {
     return safeDimension(this.stdout.columns, 80)
+  }
+
+  get viewportTop(): number {
+    return this.previousViewportTop
   }
 
   /** At this geometry the top of the last frame is no longer addressable. */
@@ -287,6 +315,44 @@ export class TermRenderer {
     if (this.destroyed) return
     this.scrollbackInvalidated = true
     this.requestRender()
+  }
+
+  /**
+   * Drop `droppedRows` from the already-painted logical frame starting at
+   * `preserveHeadRows` when an in-memory history trim removes old rows that
+   * already sit strictly above the physical viewport.
+   *
+   * Keeps logical coordinates aligned with the untouched physical viewport so
+   * trimming memory never triggers a destructive screen clear + history replay.
+   */
+  dropScrollbackPrefix(droppedRows: number, preserveHeadRows = 0): void {
+    const drop = Math.trunc(droppedRows)
+    const head = Math.max(0, Math.trunc(preserveHeadRows))
+    if (this.destroyed || drop <= 0 || this.previousLines.length === 0) return
+    if (head + drop > this.previousViewportTop || head + drop > this.previousLines.length) return
+    this.previousLines.splice(head, drop)
+    this.previousSourceLines.splice(head, drop)
+    this.previousViewportTop -= drop
+    this.hardwareCursorRow = Math.max(0, this.hardwareCursorRow - drop)
+    this.maxLinesRendered = Math.max(this.previousLines.length, this.maxLinesRendered - drop)
+    if (this.trailingEdgeAnchorLength > 0) {
+      this.trailingEdgeAnchorLength = Math.max(0, this.trailingEdgeAnchorLength - drop)
+    }
+    if (Number.isFinite(this.previousCommittedRows)) {
+      this.previousCommittedRows = Math.max(head, this.previousCommittedRows - drop)
+    }
+    if (this.invalidatedRows.size > 0) {
+      const shifted = new Set<number>()
+      for (const row of this.invalidatedRows) {
+        if (row < head) shifted.add(row)
+        else if (row >= head + drop) shifted.add(row - drop)
+      }
+      this.invalidatedRows = shifted
+    }
+    if (this.scrollbackStaleFrom !== null) {
+      if (this.scrollbackStaleFrom >= head + drop) this.scrollbackStaleFrom -= drop
+      else if (this.scrollbackStaleFrom >= head) this.scrollbackStaleFrom = head
+    }
   }
 
   requestRender(force = false): void {
@@ -616,8 +682,20 @@ export class TermRenderer {
       })
       let buffer = SYNC_START + HIDE_CURSOR
       if (clear) buffer += CLEAR_SCREEN_AND_SCROLLBACK
-      for (let i = 0; i < newLines.length; i++) {
-        if (i > 0) buffer += '\r\n'
+      let startRow = 0
+      if (clear && newLines.length > height) {
+        const minRow = Math.max(0, newLines.length - Math.max(height, this.maxFullRenderLines))
+        let bytes = 0
+        startRow = newLines.length
+        while (startRow > minRow) {
+          const nextBytes = bytes + Buffer.byteLength(newLines[startRow - 1]!) + 2
+          if (nextBytes > this.maxFullRenderBytes && newLines.length - startRow >= height) break
+          bytes = nextBytes
+          startRow--
+        }
+      }
+      for (let i = startRow; i < newLines.length; i++) {
+        if (i > startRow) buffer += '\r\n'
         buffer += newLines[i]
       }
       this.hardwareCursorRow = Math.max(0, newLines.length - 1)

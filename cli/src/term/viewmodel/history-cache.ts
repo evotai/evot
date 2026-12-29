@@ -35,6 +35,21 @@ export class HistoryRenderCache {
     this.dirty = true
   }
 
+  /** Number of source `OutputLine` items materialized in `lines`, or 0 when dirty. */
+  get syncedCount(): number {
+    return this.dirty ? 0 : this.count
+  }
+
+  /** Number of flattened physical rows currently cached, or 0 when dirty. */
+  get renderedRowCount(): number {
+    return this.dirty ? 0 : this.lines.length
+  }
+
+  /** True when the cache holds a clean render for `columns`. */
+  isCleanFor(columns: number): boolean {
+    return !this.dirty && this.columns === columns
+  }
+
   /**
    * Kind of the last committed line as buildOutputBlocks will see it. The live
    * partial message must be laid out with this same context, otherwise the

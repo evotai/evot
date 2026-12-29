@@ -525,6 +525,8 @@ export async function startRepl(opts: ReplOptions): Promise<void> {
       // An in-place edit (erasing a revealed secret) must reach scrollback too.
       renderer.invalidateScrollback()
     },
+    invalidateTrailingStatus: () => frames.invalidateTrailingStatus(),
+    onHistoryTrimmed: ({ view, droppedSourceLines }) => frames.handleHistoryTrim(view, droppedSourceLines),
   })
   const applyExternalTranscriptBatch = (batch: TranscriptSyncBatch) => {
     if (st.destroyed || st.sessionId !== batch.sessionId) return

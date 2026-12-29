@@ -164,6 +164,7 @@ export interface ReplState {
   committedBannerRows: number | null
   committedHistoryRows: number
   committedPrefixMayReshape: boolean
+  trailingStatusReplaced: boolean
   unmountSandboxPreview: (() => void) | null
   liveContentMaxHeight: number
   liveContentWidth: number
@@ -307,6 +308,7 @@ export function createReplState(model: string, cwd: string): ReplState {
     committedBannerRows: null,
     committedHistoryRows: 0,
     committedPrefixMayReshape: false,
+    trailingStatusReplaced: false,
     unmountSandboxPreview: null,
     liveContentMaxHeight: 0,
     liveContentWidth: 0,

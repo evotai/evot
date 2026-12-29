@@ -71,6 +71,8 @@ export interface FrameDeps {
 
 export interface FrameController {
   buildFrame(): RenderFrame
+  handleHistoryTrim(view: 'compact' | 'expanded', droppedSourceLines: number): void
+  invalidateTrailingStatus(): void
   refreshBannerData(): void
   resetHistoryCache(): void
 }
@@ -82,6 +84,54 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     deps.expandedHistoryCache.reset()
     // A rebuild can lay the same history out at a different height.
     st.committedPrefixMayReshape = true
+    st.trailingStatusReplaced = false
+  }
+
+  function invalidateTrailingStatus() {
+    deps.compactHistoryCache.reset()
+    deps.expandedHistoryCache.reset()
+    st.trailingStatusReplaced = true
+  }
+
+  function handleHistoryTrim(view: 'compact' | 'expanded', droppedSourceLines: number) {
+    const cache = view === 'expanded' ? deps.expandedHistoryCache : deps.compactHistoryCache
+    const list = view === 'expanded' ? deps.expandedLines : deps.compactLines
+    const isActiveView = st.expanded === (view === 'expanded')
+    const cols = deps.renderer.termCols
+
+    if (!isActiveView || !cache.isCleanFor(cols) || st.committedBannerRows === null) {
+      cache.reset()
+      return
+    }
+
+    const syncedBefore = cache.syncedCount
+    const oldPaintedRows = cache.renderedRowCount
+    cache.reset()
+
+    if (syncedBefore <= droppedSourceLines) {
+      st.committedHistoryRows = 0
+      return
+    }
+
+    // `list[0]` is the 1-line trim notice; `list[1 .. syncedBefore - droppedSourceLines]`
+    // are the surviving items that were already painted on the terminal.
+    const retainedSyncedCount = syncedBefore - droppedSourceLines + 1
+    const rebuiltPrefix = cache.sync(list.slice(0, retainedSyncedCount), cols)
+    const newPaintedRows = rebuiltPrefix.length
+    const droppedPhysicalRows = oldPaintedRows - newPaintedRows
+    st.committedHistoryRows = newPaintedRows
+    if (droppedPhysicalRows > 0) {
+      deps.renderer.dropScrollbackPrefix?.(droppedPhysicalRows, st.committedBannerRows)
+    }
+    if (st.commandWindowContentLines !== null && st.commandWindowContentWidth === cols && droppedPhysicalRows > 0) {
+      const start = st.committedBannerRows
+      if (start + droppedPhysicalRows <= st.commandWindowContentLines.length) {
+        st.commandWindowContentLines = [
+          ...st.commandWindowContentLines.slice(0, start),
+          ...st.commandWindowContentLines.slice(start + droppedPhysicalRows),
+        ]
+      }
+    }
   }
 
   function getPromptVM(nowMs: number): PromptVMInput {
@@ -225,9 +275,15 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     // The renderer cannot patch scrollback, so a prefix that shifts instead of
     // appending must be announced or it leaves a duplicated row and a lost one.
     if (st.committedBannerRows !== null) {
-      const shifted = bannerRows !== st.committedBannerRows
-        || cachedHistoryLines.length < st.committedHistoryRows
-        || (st.committedPrefixMayReshape && cachedHistoryLines.length !== st.committedHistoryRows)
+      const bannerShifted = bannerRows !== st.committedBannerRows
+      const historyShrunk = cachedHistoryLines.length < st.committedHistoryRows
+      const prefixReshaped = st.committedPrefixMayReshape && cachedHistoryLines.length !== st.committedHistoryRows
+      const viewportTop = deps.renderer.viewportTop ?? 0
+      const trailingStatusInViewport = st.trailingStatusReplaced
+        && !bannerShifted
+        && !st.committedPrefixMayReshape
+        && bannerRows + Math.max(0, Math.min(cachedHistoryLines.length, st.committedHistoryRows) - 1) >= viewportTop
+      const shifted = bannerShifted || (!trailingStatusInViewport && (historyShrunk || prefixReshaped))
       // A resize reflows the viewport without replaying history. Explicit
       // edits still take precedence, including an edit concurrent with resize.
       if (shifted && (!widthChanged || st.committedPrefixMayReshape)) deps.renderer.invalidateScrollback()
@@ -235,6 +291,7 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     st.committedBannerRows = bannerRows
     st.committedHistoryRows = cachedHistoryLines.length
     st.committedPrefixMayReshape = false
+    st.trailingStatusReplaced = false
 
     // 3. Ordered partial assistant message (thinking/text/tool calls). Markdown
     // prefixes can legitimately reparse into fewer rows as a fence/list/table
@@ -432,5 +489,5 @@ export function createFrameController(st: ReplState, deps: FrameDeps): FrameCont
     return frame
   }
 
-  return { buildFrame, refreshBannerData, resetHistoryCache }
+  return { buildFrame, handleHistoryTrim, invalidateTrailingStatus, refreshBannerData, resetHistoryCache }
 }

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { HistoryRenderCache } from '../../../src/term/viewmodel/history-cache.js'
 import { CURSOR_MARKER } from '../../../src/term/screen/render-frame.js'
-import { TermRenderer, type RendererTraceEntry } from '../../../src/term/screen/renderer.js'
+import { DEFAULT_MAX_FULL_RENDER_LINES, TermRenderer, type RendererTraceEntry } from '../../../src/term/screen/renderer.js'
 import { ScreenHarness } from '../../helpers/screen.js'
 
 async function paint(renderer: TermRenderer, screen: ScreenHarness): Promise<void> {
@@ -168,3 +168,104 @@ for (const concurrent of [false, true]) {
     }
   })
 }
+
+test('full redraw on a massive transcript caps replayed lines so DEC 2026 never floods xterm and keeps subsequent diffs aligned', async () => {
+  const screen = new ScreenHarness(80, 20)
+  const frames: RendererTraceEntry[] = []
+  const renderer = new TermRenderer({ stdout: screen.stdout, trace: frame => frames.push(frame) })
+  const cache = new HistoryRenderCache()
+  const source = Array.from({ length: 2000 }, (_, row) => ({
+    id: `long-${row}`,
+    kind: 'assistant' as const,
+    text: `Row ${row}: long line that wraps across narrow widths to force a full resize repaint when terminal width shrinks.`,
+  }))
+  let draft = 'hello'
+  let tail = 'latest-0'
+  renderer.init()
+  renderer.setRenderCallback(() => {
+    const history = cache.sync(source, renderer.termCols)
+    return {
+      lines: [...history, tail, `❯ ${draft}${CURSOR_MARKER}`, 'footer'],
+      committedRows: history.length,
+      pinToViewportBottom: true,
+      bottomAnchorStart: history.length,
+    }
+  })
+  try {
+    await paint(renderer, screen)
+    frames.length = 0
+
+    // Shrinking width forces a full_redraw (`width_change`) on a ~3,000+ physical-row transcript.
+    screen.resize(64, 20)
+    await paint(renderer, screen)
+
+    expect(frames.at(-1)!.branch).toBe('width_change')
+    const replayPayload = frames.at(-1)!.ansiWrites.join('')
+    expect(replayPayload).toContain('\x1b[3J')
+    expect(replayPayload).not.toContain('Row 0:')
+    expect(replayPayload).not.toContain('Row 500:')
+    expect(replayPayload).toContain('Row 1999:')
+    // Physical terminal buffer holds strictly the capped tail, not 4,000+ rows.
+    expect(screen.terminal.buffer.active.length).toBe(DEFAULT_MAX_FULL_RENDER_LINES)
+    expect(screen.rowOf(tail)).toBe(17)
+    expect(screen.rowOf(`❯ ${draft}`)).toBe(18)
+    expect(screen.rowOf('footer')).toBe(19)
+    expect(screen.terminal.buffer.active.cursorY).toBe(18)
+
+    // Subsequent differential edits and appends must still land on exact physical rows.
+    frames.length = 0
+    draft = 'hello world'
+    tail = 'latest-1'
+    source.push({ id: 'long-2000', kind: 'assistant', text: 'Appended after bounded replay.' })
+    await paint(renderer, screen)
+
+    expect(frames.at(-1)!.branch).toBe('differential_update')
+    expect(frames.at(-1)!.ansiWrites.join('')).not.toContain('\x1b[3J')
+    expect(screen.viewport().some(line => line.includes('Appended after bounded replay.'))).toBe(true)
+    expect(screen.rowOf(tail)).toBe(17)
+    expect(screen.rowOf(`❯ ${draft}`)).toBe(18)
+    expect(screen.rowOf('footer')).toBe(19)
+    expect(screen.terminal.buffer.active.cursorY).toBe(18)
+  } finally {
+    renderer.destroy()
+    screen.terminal.dispose()
+  }
+})
+
+test('fullRender also caps dense ANSI truecolor replay by byte budget while preserving cursor alignment', async () => {
+  const screen = new ScreenHarness(80, 20)
+  const frames: RendererTraceEntry[] = []
+  const renderer = new TermRenderer({
+    stdout: screen.stdout,
+    trace: frame => frames.push(frame),
+    maxFullRenderBytes: 32 * 1024,
+  })
+  const heavyAnsi = Array.from({ length: 40 }, (_, i) => `\x1b[38;2;${i};120;200m\x1b[48;2;20;30;40mW`).join('') + '\x1b[0m'
+  const lines = Array.from({ length: 600 }, (_, row) => `${heavyAnsi} Row-${row} wrap-tail-across-sixty-four-columns-boundary`)
+  let draft = 'ok'
+  renderer.init()
+  renderer.setRenderCallback(() => ({
+    lines: [...lines, `❯ ${draft}${CURSOR_MARKER}`, 'footer'],
+    committedRows: lines.length,
+    pinToViewportBottom: true,
+    bottomAnchorStart: lines.length,
+  }))
+  try {
+    await paint(renderer, screen)
+    frames.length = 0
+
+    screen.resize(64, 20)
+    await paint(renderer, screen)
+
+    const payload = frames.at(-1)!.ansiWrites.join('')
+    expect(Buffer.byteLength(payload)).toBeLessThan(40 * 1024)
+    expect(payload).not.toContain('Row-0 ')
+    expect(payload).toContain('Row-599 ')
+    expect(screen.rowOf(`❯ ${draft}`)).toBe(18)
+    expect(screen.rowOf('footer')).toBe(19)
+    expect(screen.terminal.buffer.active.cursorY).toBe(18)
+  } finally {
+    renderer.destroy()
+    screen.terminal.dispose()
+  }
+})

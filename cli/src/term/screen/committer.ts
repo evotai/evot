@@ -2,6 +2,11 @@ import { replaceOrPushStatusLine } from '../app/status-line.js'
 import type { OutputLine } from '../../render/output.js'
 import { buildOutputBlocks, blocksToLines } from '../viewmodel/index.js'
 
+export interface HistoryTrimEvent {
+  view: 'compact' | 'expanded'
+  droppedSourceLines: number
+}
+
 export interface CommitterDeps {
   compactLines: OutputLine[]
   expandedLines: OutputLine[]
@@ -12,6 +17,10 @@ export interface CommitterDeps {
   requestRender: () => void
   /** Called after an in-place edit, so the append-only render cache rebuilds. */
   invalidateHistory: () => void
+  /** Called when only the trailing status line was replaced in place. */
+  invalidateTrailingStatus?: () => void
+  /** Called when a view drops its oldest rows past `MAX_HISTORY_LINES`. */
+  onHistoryTrimmed?: (event: HistoryTrimEvent) => void
 }
 
 /**
@@ -36,8 +45,9 @@ export class Committer {
 
   /** Drop the oldest rows of any view past the bound; the render cache rebuilds. */
   private trim(): void {
-    let trimmed = false
-    for (const list of [this.deps.compactLines, this.deps.expandedLines]) {
+    let compactDrop = 0
+    let expandedDrop = 0
+    for (const [isCompact, list] of [[true, this.deps.compactLines], [false, this.deps.expandedLines]] as const) {
       if (list.length <= MAX_HISTORY_LINES) continue
       // An earlier notice sits at index 0 and goes with the dropped rows.
       const drop = list.length - MAX_HISTORY_LINES + TRIM_BATCH
@@ -46,9 +56,17 @@ export class Committer {
         kind: 'system',
         text: `… earlier output no longer kept on screen; the session log has it (/log)`,
       })
-      trimmed = true
+      if (isCompact) compactDrop = drop
+      else expandedDrop = drop
     }
-    if (trimmed) this.deps.invalidateHistory()
+    if (compactDrop === 0 && expandedDrop === 0) return
+    if (this.deps.onHistoryTrimmed) {
+      if (compactDrop > 0) this.deps.onHistoryTrimmed({ view: 'compact', droppedSourceLines: compactDrop })
+      if (expandedDrop > 0) this.deps.onHistoryTrimmed({ view: 'expanded', droppedSourceLines: expandedDrop })
+      return
+    }
+    const activeTrimmed = this.deps.isExpanded() ? expandedDrop > 0 : compactDrop > 0
+    if (activeTrimmed) this.deps.invalidateHistory()
   }
 
   /** Block layout only needs the line it follows, so history is never copied. */
@@ -96,7 +114,10 @@ export class Committer {
   commitStatus(line: OutputLine): boolean {
     const replaced = replaceOrPushStatusLine(this.deps.compactLines, line)
     replaceOrPushStatusLine(this.deps.expandedLines, line)
-    if (replaced) this.deps.invalidateHistory()
+    if (replaced) {
+      if (this.deps.invalidateTrailingStatus) this.deps.invalidateTrailingStatus()
+      else this.deps.invalidateHistory()
+    }
     this.deps.notices?.([line])
     this.paint([line], this.deps.compactLines.at(-2))
     return replaced
