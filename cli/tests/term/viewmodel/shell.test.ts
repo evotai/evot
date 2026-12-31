@@ -58,7 +58,6 @@ describe('shell composition', () => {
       expect(preview.transientRows).toBe(0)
       expect(focused.transientRows).toBe(0)
       expect(focused.bottomAnchor).toBe(false)
-      expect(focused.pinToViewportBottom).toBe(false)
       expect(focused.bottomAnchorStart).toBeUndefined()
     }
   })
@@ -128,7 +127,7 @@ describe('shell composition', () => {
     expect(stripAnsi(open.overlay?.lines.join('\n') ?? '')).not.toContain('to manage')
     expect(stripAnsi(open.overlay?.lines.join('\n') ?? '')).toContain('1 task(s) · /tasks')
     const closed = buildShellFrame(input)
-    expect(closed.pinToViewportBottom).toBe(true)
+    expect(closed.bottomAnchor).toBe(false)
     expect(closed.lines.join('\n')).toContain('↓ to manage')
     expect(closed.lines.join('\n')).not.toContain('ctrl+t')
   })
@@ -140,8 +139,8 @@ describe('shell composition', () => {
     expect(help.lines).toEqual(normal.lines)
     expect(help.overlay?.lines.length).toBeGreaterThan(0)
     expect(normal.overlay).toBeUndefined()
-    expect(normal.pinToViewportBottom).toBe(true)
-    expect(normal.bottomAnchorStart).toBe(input.contentLines.length)
+    expect(normal.bottomAnchor).toBe(false)
+    expect(normal.bottomAnchorStart).toBeUndefined()
     expect(normal.transientRows).toBe(0)
   })
 
@@ -205,8 +204,8 @@ describe('shell composition', () => {
     try {
       await render()
       const initial = screen.viewport()
-      // Footer sits flush above the single trailing margin row at viewport bottom.
-      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+      expect(screen.rowOf('history')).toBe(0)
+      expect(screen.rowOf('status')).toBe(1)
       frame = buildShellFrame({ ...input, preview: { kind: 'selector', state: selector } })
       await render()
       expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
@@ -223,7 +222,7 @@ describe('shell composition', () => {
     }
   })
 
-  test('composer stays pinned at the viewport bottom across tall live shrinks and docked command windows', async () => {
+  test('composer follows content after a tall live shrink without leaving a blank hole in the middle', async () => {
     const screen = new ScreenHarness(100, 50)
     const renderer = new TermRenderer({ stdout: screen.stdout })
     const input = snapshot(100, 50)
@@ -241,27 +240,22 @@ describe('shell composition', () => {
     const editorRow = () => screen.viewport().findIndex(line => line.includes('draft-marker'))
     try {
       await render()
-      const initialFooterRow = screen.lastNonBlankRow()
-      expect(initialFooterRow).toBe(screen.rows - 2)
 
       input.prompt = { ...input.prompt, lines: ['draft-marker'], cursorCol: 12 }
       frame = buildShellFrame(input)
       await render()
-      const pinnedRow = editorRow()
-      expect(pinnedRow).toBeGreaterThan(screen.rows - 10)
-      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
-      expect(screen.rowOf('history')).toBe(0)
+      const naturalRow = editorRow()
+      expect(naturalRow).toBeGreaterThanOrEqual(0)
+      expect(naturalRow).toBeLessThan(10)
 
       for (const selector of [createModelWindow(undefined, 'model'), createResumeWindow([])]) {
         frame = buildShellFrame({ ...input, preview: { kind: 'selector', state: selector } })
         await render()
-        expect(editorRow()).toBe(pinnedRow)
-        expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
-        // Clearing the command closes the docked preview immediately with zero jump.
+        expect(editorRow()).toBeGreaterThan(naturalRow)
+        // Clearing the command closes the docked preview and returns composer directly beneath content.
         frame = buildShellFrame(input)
         await render()
-        expect(editorRow()).toBe(pinnedRow)
-        expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+        expect(editorRow()).toBe(naturalRow)
       }
     } finally {
       renderer.destroy()
@@ -270,7 +264,7 @@ describe('shell composition', () => {
     }
   })
 
-  test('short resumed session and /tasks panel stay docked at viewport bottom with no void beneath status bar', async () => {
+  test('short resumed session and /tasks panel flow directly beneath content without a blank gap in the middle', async () => {
     const screen = new ScreenHarness(100, 48)
     const renderer = new TermRenderer({ stdout: screen.stdout })
     const input = snapshot(100, 48)
@@ -292,9 +286,9 @@ describe('shell composition', () => {
       await render()
       const normalViewport = screen.viewport()
       expect(screen.rowOf('* Now amend and push.')).toBe(0)
-      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+      expect(screen.rowOf('status')).toBe(3)
 
-      // Opening /tasks docks flush to the bottom without creating a gap beneath the status line.
+      // Opening /tasks mounts directly beneath content without inserting a blank void in the middle.
       const tasks = createBackgroundPanelState([
         taskProc({ task_id: 'task-1', command: 'git push origin main', status: 'running', exit_code: null }),
         taskProc({ task_id: 'task-2', command: 'make check-cli', status: 'completed', exit_code: 0 }),
@@ -302,9 +296,8 @@ describe('shell composition', () => {
       frame = buildShellFrame({ ...input, overlay: { kind: 'selector', state: tasks } })
       await render()
       expect(screen.rowOf('* Now amend and push.')).toBe(0)
-      expect(screen.rowOf('Tasks')).toBeGreaterThan(10)
-      expect(screen.rowOf('Keyboard:')).toBe(screen.rows - 4)
-      expect(screen.lastNonBlankRow()).toBe(screen.rows - 2)
+      expect(screen.rowOf('status')).toBe(3)
+      expect(screen.rowOf('Tasks')).toBe(6)
       expect(screen.terminal.buffer.active.baseY).toBe(0)
 
       // Closing /tasks restores the exact normal viewport without shifting anything.
@@ -315,6 +308,69 @@ describe('shell composition', () => {
       renderer.destroy()
       await screen.settle()
       screen.terminal.dispose()
+    }
+  })
+
+  test('waiting spinner and composer never leave a multi-row blank gap below the user prompt on tall or shrunk viewports', async () => {
+    for (const [rows, seedMultiLineDraft] of [[38, false], [24, true]] as const) {
+      const screen = new ScreenHarness(100, rows)
+      const renderer = new TermRenderer({ stdout: screen.stdout })
+      const bannerAndSwitch = [
+        ...Array.from({ length: 12 }, (_, i) => `banner ${i}`),
+        '[Dashboard]',
+        '  http://127.0.0.1:8082',
+        '',
+        'Esc interrupt  ·  / commands  ·  Ctrl+O expand  ·  Ctrl+D exit',
+        '',
+        '  Model → gemini-4-neon@Evot Premium · thinking xhigh',
+      ]
+      const input = snapshot(100, rows)
+      input.contentLines = bannerAndSwitch
+      input.preEditorBlocks = []
+      if (seedMultiLineDraft) {
+        input.prompt = {
+          ...input.prompt,
+          lines: Array.from({ length: 8 }, (_, i) => `draft line ${i}`),
+          cursorLine: 7,
+          cursorCol: 12,
+        }
+      }
+      let frame = buildShellFrame(input)
+      renderer.init()
+      renderer.setRenderCallback(() => frame)
+      const render = async () => {
+        renderer.requestRender()
+        await Bun.sleep(25)
+        await screen.settle()
+      }
+      try {
+        await render()
+
+        // Submit the prompt and enter "Waiting for model…": spinner must sit right under the prompt (1 margin row).
+        input.contentLines = [
+          ...bannerAndSwitch,
+          '',
+          '  [09:57:36]',
+          '❯ 请从jd上分析下，成人牙膏防蛀以及清新口气，性价比最高的几款牙膏是',
+        ]
+        input.committedRows = input.contentLines.length
+        input.preEditorBlocks = [{
+          marginTop: 1,
+          lines: [{ spans: [{ text: '* Waiting for model… (2.4s) · esc twice to interrupt' }] }],
+        }]
+        input.prompt = { ...input.prompt, lines: [''], cursorLine: 0, cursorCol: 0, busy: true }
+        frame = buildShellFrame(input)
+        await render()
+
+        const promptRow = screen.rowOf('请从jd上分析下')
+        const waitingRow = screen.rowOf('Waiting for model')
+        expect(promptRow).toBeGreaterThanOrEqual(0)
+        expect(waitingRow).toBe(promptRow + 2)
+      } finally {
+        renderer.destroy()
+        await screen.settle()
+        screen.terminal.dispose()
+      }
     }
   })
 

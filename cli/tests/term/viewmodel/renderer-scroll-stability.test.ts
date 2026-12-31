@@ -227,7 +227,7 @@ describe('streaming viewport stability', () => {
     }
   })
 
-  test('pinToViewportBottom keeps composer pinned across live shrink, subsequent growth, massive collapse, resize, and history invalidation', async () => {
+  test('normal flow keeps composer adjacent to history across live shrink, growth, massive collapse, resize, and history invalidation', async () => {
     const screen = new ScreenHarness(80, 24)
     const diagnostics: RendererDiagnostic[] = []
     const traces: RendererTraceEntry[] = []
@@ -239,31 +239,30 @@ describe('streaming viewport stability', () => {
     let history = Array.from({ length: 40 }, (_, i) => `history ${i}`)
     let live: string[] = Array.from({ length: 10 }, (_, i) => `step ${i}`)
     const makeFrame = (): RenderFrame => ({
-      lines: [...history, ...live, `${CURSOR_MARKER}draft-pin`, 'status-bar'],
+      lines: [...history, ...live, `${CURSOR_MARKER}draft-flow`, 'status-bar'],
       committedRows: history.length,
-      pinToViewportBottom: true,
-      bottomAnchorStart: history.length,
+      bottomAnchor: false,
     })
     renderer.init()
     renderer.setRenderCallback(makeFrame)
     try {
       await paint(renderer, screen)
       expect(screen.rowOf('status-bar')).toBe(23)
-      expect(screen.rowOf('draft-pin')).toBe(22)
+      expect(screen.rowOf('draft-flow')).toBe(22)
       const baseYBeforeShrink = screen.terminal.buffer.active.baseY
 
-      // 1. Live shrink (e.g. step tray / thinking collapse) keeps composer pinned at bottom
-      //    without scrolling, duplicating history, or triggering full/viewport redraw.
+      // 1. Live shrink (e.g. step tray / thinking collapse) pulls composer up directly below
+      //    history 39 without inserting a blank gap in the middle or touching scrollback.
       diagnostics.length = 0
       live = []
       await paint(renderer, screen)
-      expect(screen.rowOf('status-bar')).toBe(23)
-      expect(screen.rowOf('draft-pin')).toBe(22)
       expect(screen.rowOf('history 39')).toBe(11)
+      expect(screen.rowOf('draft-flow')).toBe(12)
+      expect(screen.rowOf('status-bar')).toBe(13)
       expect(screen.terminal.buffer.active.baseY).toBe(baseYBeforeShrink)
       expect(diagnostics).toEqual([])
 
-      // 2. Subsequent content growth fills the spacer first without pushing blank rows into scrollback.
+      // 2. Subsequent content growth uses the vacant bottom rows first without blank scrollback rows.
       history = [...history, ...Array.from({ length: 14 }, (_, i) => `next ${i}`)]
       await paint(renderer, screen)
       expect(screen.rowOf('status-bar')).toBe(23)
@@ -272,13 +271,11 @@ describe('streaming viewport stability', () => {
       for (let r = 0; r < screen.terminal.buffer.active.length; r++) {
         allLines.push((screen.terminal.buffer.active.getLine(r)?.translateToString(true) ?? '').trimEnd())
       }
-      // Every history row appears once, and no blank spacer row entered scrollback between history 39 and next 0.
       const h39Idx = allLines.indexOf('history 39')
       expect(h39Idx).toBeGreaterThanOrEqual(0)
       expect(allLines[h39Idx + 1]).toBe('next 0')
 
-      // 3. Massive partial collapse (leaving 0 visible content rows) recovers viewport cleanly
-      //    without wiping scrollback and keeps composer at exact bottom.
+      // 3. Massive partial collapse recovers viewport cleanly without wiping scrollback.
       const beforeMassive = [...history]
       history = [...beforeMassive, ...Array.from({ length: 30 }, (_, i) => `thinking ${i}`)]
       await paint(renderer, screen)
@@ -287,37 +284,34 @@ describe('streaming viewport stability', () => {
       history = [...beforeMassive, '* thought 3s']
       await paint(renderer, screen)
       expect(screen.rowOf('status-bar')).toBe(23)
-      expect(screen.rowOf('draft-pin')).toBe(22)
+      expect(screen.rowOf('draft-flow')).toBe(22)
       expect(screen.rowOf('* thought 3s')).toBe(21)
       expect(screen.terminal.buffer.active.baseY).toBe(baseYBeforeCollapse)
       expect(traces.at(-1)?.ansiWrites.join('')).not.toContain('\x1b[3J')
 
-      // 4. Explicit history invalidation (e.g. Ctrl+O collapse) strips excess spacer on full replay.
-      live = Array.from({ length: 8 }, (_, i) => `tray ${i}`)
-      await paint(renderer, screen)
-      live = []
-      await paint(renderer, screen)
+      // 4. Explicit history invalidation replays cleanly with zero middle spacer.
       history = Array.from({ length: 30 }, (_, i) => `rebuilt ${i}`)
       renderer.invalidateScrollback()
       await paint(renderer, screen)
-      expect(screen.rowOf('status-bar')).toBe(23)
       expect(screen.rowOf('rebuilt 29')).toBe(21)
+      expect(screen.rowOf('draft-flow')).toBe(22)
+      expect(screen.rowOf('status-bar')).toBe(23)
 
-      // 5. Resizing taller and shorter re-pins cleanly to the new bottom edge without stale spacers.
+      // 5. Resizing taller keeps composer immediately below rebuilt 29 (no blank hole in middle).
       screen.resize(80, 40)
       await Bun.sleep(25)
       await screen.settle()
-      expect(screen.rowOf('status-bar')).toBe(39)
-      expect(screen.rowOf('draft-pin')).toBe(38)
       expect(screen.rowOf('rebuilt 0')).toBe(0)
       expect(screen.rowOf('rebuilt 29')).toBe(29)
+      expect(screen.rowOf('draft-flow')).toBe(30)
+      expect(screen.rowOf('status-bar')).toBe(31)
 
       screen.resize(80, 16)
       await Bun.sleep(25)
       await screen.settle()
-      expect(screen.rowOf('status-bar')).toBe(15)
-      expect(screen.rowOf('draft-pin')).toBe(14)
       expect(screen.rowOf('rebuilt 29')).toBe(13)
+      expect(screen.rowOf('draft-flow')).toBe(14)
+      expect(screen.rowOf('status-bar')).toBe(15)
     } finally {
       renderer.destroy()
       await screen.settle()
@@ -325,7 +319,7 @@ describe('streaming viewport stability', () => {
     }
   })
 
-  test('pinToViewportBottom on first render anchors to bottom even when shell cursor starts mid-screen', async () => {
+  test('short first render keeps prompt immediately below banner when shell cursor starts mid-screen', async () => {
     const screen = new ScreenHarness(80, 24)
     const renderer = new TermRenderer({ stdout: screen.stdout })
     // Simulate prior shell output leaving cursor at row 10 before evot starts.
@@ -335,19 +329,17 @@ describe('streaming viewport stability', () => {
     renderer.setRenderCallback(() => ({
       lines: ['banner 0', 'banner 1', `${CURSOR_MARKER}prompt`, 'status'],
       committedRows: 2,
-      pinToViewportBottom: true,
-      bottomAnchorStart: 2,
+      bottomAnchor: false,
     }))
     try {
       await paint(renderer, screen)
-      expect(screen.rowOf('banner 0')).toBe(0)
-      expect(screen.rowOf('banner 1')).toBe(1)
-      expect(screen.rowOf('prompt')).toBe(22)
-      expect(screen.rowOf('status')).toBe(23)
-      expect(screen.terminal.buffer.active.cursorY).toBe(22)
-      // Prior shell lines were pushed cleanly into scrollback, not erased.
-      const firstScrollback = screen.terminal.buffer.active.getLine(0)?.translateToString(true).trimEnd()
-      expect(firstScrollback).toBe('shell 0')
+      const banner0Row = screen.rowOf('banner 0')
+      expect(banner0Row).toBe(10)
+      expect(screen.rowOf('banner 1')).toBe(11)
+      expect(screen.rowOf('prompt')).toBe(12)
+      expect(screen.rowOf('status')).toBe(13)
+      expect(screen.terminal.buffer.active.cursorY).toBe(12)
+      expect(screen.rowOf('shell 0')).toBe(0)
     } finally {
       renderer.destroy()
       await screen.settle()

@@ -33,10 +33,10 @@ export interface ShellFrame extends RenderFrame {
 }
 
 /** Pure layout composition. The host owns snapshots, scheduling and lifecycle;
- * the renderer owns physical scrollback. The composer stays pinned to the
- * bottom of the physical viewport while transient panels (selectors, tasks,
- * ask-user, completion menus) dock over the viewport bottom without pushing
- * history into scrollback. */
+ * the renderer owns physical scrollback. The composer and live status flow
+ * directly beneath content without inserting blank gaps in the middle, while
+ * transient panels (selectors, tasks, ask-user, completion menus) dock within
+ * the current viewport without pushing history into scrollback. */
 export function buildShellFrame(input: ShellSnapshot): ShellFrame {
   const { contentLines, prompt, overlay, preview } = input
   const preEditorLines = blocksToLines(input.preEditorBlocks)
@@ -58,7 +58,6 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     return {
       ...committed,
       bottomAnchor: false,
-      pinToViewportBottom: false,
       lines: contentLines,
       transientRows: 0,
       overlay: {
@@ -84,7 +83,6 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     return {
       ...committed,
       bottomAnchor: false,
-      pinToViewportBottom: false,
       lines: contentLines,
       transientRows: 0,
       overlay: {
@@ -105,7 +103,6 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
     return {
       ...committed,
       bottomAnchor: false,
-      pinToViewportBottom: false,
       lines: contentLines,
       transientRows: 0,
       overlay: {
@@ -117,8 +114,6 @@ export function buildShellFrame(input: ShellSnapshot): ShellFrame {
   return {
     ...committed,
     bottomAnchor: false,
-    pinToViewportBottom: true,
-    bottomAnchorStart: contentLines.length,
     lines: contentLines.concat(preEditorLines, promptLines),
     transientRows: 0,
     ...(overlay.kind === 'help'

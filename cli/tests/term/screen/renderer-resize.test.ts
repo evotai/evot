@@ -187,8 +187,6 @@ test('full redraw on a massive transcript caps replayed lines so DEC 2026 never 
     return {
       lines: [...history, tail, `❯ ${draft}${CURSOR_MARKER}`, 'footer'],
       committedRows: history.length,
-      pinToViewportBottom: true,
-      bottomAnchorStart: history.length,
     }
   })
   try {
@@ -247,8 +245,6 @@ test('fullRender also caps dense ANSI truecolor replay by byte budget while pres
   renderer.setRenderCallback(() => ({
     lines: [...lines, `❯ ${draft}${CURSOR_MARKER}`, 'footer'],
     committedRows: lines.length,
-    pinToViewportBottom: true,
-    bottomAnchorStart: lines.length,
   }))
   try {
     await paint(renderer, screen)

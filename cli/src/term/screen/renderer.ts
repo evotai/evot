@@ -502,40 +502,10 @@ export class TermRenderer {
     const previousCommittedRows = this.previousCommittedRows
     const sameGeometry = !widthChanged && !heightChanged && this.previousLines.length > 0 && !forced && !this.resumeRepaint
     const anchorStart = rendered.bottomAnchorStart
-    const hasPinToBottom = Boolean(rendered.pinToViewportBottom)
-      && !rendered.overlay?.bottomDocked
-      && !rendered.overlay?.fullScreen
+    const hasTailAnchor = Boolean(rendered.bottomAnchor)
       && anchorStart !== undefined
       && Number.isFinite(anchorStart)
-    const hasTailAnchor = !hasPinToBottom
-      && Boolean(rendered.bottomAnchor)
-      && anchorStart !== undefined
-      && Number.isFinite(anchorStart)
-    let pinInsertion = 0
-    let pinPadding = 0
-    let pinUnpaddedLength = baseLines.length
-    let needsViewportRecovery = false
-    let effectiveCommittedRows = committedRows
-    if (hasPinToBottom) {
-      const viewportTop = sameGeometry ? this.previousViewportTop : 0
-      const insertion = Math.max(0, Math.min(Math.trunc(anchorStart), baseLines.length))
-      needsViewportRecovery = sameGeometry && viewportTop > 0 && insertion <= viewportTop
-      const targetLength = sameGeometry && !needsViewportRecovery
-        ? Math.max(height, viewportTop + height)
-        : height
-      if (targetLength > baseLines.length) {
-        pinInsertion = insertion
-        pinPadding = targetLength - baseLines.length
-        pinUnpaddedLength = baseLines.length
-        const padding = Array.from({ length: pinPadding }, () => '')
-        baseLines = [
-          ...baseLines.slice(0, insertion),
-          ...padding,
-          ...baseLines.slice(insertion),
-        ]
-        effectiveCommittedRows = Math.min(effectiveCommittedRows, insertion)
-      }
-    } else if (hasTailAnchor) {
+    if (hasTailAnchor) {
       // A resize establishes a new natural layout. Do not carry an anchor from
       // a differently-sized viewport unless the rebuilt frame reaches bottom.
       if (widthChanged || heightChanged) this.trailingEdgeAnchorLength = 0
@@ -568,17 +538,17 @@ export class TermRenderer {
     if (rendered.overlay) {
       const composited = this.compositeOverlay(baseLines, rendered.overlay, width, height, sameGeometry)
       const reusableRows = sameGeometry
-        ? Math.min(effectiveCommittedRows, previousCommittedRows, composited.viewportStart, this.previousViewportTop, baseLines.length, this.previousLines.length)
+        ? Math.min(committedRows, previousCommittedRows, composited.viewportStart, this.previousViewportTop, baseLines.length, this.previousLines.length)
         : 0
-      this.previousCommittedRows = Math.min(effectiveCommittedRows, composited.viewportStart)
+      this.previousCommittedRows = Math.min(committedRows, composited.viewportStart)
       finalized = this.finalizeLines(composited.lines, reusableRows, height)
     } else {
-      const reusableRows = Math.min(effectiveCommittedRows, previousCommittedRows, baseLines.length, this.previousLines.length)
-      this.previousCommittedRows = effectiveCommittedRows
+      const reusableRows = Math.min(committedRows, previousCommittedRows, baseLines.length, this.previousLines.length)
+      this.previousCommittedRows = committedRows
       finalized = this.finalizeLines(baseLines, reusableRows, height)
     }
-    let newLines = finalized.lines
-    let cursorPos = finalized.cursor
+    const newLines = finalized.lines
+    const cursorPos = finalized.cursor
 
     // Soft overwide-line guard: DECAWM is off, so overflows are silent. When
     // tracing or EVOT_DEBUG=1, surface them so layout bugs are not invisible.
@@ -840,23 +810,6 @@ export class TermRenderer {
     // been adopted into previousLines, so they no longer show up as a diff and
     // would otherwise stay wrong for the rest of the session.
     if (repaintHistory && (staleScrollbackRows > 0 || this.scrollbackStaleFrom !== null)) {
-      if (pinPadding > 0) {
-        const needed = Math.max(0, height - pinUnpaddedLength)
-        const excess = pinPadding - needed
-        if (excess > 0) {
-          newLines = [
-            ...newLines.slice(0, pinInsertion),
-            ...newLines.slice(pinInsertion + excess),
-          ]
-          this.pendingSourceLines = [
-            ...this.pendingSourceLines.slice(0, pinInsertion),
-            ...this.pendingSourceLines.slice(pinInsertion + excess),
-          ]
-          if (cursorPos && cursorPos.row >= pinInsertion + excess) {
-            cursorPos = { row: cursorPos.row - excess, col: cursorPos.col }
-          }
-        }
-      }
       fullRender(true, 'history_invalidated', Math.min(
         firstChanged === -1 ? maxLines : firstChanged,
         this.scrollbackStaleFrom ?? maxLines,
@@ -887,10 +840,6 @@ export class TermRenderer {
     }
     if (Math.max(0, newLines.length - 1) < prevViewportTop) {
       viewportRender('deleted_lines_above_viewport', firstChanged === -1 ? null : firstChanged)
-      return
-    }
-    if (needsViewportRecovery) {
-      viewportRender('bottom_pin_recovery', firstChanged === -1 ? null : firstChanged)
       return
     }
 
@@ -1062,6 +1011,27 @@ export class TermRenderer {
     // A prior in-place shrink leaves spare rows *below* the editor. The
     // physical viewport still starts at its old origin, not lines.length - height.
     const origin = sameGeometry ? this.previousViewportTop : 0
+
+    if (overlay.bottomDocked) {
+      const visibleOverlay = overlay.lines.length > height
+        ? overlay.lines.slice(-height)
+        : overlay.lines
+      const viewportBottom = Math.max(result.length, origin + height)
+      const viewportStart = Math.max(0, viewportBottom - height)
+      const maxStart = viewportStart + Math.max(0, height - visibleOverlay.length)
+      const startRow = Math.min(Math.max(viewportStart, baseLines.length), maxStart)
+      const endRow = startRow + visibleOverlay.length
+      while (result.length < endRow) result.push('')
+      for (let row = viewportStart; row < result.length; row++) {
+        const line = result[row]!
+        if (line.includes(CURSOR_MARKER)) result[row] = line.replaceAll(CURSOR_MARKER, '')
+      }
+      for (let index = 0; index < visibleOverlay.length; index++) {
+        result[startRow + index] = visibleOverlay[index]!
+      }
+      return { lines: result, viewportStart }
+    }
+
     const workingHeight = Math.max(result.length, origin + height)
     while (result.length < workingHeight) result.push('')
 
@@ -1074,17 +1044,6 @@ export class TermRenderer {
     if (overlay.fullScreen) {
       for (let index = 0; index < height; index++) {
         result[viewportStart + index] = overlay.lines[index] ?? ''
-      }
-      return { lines: result, viewportStart }
-    }
-
-    if (overlay.bottomDocked) {
-      const visibleOverlay = overlay.lines.length > height
-        ? overlay.lines.slice(-height)
-        : overlay.lines
-      const startRow = viewportStart + Math.max(0, height - visibleOverlay.length)
-      for (let index = 0; index < visibleOverlay.length; index++) {
-        result[startRow + index] = visibleOverlay[index]!
       }
       return { lines: result, viewportStart }
     }
